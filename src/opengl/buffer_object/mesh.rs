@@ -105,7 +105,7 @@ impl OpenGlMesh {
 
         let mode = maybe_mode.unwrap_or_default();
         let vao_guard = self.vertex_array_object.bind();
-        vao_guard.draw_elements(mode, self.element_buffer_size);
+        vao_guard.draw_elements(mode, self.element_buffer_size)?;
 
         #[cfg(debug_assertions)]
         check_errors()?;
