@@ -9,6 +9,7 @@ pub mod errors;
 mod extensions;
 mod limits;
 pub mod log;
+mod primitive_mode;
 pub mod provoking_vertex;
 pub mod shader;
 pub mod stencil_and_depth;
@@ -17,6 +18,7 @@ mod typings;
 
 pub use buffer::Buffer;
 pub use capability::{Capability, CapabilityManager};
+pub use primitive_mode::PrimitiveMode;
 
 /// Загрузить адреса функций OpenGL от выбранного оконного backend'а.
 ///

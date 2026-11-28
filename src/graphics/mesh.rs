@@ -1,12 +1,13 @@
 //! Базовые трехмерные "примитивы".
 
+use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use simple_error::{SimpleResult, simple_error};
 use std::f32::consts::{PI, TAU};
 
 /// Вершина
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct Vertex {
     /// Позиция вершины в системе координат сетки
     pub position: Vec3,

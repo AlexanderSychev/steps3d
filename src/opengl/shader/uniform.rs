@@ -112,4 +112,35 @@ impl UniformData for Srgba<f32> {
     }
 }
 
+// -------------------
+// - Передача матриц -
+// -------------------
+
+use glam::{Mat3, Mat4};
+
+impl UniformData for Mat3 {
+    fn set_uniform_value(&self, location: i32) {
+        unsafe {
+            // false = GL_FALSE (glam хранит матрицы в column-major, как и OpenGL)
+            gl::UniformMatrix3fv(location, 1, gl::FALSE, self.to_cols_array().as_ptr());
+        }
+    }
+}
+
+impl UniformData for Mat4 {
+    fn set_uniform_value(&self, location: i32) {
+        unsafe {
+            gl::UniformMatrix4fv(location, 1, gl::FALSE, self.to_cols_array().as_ptr());
+        }
+    }
+}
+
+impl UniformData for bool {
+    fn set_uniform_value(&self, location: i32) {
+        unsafe {
+            gl::Uniform1i(location, i32::from(*self));
+        }
+    }
+}
+
 // TODO: Добавить другие реализации "UniformData" по необходимости

@@ -3,14 +3,14 @@
 use super::shader_object::Shader;
 use super::uniform::UniformData;
 use simple_error::{SimpleResult, simple_error};
-use std::marker::PhantomData;
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 
 /// Защитник для автоматической привязки и отвязки шейдерной программы
 pub struct CurrentShaderProgramGuard<'a> {
     previous_program: u32,
     next_program: u32,
-    _program: PhantomData<&'a ShaderProgram>,
+    program: &'a ShaderProgram,
 }
 impl<'a> CurrentShaderProgramGuard<'a> {
     fn new(next_program: &'a ShaderProgram) -> Self {
@@ -30,7 +30,14 @@ impl<'a> CurrentShaderProgramGuard<'a> {
         Self {
             previous_program: previous_program_raw,
             next_program: next_program_raw,
-            _program: PhantomData,
+            program: next_program,
+        }
+    }
+
+    /// Установить значение uniform-переменной (быстрый путь без повторного glUseProgram)
+    pub fn set_uniform<T: UniformData>(&mut self, name: &str, value: &T) {
+        if let Some(&location) = self.program.uniform_locations.get(name) {
+            value.set_uniform_value(location);
         }
     }
 }
@@ -49,8 +56,78 @@ impl Drop for CurrentShaderProgramGuard<'_> {
 pub struct ShaderProgram {
     /// Идентификатор программы в OpenGL
     opengl_id: NonZeroU32,
+    /// Кэш позиций активных uniform-переменных (имя -> location)
+    uniform_locations: HashMap<String, i32>,
 }
 impl ShaderProgram {
+    /// Собрать словарь всех активных uniform-переменных после линковки программы
+    fn collect_uniform_locations(program_id: NonZeroU32) -> SimpleResult<HashMap<String, i32>> {
+        let mut active_uniforms = 0;
+        let mut max_name_len = 0;
+        unsafe {
+            gl::GetProgramiv(program_id.get(), gl::ACTIVE_UNIFORMS, &mut active_uniforms);
+            gl::GetProgramiv(
+                program_id.get(),
+                gl::ACTIVE_UNIFORM_MAX_LENGTH,
+                &mut max_name_len,
+            );
+        }
+
+        if active_uniforms <= 0 || max_name_len <= 0 {
+            return Ok(HashMap::new());
+        }
+
+        let count = usize::try_from(active_uniforms)
+            .map_err(|_| simple_error!("Invalid active uniforms count: {active_uniforms}"))?;
+        let buf_len = usize::try_from(max_name_len)
+            .map_err(|_| simple_error!("Invalid uniform max name length: {max_name_len}"))?;
+
+        let mut locations = HashMap::with_capacity(count);
+        let mut name_buf = vec![0u8; buf_len];
+
+        for index in 0..count as u32 {
+            let mut written_len = 0;
+            let mut size = 0;
+            let mut uniform_type = 0;
+
+            unsafe {
+                gl::GetActiveUniform(
+                    program_id.get(),
+                    index,
+                    max_name_len,
+                    &mut written_len,
+                    &mut size,
+                    &mut uniform_type,
+                    name_buf.as_mut_ptr().cast::<gl::types::GLchar>(),
+                );
+            }
+
+            let written_len = usize::try_from(written_len)
+                .unwrap_or(0)
+                .min(name_buf.len());
+            let name_slice = &name_buf[..written_len];
+
+            // Для массивов в GLSL драйвер может вернуть имя вида "lights[0]".
+            // Если нужно обращаться и по "lights", и по "lights[0]", сохраняем оба ключа.
+            let name = String::from_utf8_lossy(name_slice).into_owned();
+            let location = unsafe {
+                gl::GetUniformLocation(
+                    program_id.get(),
+                    name_buf.as_ptr().cast::<gl::types::GLchar>(),
+                )
+            };
+
+            if location >= 0 {
+                if let Some(base_name) = name.strip_suffix("[0]") {
+                    locations.insert(base_name.to_owned(), location);
+                }
+                locations.insert(name, location);
+            }
+        }
+
+        Ok(locations)
+    }
+
     /// Создать шейдерную программу
     pub fn try_new(shaders: &[Shader]) -> SimpleResult<Self> {
         if shaders.is_empty() {
@@ -63,7 +140,10 @@ impl ShaderProgram {
             .ok_or_else(|| simple_error!("Failed to create shader program"))?;
 
         // Создаем объект шейдерной программы (автоматически удалит ее при ошибке)
-        let result = Self { opengl_id };
+        let mut result = Self {
+            opengl_id,
+            uniform_locations: HashMap::new(),
+        };
 
         // Добавляем шейдеры в программу
         for shader in shaders {
@@ -119,6 +199,9 @@ impl ShaderProgram {
             }
         }
 
+        // Собираем кэш локаций всех активных uniform-переменных
+        result.uniform_locations = Self::collect_uniform_locations(result.opengl_id)?;
+
         Ok(result)
     }
 
@@ -129,16 +212,9 @@ impl ShaderProgram {
     }
 
     /// Установить значение uniform-переменной
-    pub fn set_uniform<T: UniformData>(&self, name: &str, value: &T) -> SimpleResult<()> {
-        let raw_name = std::ffi::CString::new(name)
-            .map_err(|_| simple_error!("Uniform name contains an interior NUL byte"))?;
-
-        let _use_program_guard = self.bind();
-        let location = unsafe { gl::GetUniformLocation(self.opengl_id.get(), raw_name.as_ptr()) };
-        if location >= 0 {
-            value.set_uniform_value(location);
-        }
-        Ok(())
+    pub fn set_uniform<T: UniformData>(&self, name: &str, value: &T) {
+        let mut guard = self.bind();
+        guard.set_uniform(name, value);
     }
 }
 impl Drop for ShaderProgram {
