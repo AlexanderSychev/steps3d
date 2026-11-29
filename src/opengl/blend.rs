@@ -1,50 +1,29 @@
 //! Смешивание цветов
 
-use gl::{
-    BlendFunc, CONSTANT_ALPHA, CONSTANT_COLOR, DST_ALPHA, DST_COLOR, ONE, ONE_MINUS_CONSTANT_ALPHA,
-    ONE_MINUS_CONSTANT_COLOR, ONE_MINUS_DST_ALPHA, ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_ALPHA,
-    ONE_MINUS_SRC_COLOR, SRC_ALPHA, SRC_ALPHA_SATURATE, SRC_COLOR, ZERO,
-};
-use simple_error::{SimpleError, SimpleResult, simple_error};
+use super::typings::impl_gl_enum_traits;
 use strum::FromRepr;
 
 /// Источник или приёмник цвета при смешивании
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]
 #[repr(u32)]
 pub enum BlendFactor {
-    Zero = ZERO,
-    One = ONE,
-    SrcColor = SRC_COLOR,
-    OneMinusSrcColor = ONE_MINUS_SRC_COLOR,
-    SrcAlpha = SRC_ALPHA,
-    OneMinusSrcAlpha = ONE_MINUS_SRC_ALPHA,
-    DstColor = DST_COLOR,
-    OneMinusDstColor = ONE_MINUS_DST_COLOR,
-    DstAlpha = DST_ALPHA,
-    OneMinusDstAlpha = ONE_MINUS_DST_ALPHA,
-    ConstantColor = CONSTANT_COLOR,
-    OneMinusConstantColor = ONE_MINUS_CONSTANT_COLOR,
-    ConstantAlpha = CONSTANT_ALPHA,
-    OneMinusConstantAlpha = ONE_MINUS_CONSTANT_ALPHA,
-    SrcAlphaSaturate = SRC_ALPHA_SATURATE,
+    Zero = gl::ZERO,
+    One = gl::ONE,
+    SrcColor = gl::SRC_COLOR,
+    OneMinusSrcColor = gl::ONE_MINUS_SRC_COLOR,
+    SrcAlpha = gl::SRC_ALPHA,
+    OneMinusSrcAlpha = gl::ONE_MINUS_SRC_ALPHA,
+    DstColor = gl::DST_COLOR,
+    OneMinusDstColor = gl::ONE_MINUS_DST_COLOR,
+    DstAlpha = gl::DST_ALPHA,
+    OneMinusDstAlpha = gl::ONE_MINUS_DST_ALPHA,
+    ConstantColor = gl::CONSTANT_COLOR,
+    OneMinusConstantColor = gl::ONE_MINUS_CONSTANT_COLOR,
+    ConstantAlpha = gl::CONSTANT_ALPHA,
+    OneMinusConstantAlpha = gl::ONE_MINUS_CONSTANT_ALPHA,
+    SrcAlphaSaturate = gl::SRC_ALPHA_SATURATE,
 }
-impl PartialEq<u32> for BlendFactor {
-    fn eq(&self, other: &u32) -> bool {
-        *self as u32 == *other
-    }
-}
-impl TryFrom<u32> for BlendFactor {
-    type Error = SimpleError;
-
-    fn try_from(value: u32) -> SimpleResult<Self> {
-        Self::from_repr(value).ok_or_else(|| {
-            simple_error!(
-                "Cannot create \"BlendColor\" value from \"u32\" value: {}",
-                value
-            )
-        })
-    }
-}
+impl_gl_enum_traits!(BlendFactor);
 
 /// Настройки смешивания цветов
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
@@ -102,7 +81,7 @@ impl BlendColorsState {
     /// Применить данную конфигурацию к текущему контексту OpenGL
     pub fn apply(&self) {
         unsafe {
-            BlendFunc(self.source as u32, self.destination as u32);
+            gl::BlendFunc(self.source as u32, self.destination as u32);
         }
     }
 }

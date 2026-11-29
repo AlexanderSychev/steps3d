@@ -4,29 +4,25 @@ pub mod blend;
 mod buffer;
 pub mod buffer_object;
 mod capability;
-pub mod configuration;
+mod context;
 pub mod errors;
-mod extensions;
+mod faces;
 mod limits;
 pub mod log;
 mod primitive_mode;
-pub mod provoking_vertex;
+mod provoking_vertex;
 pub mod shader;
 pub mod stencil_and_depth;
 pub mod texture;
 mod typings;
+mod version;
+mod viewport;
 
 pub use buffer::Buffer;
-pub use capability::{Capability, CapabilityManager};
-pub use primitive_mode::PrimitiveMode;
-
-/// Загрузить адреса функций OpenGL от выбранного оконного backend'а.
-///
-/// Сам модуль OpenGL не зависит от SDL: backend передаёт сюда функцию поиска
-/// адресов, предоставленную созданным и текущим контекстом.
-pub fn load_with<F>(loader: F)
-where
-    F: FnMut(&'static str) -> *const std::ffi::c_void,
-{
-    gl::load_with(loader);
-}
+pub use capability::*;
+pub use context::*;
+pub use faces::*;
+pub use primitive_mode::*;
+pub use provoking_vertex::*;
+pub use version::*;
+pub use viewport::*;

@@ -1,9 +1,9 @@
 //! Подсистема логгирования для OpenGL
 
 use super::capability::{Capability, CapabilityManager};
-pub use super::extensions::{Extension, get_extensions};
-use gl;
-use simple_error::{SimpleError, SimpleResult, simple_error};
+use super::typings::impl_gl_enum_traits;
+use super::version::{Extension, OpenGlVersion};
+use simple_error::SimpleResult;
 use std::{
     marker::PhantomData,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -27,25 +27,6 @@ pub enum DebugLogMessageType {
     DebugTypeOther = gl::DEBUG_TYPE_OTHER,
 }
 
-impl PartialEq<u32> for DebugLogMessageType {
-    fn eq(&self, other: &u32) -> bool {
-        *self as u32 == *other
-    }
-}
-
-impl TryFrom<u32> for DebugLogMessageType {
-    type Error = SimpleError;
-
-    fn try_from(value: u32) -> SimpleResult<Self> {
-        Self::from_repr(value).ok_or_else(|| {
-            simple_error!(
-                "Cannot create \"DebugLogMessageType\" value from \"u32\" value: {}",
-                value
-            )
-        })
-    }
-}
-
 /// Источник сообщения логгера OpenGL
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]
 #[repr(u32)]
@@ -58,25 +39,6 @@ pub enum DebugLogSource {
     DebugSourceOther = gl::DEBUG_SOURCE_OTHER,
 }
 
-impl PartialEq<u32> for DebugLogSource {
-    fn eq(&self, other: &u32) -> bool {
-        *self as u32 == *other
-    }
-}
-
-impl TryFrom<u32> for DebugLogSource {
-    type Error = SimpleError;
-
-    fn try_from(value: u32) -> SimpleResult<Self> {
-        Self::from_repr(value).ok_or_else(|| {
-            simple_error!(
-                "Cannot create \"DebugLogSource\" value from \"u32\" value: {}",
-                value
-            )
-        })
-    }
-}
-
 /// Уровень сообщения логгера OpenGL
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]
 #[repr(u32)]
@@ -87,24 +49,7 @@ pub enum DebugLogSeverity {
     DebugSeverityNotification = gl::DEBUG_SEVERITY_NOTIFICATION,
 }
 
-impl PartialEq<u32> for DebugLogSeverity {
-    fn eq(&self, other: &u32) -> bool {
-        *self as u32 == *other
-    }
-}
-
-impl TryFrom<u32> for DebugLogSeverity {
-    type Error = SimpleError;
-
-    fn try_from(value: u32) -> SimpleResult<Self> {
-        Self::from_repr(value).ok_or_else(|| {
-            simple_error!(
-                "Cannot create \"DebugLogSeverity\" value from \"u32\" value: {}",
-                value
-            )
-        })
-    }
-}
+impl_gl_enum_traits!(DebugLogMessageType, DebugLogSource, DebugLogSeverity);
 
 /// Коллбэк для сообщений логгера OpenGL.
 type LogCallback = dyn Fn(DebugLogSource, DebugLogMessageType, u32, DebugLogSeverity, &str)
@@ -117,11 +62,11 @@ type LogCallback = dyn Fn(DebugLogSource, DebugLogMessageType, u32, DebugLogSeve
 /// Экземпляр следует держать, пока нужен логгер, и уничтожать при текущем
 /// контексте OpenGL, в котором он был создан. Пока guard жив, не устанавливайте
 /// другой `DebugMessageCallback` в этом контексте.
-pub struct DebugLogger {
+pub(super) struct DebugLogger {
     _callback_data: Box<Arc<LogCallback>>,
-    capability_manager: CapabilityManager,
     previous_debug_output: bool,
     previous_synchronous_output: bool,
+    attached: bool,
     // OpenGL-контекст привязан к потоку; guard не должен перемещаться между потоками.
     _thread_affinity: PhantomData<Rc<()>>,
 }
@@ -146,8 +91,8 @@ extern "system" fn opengl_debug_log(
         let Some(raw_message) = (unsafe { user_param.cast::<Arc<LogCallback>>().as_ref() }) else {
             return;
         };
-        // Clone immediately so dropping the logger from user code cannot invalidate
-        // the callback currently being invoked.
+        // Clone immediately so unregistering the logger cannot invalidate the
+        // callback currently being invoked.
         let callback = Arc::clone(raw_message);
 
         let length = length as usize;
@@ -173,48 +118,48 @@ extern "system" fn opengl_debug_log(
     }));
 }
 
-impl Drop for DebugLogger {
-    fn drop(&mut self) {
+impl DebugLogger {
+    /// Снять callback и восстановить прежние флаги в менеджере-владельце.
+    pub(super) fn detach(&mut self, capability_manager: &mut CapabilityManager) {
+        if !self.attached {
+            return;
+        }
+
         unsafe {
-            // Synchronous output is enabled while installed, so no callback can
-            // still be running on another thread after this unregisters it.
+            // Синхронный режим гарантирует, что callback не исполняется на
+            // другом потоке после снятия регистрации.
             gl::DebugMessageCallback(None, std::ptr::null_mut());
         }
 
-        if self.previous_debug_output {
-            self.capability_manager.enable(Capability::DebugOutput);
-        } else {
-            self.capability_manager.disable(Capability::DebugOutput);
-        }
-        if self.previous_synchronous_output {
-            self.capability_manager
-                .enable(Capability::DebugOutputSynchronous);
-        } else {
-            self.capability_manager
-                .disable(Capability::DebugOutputSynchronous);
-        }
+        capability_manager.set_capability(Capability::DebugOutput, self.previous_debug_output);
+        capability_manager.set_capability(
+            Capability::DebugOutputSynchronous,
+            self.previous_synchronous_output,
+        );
+        self.attached = false;
+    }
+
+    /// Дать владение callback-данными при невозможности безопасно снять
+    /// регистрацию (например, если native-контекст уже не текущий).
+    pub(super) fn leak(self) {
+        std::mem::forget(self);
     }
 }
 
-/// Установить callback отладочных сообщений OpenGL.
+/// Зарегистрировать callback отладочных сообщений для владельца OpenGL-контекста.
 ///
-/// Возвращённый guard владеет callback'ом: при его уничтожении регистрация
-/// снимается и восстанавливаются прежние состояния `DEBUG_OUTPUT` и
-/// `DEBUG_OUTPUT_SYNCHRONOUS`. У OpenGL нет API для чтения ранее установленного
-/// callback, поэтому этот вызов заменяет его и требует исключительного владения
-/// callback-слотом. Для безопасного владения данными callback принудительно
-/// переводится в синхронный режим.
-pub fn attach_log<F>(callback: F) -> SimpleResult<DebugLogger>
+/// OpenGL не предоставляет API для чтения ранее установленного callback, поэтому
+/// регистрация заменяет его и требует исключительного владения callback-слотом.
+/// Для безопасного владения данными callback принудительно включается синхронный
+/// режим. Состояния флагов сохраняются и затем восстанавливаются через переданный
+/// менеджер того же контекста.
+pub(super) fn attach_log<F>(
+    callback: F,
+    capability_manager: &mut CapabilityManager,
+) -> SimpleResult<DebugLogger>
 where
     F: Fn(DebugLogSource, DebugLogMessageType, u32, DebugLogSeverity, &str) + Send + Sync + 'static,
 {
-    if !supports_debug_output() {
-        return Err(simple_error!("OpenGL debug output is not supported"));
-    }
-
-    // Нужна актуальная информация по флагам, берем с GPU: большой оверхед, но логгер инициируется обычно один раз
-    let mut capability_manager = CapabilityManager::new(true);
-
     let previous_debug_output = capability_manager.is_capability_enabled(Capability::DebugOutput);
     let previous_synchronous_output =
         capability_manager.is_capability_enabled(Capability::DebugOutputSynchronous);
@@ -234,8 +179,8 @@ where
     Ok(DebugLogger {
         _callback_data: callback_data,
         previous_debug_output,
-        capability_manager,
         previous_synchronous_output,
+        attached: true,
         _thread_affinity: PhantomData,
     })
 }
@@ -243,13 +188,8 @@ where
 /// Проверить, поддерживаются ли отладочные сообщения OpenGL.
 ///
 /// Требует загруженных функций OpenGL и текущего контекста версии 3.3 или выше.
-pub fn supports_debug_output() -> bool {
-    let (mut major, mut minor) = (0, 0);
-    unsafe {
-        gl::GetIntegerv(gl::MAJOR_VERSION, &mut major);
-        gl::GetIntegerv(gl::MINOR_VERSION, &mut minor);
-    }
-
-    let api_supported = (major, minor) >= (4, 3) || get_extensions().contains(&Extension::KhrDebug);
+pub fn supports_debug_output(version: &OpenGlVersion) -> bool {
+    let api_supported = (version.get_major(), version.get_minor()) >= (4, 3)
+        || version.has_extension(&Extension::KhrDebug);
     api_supported && gl::DebugMessageCallback::is_loaded()
 }

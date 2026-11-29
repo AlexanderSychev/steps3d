@@ -1,9 +1,7 @@
 //! Провоцирующая вершина
 
-use gl::{
-    FIRST_VERTEX_CONVENTION, GetIntegerv, LAST_VERTEX_CONVENTION, PROVOKING_VERTEX, ProvokingVertex,
-};
-use simple_error::{SimpleError, SimpleResult, simple_error};
+use super::typings::impl_gl_enum_traits;
+use simple_error::{SimpleResult, simple_error};
 use strum::FromRepr;
 
 /// Тип используемой провоцирующей вершины
@@ -11,44 +9,34 @@ use strum::FromRepr;
 #[repr(u32)]
 pub enum ProvokingVertexConvention {
     /// Первая вершина
-    FirstVertex = FIRST_VERTEX_CONVENTION,
+    FirstVertex = gl::FIRST_VERTEX_CONVENTION,
     /// Последняя вершина (значение по-умолчанию согласно конвенциям OpenGL)
     #[default]
-    LastVertex = LAST_VERTEX_CONVENTION,
+    LastVertex = gl::LAST_VERTEX_CONVENTION,
 }
-
-impl PartialEq<u32> for ProvokingVertexConvention {
-    fn eq(&self, other: &u32) -> bool {
-        *self as u32 == *other
-    }
-}
-
-impl TryFrom<u32> for ProvokingVertexConvention {
-    type Error = SimpleError;
-
-    fn try_from(value: u32) -> SimpleResult<Self> {
-        Self::from_repr(value).ok_or_else(|| {
-            simple_error!(
-                "Cannot create \"ProvokingVertexConvention\" value from \"u32\" value: {}",
-                value
-            )
-        })
-    }
-}
+impl_gl_enum_traits!(ProvokingVertexConvention);
 
 /// Менеджер состояния провоцирующей вершины с кэшированием
 #[derive(Debug, Default)]
-pub struct ProvokingVertexState {
+pub struct ProvokingVertexManager {
     /// Закэшированный тип провоцирующей вершины
     convention: ProvokingVertexConvention,
 }
+impl ProvokingVertexManager {
+    /// Считатать текущее состояния провоцирующей вершины из активного контекста OpenGL
+    pub(in crate::opengl) fn try_from_current_context() -> SimpleResult<Self> {
+        // Запрашиваем значение у GPU
+        let mut convention_raw = 0;
+        unsafe {
+            gl::GetIntegerv(gl::PROVOKING_VERTEX, &mut convention_raw);
+        }
 
-impl ProvokingVertexState {
-    /// Попробовать создать менеджер состояния провоцирующей вершины
-    pub fn try_new() -> SimpleResult<Self> {
-        let mut result = Self::default();
-        result.refresh()?;
-        Ok(result)
+        let convention = match u32::try_from(convention_raw) {
+            Ok(convention) => ProvokingVertexConvention::try_from(convention),
+            Err(err) => Err(simple_error!(err.to_string())),
+        }?;
+
+        Ok(Self { convention })
     }
 
     /// Получить текущую провоцирующую вершину
@@ -65,29 +53,8 @@ impl ProvokingVertexState {
 
         // Сначала обращаемся к GPU, а потом обновляем кэш
         unsafe {
-            ProvokingVertex(convention as u32);
+            gl::ProvokingVertex(convention as u32);
         }
         self.convention = convention;
-    }
-
-    /// Обновить закэшированное состояние из GPU
-    pub fn refresh(&mut self) -> SimpleResult<()> {
-        // Запрашиваем значение у GPU
-        let mut open_gl_value = 0;
-        unsafe {
-            GetIntegerv(PROVOKING_VERTEX, &mut open_gl_value);
-        }
-
-        // Безопасное преобразование в u32
-        let open_gl_value =
-            u32::try_from(open_gl_value).map_err(|err| simple_error!(err.to_string()))?;
-
-        // Безопасное преобразование в ProvokingVertexConvention
-        let convention = ProvokingVertexConvention::try_from(open_gl_value)?;
-
-        // Кэшируем значение
-        self.convention = convention;
-
-        Ok(())
     }
 }

@@ -1,7 +1,9 @@
 //! Различные лимиты GPU для OpenGL
 
+use simple_error::{SimpleResult, simple_error};
+
 /// Ограничения GPU
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct Limits {
     /// Максимально допустимое число атрибутов вершины
     max_vertex_attribs: u32,
@@ -10,17 +12,26 @@ pub struct Limits {
     /// Максимально допустимое смещение уровня детализации текстуры
     max_texture_lod_bias: f32,
 }
-
 impl Limits {
-    ///
-    pub fn new() -> Self {
-        let mut result = Self {
-            max_vertex_attribs: 0,
-            max_texture_size: 0,
-            max_texture_lod_bias: 0.0,
-        };
-        result.refresh();
-        result
+    /// Считать ограничения GPU из активного контекста OpenGL
+    pub fn try_from_current_context() -> SimpleResult<Self> {
+        let mut max_vertex_attribs_raw = 0;
+        let mut max_texture_size = 0;
+        let mut max_texture_lod_bias = 0.0;
+        unsafe {
+            gl::GetIntegerv(gl::MAX_VERTEX_ATTRIBS, &mut max_vertex_attribs_raw);
+            gl::GetIntegerv(gl::MAX_TEXTURE_SIZE, &mut max_texture_size);
+            gl::GetFloatv(gl::MAX_TEXTURE_LOD_BIAS, &mut max_texture_lod_bias);
+        }
+
+        let max_vertex_attribs =
+            u32::try_from(max_vertex_attribs_raw).map_err(|err| simple_error!(err.to_string()))?;
+
+        Ok(Self {
+            max_vertex_attribs,
+            max_texture_size,
+            max_texture_lod_bias,
+        })
     }
 
     /// Получить максимально допустимое число атрибутов вершины
@@ -36,21 +47,5 @@ impl Limits {
     /// Получить максимально допустимое смещение уровня детализации текстуры
     pub fn get_max_texture_lod_bias(&self) -> f32 {
         self.max_texture_lod_bias
-    }
-
-    /// "Опросить" GPU-устройство и обновить лимиты
-    pub fn refresh(&mut self) {
-        let mut max_vertex_attribs = 0;
-        let mut max_texture_size = 0;
-        let mut max_texture_lod_bias = 0.0;
-        unsafe {
-            gl::GetIntegerv(gl::MAX_VERTEX_ATTRIBS, &mut max_vertex_attribs);
-            gl::GetIntegerv(gl::MAX_TEXTURE_SIZE, &mut max_texture_size);
-            gl::GetFloatv(gl::MAX_TEXTURE_LOD_BIAS, &mut max_texture_lod_bias);
-        }
-
-        self.max_vertex_attribs = max_vertex_attribs as u32;
-        self.max_texture_size = max_texture_size as i32;
-        self.max_texture_lod_bias = max_texture_lod_bias;
     }
 }

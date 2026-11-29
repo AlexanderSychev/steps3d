@@ -1,5 +1,6 @@
 //! Обработка ошибок OpenGL
 
+use super::typings::impl_gl_enum_traits;
 use simple_error::{SimpleError, SimpleResult, simple_error};
 use strum::FromRepr;
 
@@ -14,25 +15,7 @@ pub enum ErrorType {
     StackUnderflow = gl::STACK_UNDERFLOW,
     StackOverflow = gl::STACK_OVERFLOW,
 }
-
-impl PartialEq<u32> for ErrorType {
-    fn eq(&self, other: &u32) -> bool {
-        *self as u32 == *other
-    }
-}
-
-impl TryFrom<u32> for ErrorType {
-    type Error = SimpleError;
-
-    fn try_from(value: u32) -> SimpleResult<Self> {
-        Self::from_repr(value).ok_or_else(|| {
-            simple_error!(
-                "Cannot create \"ErrorType\" value from \"u32\" value: {}",
-                value
-            )
-        })
-    }
-}
+impl_gl_enum_traits!(ErrorType);
 
 /// Забрать все накопленные ошибки OpenGL и объединить их в одно сообщение.
 ///

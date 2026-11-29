@@ -3,6 +3,7 @@
 //! Этот модуль отвечает только за создание SDL-окна/контекста и платформенные
 //! операции. Загрузчик OpenGL и GL API находятся в модуле `opengl`.
 
+use super::opengl::OpenGlContextProvider;
 use sdl2::{
     EventPump, Sdl, VideoSubsystem, init,
     video::{GLContext, GLProfile, Window},
@@ -47,19 +48,6 @@ impl SdlGlWindow {
         })
     }
 
-    /// Получить адрес OpenGL-функции через SDL.
-    ///
-    /// Передавайте этот метод загрузчику из `opengl`, например:
-    /// `opengl::load_with(|name| window.gl_get_proc_address(name))`.
-    pub fn gl_get_proc_address(&self, name: &str) -> *const c_void {
-        self.video.gl_get_proc_address(name) as *const c_void
-    }
-
-    /// Проверить, является ли контекст окна текущим для данного потока.
-    pub fn is_context_current(&self) -> bool {
-        self._gl_context.is_current()
-    }
-
     /// Поменять местами передний и задний буферы окна.
     pub fn swap_buffers(&self) {
         self.window.gl_swap_window();
@@ -70,5 +58,14 @@ impl SdlGlWindow {
         self._sdl
             .event_pump()
             .map_err(|message| simple_error!(message))
+    }
+}
+impl OpenGlContextProvider for SdlGlWindow {
+    fn is_current(&self) -> bool {
+        self._gl_context.is_current()
+    }
+
+    fn get_proc_address(&self, name: &'static str) -> *const std::ffi::c_void {
+        self.video.gl_get_proc_address(name) as *const c_void
     }
 }

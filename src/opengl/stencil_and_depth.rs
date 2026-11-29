@@ -1,11 +1,6 @@
 //! Буфер трафарета и тест глубины
 
-use gl::{
-    ALWAYS, DECR, DECR_WRAP, DepthFunc, DepthMask, EQUAL, FALSE, GEQUAL, GREATER, INCR, INCR_WRAP,
-    INVERT, KEEP, LEQUAL, LESS, NEVER, NOTEQUAL, REPLACE, StencilFunc, StencilMask, StencilOp,
-    TRUE, ZERO,
-};
-use simple_error::{SimpleError, SimpleResult, simple_error};
+use super::typings::impl_gl_enum_traits;
 use strum::FromRepr;
 
 /// Операции сравнения для трафарета и теста глубины
@@ -13,39 +8,22 @@ use strum::FromRepr;
 #[repr(u32)]
 pub enum CompareOperation {
     /// Тест никогда не выполнен
-    Never = NEVER,
+    Never = gl::NEVER,
     /// Тест всегда выполнен (значение по-умолчанию)
     #[default]
-    Always = ALWAYS,
+    Always = gl::ALWAYS,
     /// Тест выполнен, если эталонное значение равно значению в буфере
-    Equal = EQUAL,
+    Equal = gl::EQUAL,
     /// Тест выполнен, если эталонное значение не равно значению в буфере
-    NotEqual = NOTEQUAL,
+    NotEqual = gl::NOTEQUAL,
     /// Тест выполнен, если эталонное значение меньше значения в буфере
-    Less = LESS,
+    Less = gl::LESS,
     /// Тест выполнен, если эталонное значение меньше или равно значению в буфере
-    LessEqual = LEQUAL,
+    LessEqual = gl::LEQUAL,
     /// Тест выполнен, если эталонное значение больше значения в буфере
-    Greater = GREATER,
+    Greater = gl::GREATER,
     /// Тест выполнен, если эталонное значение больше или равно значению в буфере
-    GreaterEqual = GEQUAL,
-}
-impl PartialEq<u32> for CompareOperation {
-    fn eq(&self, other: &u32) -> bool {
-        *self as u32 == *other
-    }
-}
-impl TryFrom<u32> for CompareOperation {
-    type Error = SimpleError;
-
-    fn try_from(value: u32) -> SimpleResult<Self> {
-        Self::from_repr(value).ok_or_else(|| {
-            simple_error!(
-                "Cannot create \"CompareOperation\" value from \"u32\" value: {}",
-                value
-            )
-        })
-    }
+    GreaterEqual = gl::GEQUAL,
 }
 
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]
@@ -53,39 +31,24 @@ impl TryFrom<u32> for CompareOperation {
 pub enum StencilOperation {
     /// Оставляет значение в буфере трафарета без изменений (значение по-умолчанию)
     #[default]
-    Keep = KEEP,
+    Keep = gl::KEEP,
     /// Обнуляет значение в буфере трафарета
-    Zero = ZERO,
+    Zero = gl::ZERO,
     /// Заменяет значение в буфере трафарета эталонным значением
-    Replace = REPLACE,
+    Replace = gl::REPLACE,
     /// Инкрементирует значение в буфере трафарета с насыщением
-    Incr = INCR,
+    Incr = gl::INCR,
     /// Инкрементирует значение в буфере трафарета с заворачиванием
-    IncrWrap = INCR_WRAP,
+    IncrWrap = gl::INCR_WRAP,
     /// Декрементирует значение в буфере трафарета с насыщением
-    Decr = DECR,
+    Decr = gl::DECR,
     /// Декрементирует значение в буфере трафарета с заворачиванием
-    DecrWrap = DECR_WRAP,
+    DecrWrap = gl::DECR_WRAP,
     /// Инвертирует биты значения в буфере трафарета
-    Invert = INVERT,
+    Invert = gl::INVERT,
 }
-impl PartialEq<u32> for StencilOperation {
-    fn eq(&self, other: &u32) -> bool {
-        *self as u32 == *other
-    }
-}
-impl TryFrom<u32> for StencilOperation {
-    type Error = SimpleError;
 
-    fn try_from(value: u32) -> SimpleResult<Self> {
-        Self::from_repr(value).ok_or_else(|| {
-            simple_error!(
-                "Cannot create \"StencilOperation\" value from \"u32\" value: {}",
-                value
-            )
-        })
-    }
-}
+impl_gl_enum_traits!(CompareOperation, StencilOperation);
 
 /// Состояние настройки буфера трафарета
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
@@ -105,7 +68,6 @@ pub struct StencilState {
     /// Операция при успешном прохождении обоих тестов
     pub on_pass: StencilOperation,
 }
-
 impl Default for StencilState {
     /// Дефолтные значения строго по спецификации OpenGL
     fn default() -> Self {
@@ -120,7 +82,6 @@ impl Default for StencilState {
         }
     }
 }
-
 impl StencilState {
     /// Начать настройку с дефолтных значений OpenGL
     pub const fn new() -> Self {
@@ -170,13 +131,13 @@ impl StencilState {
     /// Применить данную конфигурацию к текущему контексту OpenGL
     pub fn apply(&self) {
         unsafe {
-            StencilFunc(self.compare as u32, self.reference, self.read_mask as u32);
-            StencilOp(
+            gl::StencilFunc(self.compare as u32, self.reference, self.read_mask as u32);
+            gl::StencilOp(
                 self.on_stencil_fail as u32,
                 self.on_depth_fail as u32,
                 self.on_pass as u32,
             );
-            StencilMask(self.write_mask as u32);
+            gl::StencilMask(self.write_mask as u32);
         }
     }
 }
@@ -189,7 +150,6 @@ pub struct DepthState {
     /// Разрешена ли запись в буфер глубины (аналог glDepthMask)
     pub write_enabled: bool,
 }
-
 impl Default for DepthState {
     /// Дефолтные значения строго по спецификации OpenGL
     fn default() -> Self {
@@ -201,7 +161,6 @@ impl Default for DepthState {
         }
     }
 }
-
 impl DepthState {
     /// Начать настройку с дефолтных значений OpenGL
     pub const fn new() -> Self {
@@ -225,10 +184,14 @@ impl DepthState {
 
     /// Применить настройки к текущему контексту OpenGL
     pub fn apply(&self) {
-        let mask = if self.write_enabled { TRUE } else { FALSE };
+        let mask = if self.write_enabled {
+            gl::TRUE
+        } else {
+            gl::FALSE
+        };
         unsafe {
-            DepthFunc(self.compare as u32);
-            DepthMask(mask);
+            gl::DepthFunc(self.compare as u32);
+            gl::DepthMask(mask);
         }
     }
 }

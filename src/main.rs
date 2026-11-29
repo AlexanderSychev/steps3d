@@ -1,7 +1,5 @@
 use simple_error::SimpleResult;
 
-use crate::opengl::CapabilityManager;
-
 mod app;
 mod canvas;
 mod color;
@@ -25,36 +23,31 @@ fn main() -> SimpleResult<()> {
 
     // Начальная инициализация
     let window = sdl_window::SdlGlWindow::try_new("Steps 3D - OpenGL", WIDTH, HEIGHT)?;
-    opengl::load_with(|name| window.gl_get_proc_address(name));
+    let mut context = opengl::OpenGlContext::try_new(&window)?;
 
-    // "Опрос" устройства
-    let mut capabilities = CapabilityManager::new(false);
-
-    let _debug_logger = if opengl::log::supports_debug_output() {
-        Some(opengl::log::attach_log(
-            |source, message_type, id, severity, message| {
-                use log::{debug, info, trace, warn};
-                let text = format!(
-                    "[OPENGL][#{}][SOURCE: {:?}][TYPE: {:?}]: {}",
-                    id, source, message_type, message
-                );
-                match severity {
-                    opengl::log::DebugLogSeverity::DebugSeverityHigh => warn!("{}", text),
-                    opengl::log::DebugLogSeverity::DebugSeverityMedium => info!("{}", text),
-                    opengl::log::DebugLogSeverity::DebugSeverityLow => debug!("{}", text),
-                    opengl::log::DebugLogSeverity::DebugSeverityNotification => trace!("{}", text),
-                }
-            },
-        )?)
-    } else {
+    // "Опрос" устройства и привязка GL debug logger к этому контексту.
+    let debug_logger_attached =
+        context.attach_debug_logger(|source, message_type, id, severity, message| {
+            use log::{debug, info, trace, warn};
+            let text = format!(
+                "[OPENGL][#{}][SOURCE: {:?}][TYPE: {:?}]: {}",
+                id, source, message_type, message
+            );
+            match severity {
+                opengl::log::DebugLogSeverity::DebugSeverityHigh => warn!("{}", text),
+                opengl::log::DebugLogSeverity::DebugSeverityMedium => info!("{}", text),
+                opengl::log::DebugLogSeverity::DebugSeverityLow => debug!("{}", text),
+                opengl::log::DebugLogSeverity::DebugSeverityNotification => trace!("{}", text),
+            }
+        })?;
+    if !debug_logger_attached {
         log::warn!("OpenGL debug output is not supported by this context");
-        None
-    };
+    }
 
     // Отдельно включить отсечение и задать параметры лицевых граней.
-    capabilities.enable(opengl::Capability::CullFace);
-    opengl::configuration::FrontFaceDirection::Clockwise.set();
-    opengl::configuration::CullFaceMode::Back.set();
+    let faces_manager = context.get_faces_manager_mut();
+    faces_manager.set_direction(opengl::FrontFaceDirection::Clockwise);
+    faces_manager.set_mode(opengl::CullFaceMode::Back);
 
     // Инициализировать настройки буферов кадра.
     let color_buffer = opengl::Buffer::default_color();
@@ -62,7 +55,8 @@ fn main() -> SimpleResult<()> {
     let stencil_buffer = opengl::Buffer::default_stencil();
     opengl::Buffer::clear_buffers(&[color_buffer, depth_buffer, stencil_buffer]);
 
-    opengl::configuration::set_viewport_size(WIDTH, HEIGHT)?;
+    let viewport = context.get_viewport_manager_mut();
+    viewport.resize(WIDTH, HEIGHT)?;
     opengl::errors::check_errors()?;
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
@@ -85,7 +79,7 @@ fn main() -> SimpleResult<()> {
                 } => {
                     if let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) {
                         if width > 0 && height > 0 {
-                            opengl::configuration::set_viewport_size(width, height)?;
+                            viewport.resize(WIDTH, HEIGHT)?;
                             opengl::errors::check_errors()?;
                         }
                     }

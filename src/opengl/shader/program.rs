@@ -1,53 +1,83 @@
 //! Шейдерная программа
 
+use super::super::context::OpenGlContext;
 use super::shader_object::Shader;
 use super::uniform::UniformData;
 use simple_error::{SimpleResult, simple_error};
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 
-/// Защитник для автоматической привязки и отвязки шейдерной программы
-pub struct CurrentShaderProgramGuard<'a> {
-    previous_program: u32,
-    next_program: u32,
-    program: &'a ShaderProgram,
+/// Управляющая структура для шейдерных программ контекста OpenGL.
+#[derive(Debug)]
+pub struct ProgramManager {
+    stack: Vec<NonZeroU32>,
 }
-impl<'a> CurrentShaderProgramGuard<'a> {
-    fn new(next_program: &'a ShaderProgram) -> Self {
-        let next_program_raw = next_program.opengl_id.get();
-        let mut previous_program = 0;
-        unsafe {
-            gl::GetIntegerv(gl::CURRENT_PROGRAM, &mut previous_program);
-        }
-        let previous_program_raw = previous_program as u32;
-
-        if previous_program_raw != next_program_raw {
-            unsafe {
-                gl::UseProgram(next_program_raw);
-            }
-        }
-
-        Self {
-            previous_program: previous_program_raw,
-            next_program: next_program_raw,
-            program: next_program,
-        }
+impl ProgramManager {
+    pub(in crate::opengl) fn new() -> Self {
+        Self { stack: vec![] }
     }
 
-    /// Установить значение uniform-переменной (быстрый путь без повторного glUseProgram)
+    pub fn get_bound(&self) -> Option<NonZeroU32> {
+        self.stack.last().copied()
+    }
+
+    pub fn is_bound(&self, program_id: NonZeroU32) -> bool {
+        self.get_bound() == Some(program_id)
+    }
+
+    fn push_program(&mut self, program_id: NonZeroU32) -> SimpleResult<()> {
+        if self.is_bound(program_id) {
+            return Err(simple_error!(
+                "Shader program #{} already bound",
+                program_id
+            ));
+        }
+        self.stack.push(program_id);
+        unsafe {
+            gl::UseProgram(program_id.get());
+        }
+        Ok(())
+    }
+
+    fn pop_program(&mut self) {
+        self.stack.pop();
+        let previous = self.get_bound().map_or(0, NonZeroU32::get);
+        unsafe {
+            gl::UseProgram(previous);
+        }
+    }
+}
+
+/// RAII-гард, гарантирующий строгий LIFO-порядок привязки программ
+pub struct ProgramBindGuard<'manager, 'program> {
+    manager: &'manager mut ProgramManager,
+    program: &'program ShaderProgram,
+}
+
+impl<'manager, 'program> ProgramBindGuard<'manager, 'program> {
+    /// Установить значение uniform-переменной для текущей привязанной программы
     pub fn set_uniform<T: UniformData>(&mut self, name: &str, value: &T) {
         if let Some(&location) = self.program.uniform_locations.get(name) {
             value.set_uniform_value(location);
         }
     }
+
+    /// Вложенная привязка другой шейдерной программы поверх текущей
+    pub fn bind<'next_prog>(
+        &mut self,
+        program: &'next_prog ShaderProgram,
+    ) -> SimpleResult<ProgramBindGuard<'_, 'next_prog>> {
+        self.manager.push_program(program.opengl_id)?;
+        Ok(ProgramBindGuard {
+            manager: self.manager,
+            program,
+        })
+    }
 }
-impl Drop for CurrentShaderProgramGuard<'_> {
+
+impl Drop for ProgramBindGuard<'_, '_> {
     fn drop(&mut self) {
-        if self.previous_program != self.next_program {
-            unsafe {
-                gl::UseProgram(self.previous_program);
-            }
-        }
+        self.manager.pop_program();
     }
 }
 
@@ -205,16 +235,29 @@ impl ShaderProgram {
         Ok(result)
     }
 
-    /// Привязать программу к контексту OpenGL с автоматическим восстановлением
-    /// предыдущей привязанной программы при выходе из области видимости
-    pub fn bind(&self) -> CurrentShaderProgramGuard<'_> {
-        CurrentShaderProgramGuard::new(&self)
+    /// Первичная привязка программы через менеджер
+    pub fn bind<'manager, 'program>(
+        &'program self,
+        context: &'manager mut OpenGlContext,
+    ) -> SimpleResult<ProgramBindGuard<'manager, 'program>> {
+        let manager = context.get_program_manager_mut();
+        manager.push_program(self.opengl_id)?;
+        Ok(ProgramBindGuard {
+            manager,
+            program: self,
+        })
     }
 
-    /// Установить значение uniform-переменной
-    pub fn set_uniform<T: UniformData>(&self, name: &str, value: &T) {
-        let mut guard = self.bind();
+    /// Установить значение uniform-переменной (создаёт временный гард на время вызова)
+    pub fn set_uniform<T: UniformData>(
+        &self,
+        context: &mut OpenGlContext,
+        name: &str,
+        value: &T,
+    ) -> SimpleResult<()> {
+        let mut guard = self.bind(context)?;
         guard.set_uniform(name, value);
+        Ok(())
     }
 }
 impl Drop for ShaderProgram {
