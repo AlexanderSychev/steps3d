@@ -27,13 +27,13 @@ impl_gl_enum_traits!(BlendFactor);
 
 /// Настройки смешивания цветов
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
-pub struct BlendColorsState {
+pub struct BlendColorsSettings {
     /// Исходный цвет (цвет фрагмента)
     pub source: BlendFactor,
     /// Цвет приемника (цвет буфера)
     pub destination: BlendFactor,
 }
-impl Default for BlendColorsState {
+impl Default for BlendColorsSettings {
     fn default() -> Self {
         Self {
             source: BlendFactor::One,
@@ -41,7 +41,7 @@ impl Default for BlendColorsState {
         }
     }
 }
-impl BlendColorsState {
+impl BlendColorsSettings {
     /// Создать состояние со значениями OpenGL по умолчанию
     pub const fn new() -> Self {
         Self {

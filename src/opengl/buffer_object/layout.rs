@@ -1,4 +1,4 @@
-use super::super::limits::Limits;
+use super::super::context::OpenGlContext;
 use super::super::typings::{GlScalar, ValueType};
 use bytemuck::Pod;
 use glam::{Vec2, Vec3};
@@ -123,14 +123,14 @@ impl VertexAttribute {
         location: u32,
         offset: usize,
         normalized: bool,
-        limits: &Limits,
+        context: &OpenGlContext,
     ) -> SimpleResult<VertexAttribute> {
         Self::from_type_with_input_type::<T>(
             location,
             offset,
             normalized,
             VertexAttributeInputType::Float,
-            limits,
+            context,
         )
     }
 
@@ -140,18 +140,23 @@ impl VertexAttribute {
         offset: usize,
         normalized: bool,
         input_type: VertexAttributeInputType,
-        limits: &Limits,
+        context: &OpenGlContext,
     ) -> SimpleResult<VertexAttribute> {
         let components = T::COMPONENTS;
         if !(1..=4).contains(&components) {
             return Err(simple_error!("Components count must be value from 1 to 4"));
         }
 
-        if location >= limits.get_max_vertex_attribs() {
+        let max_vertex_attribs = {
+            let limits = context.get_limits();
+            limits.get_max_vertex_attribs()
+        };
+
+        if location >= max_vertex_attribs {
             return Err(simple_error!(
                 "Location is too large: {:?}. Max allowed value is {:?}",
-                &location,
-                &limits.get_max_vertex_attribs()
+                location,
+                max_vertex_attribs
             ));
         }
 
@@ -276,7 +281,7 @@ impl<T: Pod> VertexLayout<T> {
 
 /// Генерирует описание для вершин из графического модуля
 macro_rules! create_vertex_layout {
-    ($vertex_type:ty, $limits:expr, [
+    ($vertex_type:ty, $context:expr, [
         $( $location:expr => $field:ident : $field_type:ty $( { normalized: $norm:expr } )? ),* $(,)?
     ]) => {{
         let attributes = [
@@ -285,7 +290,7 @@ macro_rules! create_vertex_layout {
                     $location,
                     core::mem::offset_of!($vertex_type, $field),
                     $crate::opengl::buffer_object::layout::create_vertex_layout!(@norm $( $norm )?),
-                    $limits,
+                    $context,
                 )?
             ),*
         ];

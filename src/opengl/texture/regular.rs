@@ -1,7 +1,6 @@
 //! "Обычные" текстуры
 
-use super::super::errors::check_errors;
-use super::super::limits::Limits;
+use super::super::context::OpenGlContext;
 use super::guards::{PixelUnpackAlignmentGuard, TextureBindingGuard};
 use super::parameter::{
     BaseTextureMinFilter, BaseTextureParametersWizard, MipmappedTextureMinFilter,
@@ -27,7 +26,7 @@ pub struct RegularTexture {
 }
 
 impl Drop for RegularTexture {
-    // Деструктор: автоматически удаляем текстуру из контекста OpenGL при удалении объекта текстуры
+    // Уничтожать текстуру нужно, пока текущим является создавший её контекст OpenGL.
     fn drop(&mut self) {
         unsafe {
             gl::DeleteTextures(1, &self.opengl_id.get());
@@ -36,8 +35,11 @@ impl Drop for RegularTexture {
 }
 impl RegularTexture {
     /// Попробовать создать и загрузить в GPU текстуру из полученного изображения с настройками по-умолчанию
-    pub fn try_from_picture(limits: &Limits, pic: &Picture) -> SimpleResult<RegularTexture> {
-        Self::try_from_picture_with_configure(limits, pic, |wizard| {
+    pub fn try_from_picture(
+        context: &OpenGlContext,
+        pic: &Picture,
+    ) -> SimpleResult<RegularTexture> {
+        Self::try_from_picture_with_configure(context, pic, |wizard| {
             wizard.apply(MipmappedTextureWrap::new(
                 TextureWrapAxis::S,
                 MipmappedTextureWrapMode::Repeat,
@@ -55,30 +57,37 @@ impl RegularTexture {
 
     /// Попробовать создать и загрузить в GPU текстуру из полученного изображения с последующей настройкой
     pub fn try_from_picture_with_configure<F>(
-        limits: &Limits,
+        context: &OpenGlContext,
         pic: &Picture,
         configure: F,
     ) -> SimpleResult<RegularTexture>
     where
         F: FnOnce(&BaseTextureParametersWizard<MipmappedTextureTarget>) -> SimpleResult<()>,
     {
+        context.ensure_current()?;
+
+        let max_texture_size = {
+            let limits = context.get_limits();
+            limits.get_max_texture_size()
+        };
+
         // Преобразование и валидация размеров текстуры
         let width = pic.get_width();
         let height = pic.get_height();
         let gl_width = i32::try_from(width).map_err(|err| simple_error!(err.to_string()))?;
-        if gl_width > limits.get_max_texture_size() {
+        if gl_width > max_texture_size {
             return Err(simple_error!(
                 "Texture width is too large: {}px. Max allowed texture width is {}px",
                 gl_width,
-                limits.get_max_texture_size()
+                max_texture_size
             ));
         }
         let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
-        if gl_height > limits.get_max_texture_size() {
+        if gl_height > max_texture_size {
             return Err(simple_error!(
                 "Texture height is too large: {}px. Max allowed texture height is {}px",
                 gl_height,
-                limits.get_max_texture_size()
+                max_texture_size
             ));
         }
 
@@ -136,17 +145,20 @@ impl RegularTexture {
 
         // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
         // то дескриптор текстуры должен автоматически удалиться
-        check_errors()?;
+        {
+            let errors_manager = context.get_errors_manager();
+            errors_manager.check_errors()
+        }?;
 
         Ok(result)
     }
 
     /// Попробовать создать и загрузить в GPU текстуру из полученного изображения с готовыми MIP-уровнями с настройками по умолчанию
     pub fn try_from_mip_mapped(
-        limits: &Limits,
+        context: &OpenGlContext,
         mipmapped: &MipMappedTexture,
     ) -> SimpleResult<RegularTexture> {
-        Self::try_from_mip_mapped_with_configure(limits, mipmapped, |wizard| {
+        Self::try_from_mip_mapped_with_configure(context, mipmapped, |wizard| {
             wizard.apply(MipmappedTextureWrap::new(
                 TextureWrapAxis::S,
                 MipmappedTextureWrapMode::Repeat,
@@ -164,30 +176,37 @@ impl RegularTexture {
 
     /// Попробовать создать и загрузить в GPU текстуру из полученного изображения с готовыми MIP-уровнями с последующей настройкой
     pub fn try_from_mip_mapped_with_configure<F>(
-        limits: &Limits,
+        context: &OpenGlContext,
         mipmapped: &MipMappedTexture,
         configure: F,
     ) -> SimpleResult<RegularTexture>
     where
         F: FnOnce(&MipmappedTextureParametersWizard<MipmappedTextureTarget>) -> SimpleResult<()>,
     {
+        context.ensure_current()?;
+
+        let max_texture_size = {
+            let limits = context.get_limits();
+            limits.get_max_texture_size()
+        };
+
         // Преобразование и валидация размеров текстуры
         let width = mipmapped.get_width();
         let height = mipmapped.get_height();
         let gl_width = i32::try_from(width).map_err(|err| simple_error!(err.to_string()))?;
-        if gl_width > limits.get_max_texture_size() {
+        if gl_width > max_texture_size {
             return Err(simple_error!(
                 "Texture width is too large: {}px. Max allowed texture width is {}px",
                 gl_width,
-                limits.get_max_texture_size()
+                max_texture_size
             ));
         }
         let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
-        if gl_height > limits.get_max_texture_size() {
+        if gl_height > max_texture_size {
             return Err(simple_error!(
                 "Texture height is too large: {}px. Max allowed texture height is {}px",
                 gl_height,
-                limits.get_max_texture_size()
+                max_texture_size
             ));
         }
 
@@ -256,16 +275,21 @@ impl RegularTexture {
 
         // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
         // то дескриптор текстуры должен автоматически удалиться
-        check_errors()?;
+        {
+            let errors_manager = context.get_errors_manager();
+            errors_manager.check_errors()
+        }?;
 
         Ok(result)
     }
 
-    /// Сделать текстуру текущей
-    pub fn bind(&self) {
+    /// Сделать текстуру текущей в контексте, в котором она была создана.
+    pub fn bind(&self, context: &OpenGlContext) -> SimpleResult<()> {
+        context.ensure_current()?;
         unsafe {
             gl::BindTexture(self.target as u32, self.opengl_id.get());
         }
+        Ok(())
     }
 
     /// Получить ширину текстуры

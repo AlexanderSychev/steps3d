@@ -71,15 +71,7 @@ pub struct StencilState {
 impl Default for StencilState {
     /// Дефолтные значения строго по спецификации OpenGL
     fn default() -> Self {
-        Self {
-            compare: CompareOperation::Always,
-            reference: 0,
-            read_mask: 0xFF,  // В OpenGL по умолчанию все биты активны (1)
-            write_mask: 0xFF, // В OpenGL по умолчанию запись разрешена во все биты
-            on_stencil_fail: StencilOperation::Keep,
-            on_depth_fail: StencilOperation::Keep,
-            on_pass: StencilOperation::Keep,
-        }
+        Self::new()
     }
 }
 impl StencilState {
@@ -88,8 +80,8 @@ impl StencilState {
         Self {
             compare: CompareOperation::Always,
             reference: 0,
-            read_mask: 0xFF,
-            write_mask: 0xFF,
+            read_mask: 0xFF,  // В OpenGL по умолчанию все биты активны (1)
+            write_mask: 0xFF, // В OpenGL по умолчанию запись разрешена во все биты
             on_stencil_fail: StencilOperation::Keep,
             on_depth_fail: StencilOperation::Keep,
             on_pass: StencilOperation::Keep,
@@ -127,17 +119,43 @@ impl StencilState {
         self.write_mask = write_mask;
         self
     }
+}
 
-    /// Применить данную конфигурацию к текущему контексту OpenGL
-    pub fn apply(&self) {
-        unsafe {
-            gl::StencilFunc(self.compare as u32, self.reference, self.read_mask as u32);
-            gl::StencilOp(
-                self.on_stencil_fail as u32,
-                self.on_depth_fail as u32,
-                self.on_pass as u32,
-            );
-            gl::StencilMask(self.write_mask as u32);
+/// Менеджер текущих настроек буфера трафарета
+#[derive(Debug)]
+pub struct StencilStateManager {
+    /// Текущие настройки буфера трафарета
+    state: StencilState,
+}
+impl StencilStateManager {
+    pub(in crate::opengl) fn from_current_context() -> Self {
+        Self {
+            state: StencilState::new(),
+        }
+    }
+
+    /// Получить текущие настройки буфера трафарета
+    pub fn get_state(&self) -> StencilState {
+        self.state
+    }
+
+    /// Изменить текущие настройки буфера трафарета
+    pub fn set_state(&mut self, state: StencilState) {
+        if self.state != state {
+            unsafe {
+                gl::StencilFunc(
+                    self.state.compare as u32,
+                    self.state.reference,
+                    self.state.read_mask as u32,
+                );
+                gl::StencilOp(
+                    self.state.on_stencil_fail as u32,
+                    self.state.on_depth_fail as u32,
+                    self.state.on_pass as u32,
+                );
+                gl::StencilMask(self.state.write_mask as u32);
+            }
+            self.state = state;
         }
     }
 }
@@ -153,19 +171,16 @@ pub struct DepthState {
 impl Default for DepthState {
     /// Дефолтные значения строго по спецификации OpenGL
     fn default() -> Self {
-        Self {
-            // В OpenGL по умолчанию используется GL_LESS, а не GL_ALWAYS
-            compare: CompareOperation::Less,
-            // Запись в буфер глубины по умолчанию включена (GL_TRUE)
-            write_enabled: true,
-        }
+        Self::new()
     }
 }
 impl DepthState {
     /// Начать настройку с дефолтных значений OpenGL
     pub const fn new() -> Self {
         Self {
+            // В OpenGL по умолчанию используется GL_LESS, а не GL_ALWAYS
             compare: CompareOperation::Less,
+            // Запись в буфер глубины по умолчанию включена (GL_TRUE)
             write_enabled: true,
         }
     }
@@ -181,17 +196,38 @@ impl DepthState {
         self.write_enabled = enabled;
         self
     }
+}
 
-    /// Применить настройки к текущему контексту OpenGL
-    pub fn apply(&self) {
-        let mask = if self.write_enabled {
-            gl::TRUE
-        } else {
-            gl::FALSE
-        };
-        unsafe {
-            gl::DepthFunc(self.compare as u32);
-            gl::DepthMask(mask);
+/// Менеджер текущих настроек теста глубины
+#[derive(Debug)]
+pub struct DepthStateManager {
+    state: DepthState,
+}
+impl DepthStateManager {
+    pub(in crate::opengl) fn from_current_context() -> Self {
+        Self {
+            state: DepthState::new(),
+        }
+    }
+
+    /// Получить текущие настройки теста глубины
+    pub fn get_state(&self) -> DepthState {
+        self.state
+    }
+
+    /// Изменить текущие настройки теста глубины
+    pub fn set_state(&mut self, state: DepthState) {
+        if self.state != state {
+            let mask = if self.state.write_enabled {
+                gl::TRUE
+            } else {
+                gl::FALSE
+            };
+            unsafe {
+                gl::DepthFunc(self.state.compare as u32);
+                gl::DepthMask(mask);
+            }
+            self.state = state;
         }
     }
 }

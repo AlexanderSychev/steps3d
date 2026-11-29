@@ -45,9 +45,11 @@ fn main() -> SimpleResult<()> {
     }
 
     // Отдельно включить отсечение и задать параметры лицевых граней.
-    let faces_manager = context.get_faces_manager_mut();
-    faces_manager.set_direction(opengl::FrontFaceDirection::Clockwise);
-    faces_manager.set_mode(opengl::CullFaceMode::Back);
+    {
+        let faces_manager = context.get_faces_manager_mut();
+        faces_manager.set_direction(opengl::FrontFaceDirection::Clockwise);
+        faces_manager.set_mode(opengl::CullFaceMode::Back);
+    }
 
     // Инициализировать настройки буферов кадра.
     let color_buffer = opengl::Buffer::default_color();
@@ -55,15 +57,17 @@ fn main() -> SimpleResult<()> {
     let stencil_buffer = opengl::Buffer::default_stencil();
     opengl::Buffer::clear_buffers(&[color_buffer, depth_buffer, stencil_buffer]);
 
-    let viewport = context.get_viewport_manager_mut();
-    viewport.resize(WIDTH, HEIGHT)?;
-    opengl::errors::check_errors()?;
+    context.get_viewport_manager_mut().resize(WIDTH, HEIGHT)?;
+    context.get_errors_manager().check_errors()?;
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
     let mut frame_delta = app::FrameDelta::default();
     let mut event_pump = window.event_pump()?;
     'running: loop {
         let frame_start = Instant::now();
+
+        // Удаляем накопившийся "мусор" из контекста OpenGL
+        context.flush_deletions()?;
 
         for event in event_pump.poll_iter() {
             match event {
@@ -77,11 +81,12 @@ fn main() -> SimpleResult<()> {
                     win_event: WindowEvent::SizeChanged(width, height),
                     ..
                 } => {
-                    if let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) {
-                        if width > 0 && height > 0 {
-                            viewport.resize(WIDTH, HEIGHT)?;
-                            opengl::errors::check_errors()?;
-                        }
+                    if let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height))
+                        && width > 0
+                        && height > 0
+                    {
+                        context.get_viewport_manager_mut().resize(width, height)?;
+                        context.get_errors_manager().check_errors()?;
                     }
                 }
                 _ => {}

@@ -3,16 +3,62 @@
 // Импортируем внешние библиотеки
 use log::debug;
 use simple_error::{SimpleResult, simple_error};
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 
 // Импортируем менеджеры
 use super::capability::CapabilityManager;
+use super::errors::ErrorsManager;
 use super::faces::FacesManager;
 use super::limits::Limits;
 use super::log::{DebugLogger, attach_log};
 use super::provoking_vertex::ProvokingVertexManager;
 use super::shader::ProgramManager;
-use super::version::{Extension, OpenGlVersion};
+use super::stencil_and_depth::{DepthStateManager, StencilStateManager};
+use super::version::OpenGlVersion;
 use super::viewport::ViewportManager;
+
+/// Счетчик уникальных идентификатов контекстов OpenGL
+static OPENGL_NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Уникальный идентификатор контекста OpenGL
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OpenGlContextId(u64);
+impl OpenGlContextId {
+    /// Создать новый уникальный идентификатор контекста OpenGL
+    pub fn next() -> Self {
+        Self(OPENGL_NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// Типы объектов для отложенного удаления
+pub enum OpenGlGarbage {
+    /// Шейдер
+    Shader(NonZeroU32),
+    /// Шейдерная программа
+    Program(NonZeroU32),
+}
+
+/// Общий хендл для связи ресурса с контекстом
+#[derive(Clone, Debug)]
+pub struct OpenGlContextHandle {
+    /// Идентификатор контекста
+    context_id: OpenGlContextId,
+    /// Канал для отложенного удаления объектов OpenGL: отправитель
+    garbage_producer: Sender<OpenGlGarbage>,
+}
+impl OpenGlContextHandle {
+    /// Получить идентификатор контекста
+    pub fn get_context_id(&self) -> OpenGlContextId {
+        self.context_id
+    }
+
+    pub fn schedule_delete(&self, item: OpenGlGarbage) {
+        // Игнорируем ошибку, если контекст уже уничтожен вместе с Receiver
+        let _ = self.garbage_producer.send(item);
+    }
+}
 
 /// Провайдер контекста "OpenGL"
 pub trait OpenGlContextProvider {
@@ -24,6 +70,12 @@ pub trait OpenGlContextProvider {
 
 /// Контекст OpenGL. Может существовать только один контекст на поток.
 pub struct OpenGlContext<'native> {
+    /// Уникальный идентификатор контекста
+    id: OpenGlContextId,
+    /// Канал для отложенного удаления объектов OpenGL: отправитель
+    garbage_producer: Sender<OpenGlGarbage>,
+    /// Канал для отложенного удаления объектов OpenGL: получатель
+    garbage_consumer: Receiver<OpenGlGarbage>,
     /// Провайдер нативного контекста OpenGL
     native: &'native dyn OpenGlContextProvider,
     /// Версия OpenGL и ее расширения
@@ -40,6 +92,12 @@ pub struct OpenGlContext<'native> {
     provoking_vertex_manager: ProvokingVertexManager,
     /// Отладочный callback, принадлежащий этому native-контексту
     debug_logger: Option<DebugLogger>,
+    /// Менеджер ошибок OpenGL
+    errors_manager: ErrorsManager,
+    /// Менеджер текущих настроек буфера трафарета
+    stencil_state_manager: StencilStateManager,
+    /// Менеджер текущих настроек теста глубины
+    depth_state_manager: DepthStateManager,
     /// Ограничения GPU
     limits: Limits,
 }
@@ -57,9 +115,16 @@ impl<'native> OpenGlContext<'native> {
         gl::load_with(|name| native.get_proc_address(name));
         debug!("OpenGL loaded.");
 
+        let id = OpenGlContextId::next();
+        let (garbage_producer, garbage_consumer) = std::sync::mpsc::channel();
+
         debug!("Get OpenGL version data...");
         let version = OpenGlVersion::try_from_current_context()?;
         debug!("OpenGL version data received.");
+
+        debug!("Init errors manager...");
+        let errors_manager = ErrorsManager::from_current_context();
+        debug!("Errors manager initialized.");
 
         debug!("Init capabilities manager...");
         let mut capability_manager = CapabilityManager::new(true);
@@ -83,21 +148,66 @@ impl<'native> OpenGlContext<'native> {
         let provoking_vertex_manager = ProvokingVertexManager::try_from_current_context()?;
         debug!("Provoking vertex initialized.");
 
+        debug!("Init stencil state manager...");
+        let stencil_state_manager = StencilStateManager::from_current_context();
+        debug!("Stencil state initialized.");
+
+        debug!("Init depth state manager...");
+        let depth_state_manager = DepthStateManager::from_current_context();
+        debug!("Depth state initialized.");
+
         debug!("Get GPU limits...");
         let limits = Limits::try_from_current_context()?;
         debug!("GPU limits received.");
 
+        debug!("Init shader program manager...");
+        let program_manager = ProgramManager::new();
+        debug!("Shader program manager initialized.");
+
         Ok(OpenGlContext {
+            id,
+            garbage_producer,
+            garbage_consumer,
             native,
             version,
-            program_manager: ProgramManager::new(),
+            program_manager,
             capability_manager,
             viewport_manager,
             faces_manager,
             provoking_vertex_manager,
             limits,
+            errors_manager,
+            stencil_state_manager,
+            depth_state_manager,
             debug_logger: None,
         })
+    }
+
+    /// Получить идентификатор контекста
+    pub fn get_id(&self) -> OpenGlContextId {
+        self.id
+    }
+
+    /// Получить хендл контекста для связи с ресурсами
+    pub fn get_handle(&self) -> OpenGlContextHandle {
+        OpenGlContextHandle {
+            context_id: self.id,
+            garbage_producer: self.garbage_producer.clone(),
+        }
+    }
+
+    /// Очистить очередь отложенного удаления (вызывать, когда контекст активен)
+    pub fn flush_deletions(&mut self) -> SimpleResult<()> {
+        self.ensure_current()?;
+        while let Ok(item) = self.garbage_consumer.try_recv() {
+            unsafe {
+                match item {
+                    OpenGlGarbage::Shader(id) => gl::DeleteShader(id.get()),
+                    OpenGlGarbage::Program(id) => gl::DeleteProgram(id.get()),
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Является ли данный контекст OpenGL текущим
@@ -136,9 +246,6 @@ impl<'native> OpenGlContext<'native> {
             return Err(simple_error!("An OpenGL debug logger is already attached"));
         }
 
-        let major = self.version.get_major();
-        let major = self.version.get_minor();
-        let a = self.version.has_extension(&Extension::KhrDebug);
         if !super::log::supports_debug_output(&self.version) {
             return Ok(false);
         }
@@ -208,13 +315,47 @@ impl<'native> OpenGlContext<'native> {
     }
 
     /// Получить ограничения GPU для чтения (запись не имеет смысла)
-    pub fn limits(&self) -> &Limits {
+    pub fn get_limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// Получить менеджер ошибок OpenGL
+    pub fn get_errors_manager(&self) -> &ErrorsManager {
+        &self.errors_manager
+    }
+
+    /// Получить менеджер текущих настроек буфера трафарета для чтения
+    pub fn get_stencil_state_manager(&self) -> &StencilStateManager {
+        &self.stencil_state_manager
+    }
+
+    /// Получить менеджер текущих настроек буфера трафарета для записи
+    pub fn get_stencil_state_manager_mut(&mut self) -> &mut StencilStateManager {
+        &mut self.stencil_state_manager
+    }
+
+    /// Получить менеджер текущих настроек теста глубины для чтения
+    pub fn get_depth_state_manager(&self) -> &DepthStateManager {
+        &self.depth_state_manager
+    }
+
+    /// Получить менеджер текущих настроек теста глубины для записи
+    pub fn get_depth_state_manager_mut(&mut self) -> &mut DepthStateManager {
+        &mut self.depth_state_manager
     }
 }
 
 impl Drop for OpenGlContext<'_> {
     fn drop(&mut self) {
+        if self.native.is_current() {
+            let flush = self.flush_deletions();
+            if let Err(err) = flush {
+                log::error!("Failed to flush OpenGL deletions on context drop: {}", err);
+            }
+        } else {
+            log::error!("OpenGL context is not current on drop; skipping garbage collection");
+        }
+
         let Some(mut logger) = self.debug_logger.take() else {
             return;
         };

@@ -1,5 +1,6 @@
 //! Базовые типы для шейдеров
 
+use super::super::context::{OpenGlContext, OpenGlContextHandle, OpenGlContextId, OpenGlGarbage};
 use super::super::typings::impl_gl_enum_traits;
 use simple_error::{SimpleResult, simple_error};
 use std::fs::read_to_string;
@@ -27,8 +28,10 @@ pub enum ShaderType {
 impl_gl_enum_traits!(ShaderType);
 
 /// Шейдер
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub struct Shader {
+    /// Связь с контекстом OpenGL
+    context_handle: OpenGlContextHandle,
     /// Тип шейдера
     shader_type: ShaderType,
     /// Идентификатор шейдера OpenGL
@@ -37,15 +40,22 @@ pub struct Shader {
 impl Shader {
     /// Создать шейдер из текстового файла
     pub fn try_new_from_file<P: AsRef<Path>>(
+        context: &OpenGlContext,
         shader_type: ShaderType,
         filepath: P,
     ) -> SimpleResult<Self> {
         let source = read_to_string(filepath).map_err(|err| simple_error!(err.to_string()))?;
-        Self::try_new_from_source(shader_type, &source)
+        Self::try_new_from_source(context, shader_type, &source)
     }
 
     /// Создать шейдер из исходного кода
-    pub fn try_new_from_source(shader_type: ShaderType, source: &str) -> SimpleResult<Self> {
+    pub fn try_new_from_source(
+        context: &OpenGlContext,
+        shader_type: ShaderType,
+        source: &str,
+    ) -> SimpleResult<Self> {
+        context.ensure_current()?;
+
         let source_len = i32::try_from(source.len())
             .map_err(|err| simple_error!("Source code length overflow: {err}"))?;
 
@@ -58,6 +68,7 @@ impl Shader {
         let shader = Self {
             opengl_id,
             shader_type,
+            context_handle: context.get_handle(),
         };
 
         // Загружаем исходный код
@@ -110,6 +121,11 @@ impl Shader {
         Ok(shader)
     }
 
+    /// Получить идентификатор контекста OpenGL
+    pub fn get_context_id(&self) -> OpenGlContextId {
+        self.context_handle.get_context_id()
+    }
+
     /// Получить идентификатор шейдера в OpenGL
     pub fn get_opengl_id(&self) -> NonZeroU32 {
         self.opengl_id
@@ -122,8 +138,10 @@ impl Shader {
 }
 impl Drop for Shader {
     fn drop(&mut self) {
-        unsafe {
-            gl::DeleteShader(self.opengl_id.get());
-        }
+        // Отправляем в очередь; даже если контекст сейчас активен,
+        // централизованное удаление в flush_deletions надежнее,
+        // так как без доступа к `native` мы не знаем, *какой именно* контекст сейчас current.
+        self.context_handle
+            .schedule_delete(OpenGlGarbage::Shader(self.opengl_id));
     }
 }

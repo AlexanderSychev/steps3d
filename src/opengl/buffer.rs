@@ -1,9 +1,5 @@
 //! Работа с глобальными буферами OpenGL
 
-use gl::{
-    COLOR_BUFFER_BIT, Clear, ClearColor, ClearDepth, ClearStencil, ColorMask, DEPTH_BUFFER_BIT,
-    DepthMask, STENCIL_BUFFER_BIT, StencilMask,
-};
 use glam::BVec4;
 use palette::LinSrgba;
 
@@ -72,7 +68,7 @@ impl Buffer {
             mask |= buffer.get_buffer_bit();
         }
         unsafe {
-            Clear(mask);
+            gl::Clear(mask);
         }
     }
 
@@ -110,7 +106,7 @@ impl Buffer {
     pub fn apply_clear_value(&self) {
         match self {
             Buffer::Color(BufferValues { clear_value, .. }) => unsafe {
-                ClearColor(
+                gl::ClearColor(
                     clear_value.red,
                     clear_value.green,
                     clear_value.blue,
@@ -118,10 +114,10 @@ impl Buffer {
                 );
             },
             Buffer::Depth(BufferValues { clear_value, .. }) => unsafe {
-                ClearDepth(*clear_value);
+                gl::ClearDepth(*clear_value);
             },
             Buffer::Stencil(BufferValues { clear_value, .. }) => unsafe {
-                ClearStencil(*clear_value);
+                gl::ClearStencil(*clear_value);
             },
         }
     }
@@ -130,7 +126,7 @@ impl Buffer {
     pub fn apply_mask(&self) {
         match self {
             Buffer::Color(BufferValues { mask_value, .. }) => unsafe {
-                ColorMask(
+                gl::ColorMask(
                     mask_value.x as u8,
                     mask_value.y as u8,
                     mask_value.z as u8,
@@ -138,10 +134,10 @@ impl Buffer {
                 );
             },
             Buffer::Depth(BufferValues { mask_value, .. }) => unsafe {
-                DepthMask(*mask_value as u8);
+                gl::DepthMask(*mask_value as u8);
             },
             Buffer::Stencil(BufferValues { mask_value, .. }) => unsafe {
-                StencilMask(*mask_value);
+                gl::StencilMask(*mask_value);
             },
         }
     }
@@ -149,9 +145,9 @@ impl Buffer {
     /// Преобразовать буфер в значение для битовой маски очистки.
     fn get_buffer_bit(&self) -> u32 {
         match self {
-            Buffer::Color(_) => COLOR_BUFFER_BIT,
-            Buffer::Depth(_) => DEPTH_BUFFER_BIT,
-            Buffer::Stencil(_) => STENCIL_BUFFER_BIT,
+            Buffer::Color(_) => gl::COLOR_BUFFER_BIT,
+            Buffer::Depth(_) => gl::DEPTH_BUFFER_BIT,
+            Buffer::Stencil(_) => gl::STENCIL_BUFFER_BIT,
         }
     }
 }

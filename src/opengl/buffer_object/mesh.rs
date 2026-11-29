@@ -1,5 +1,4 @@
-use super::super::errors::check_errors;
-use super::super::limits::Limits;
+use super::super::context::OpenGlContext;
 use super::super::primitive_mode::PrimitiveMode;
 use super::buffer_data_usage::BufferDataUsage;
 use super::guards::{ElementBufferObject, VertexArrayObject, VertexBufferObject};
@@ -28,12 +27,15 @@ impl OpenGlMesh {
     /// Создать геометрический объект в OpenGL по геометрическому примитиву из движка.
     ///
     /// После создания VAO и VBO останутся привязанными в текущем контексте OpenGL.
+    /// Уничтожать меш также нужно, пока текущим является создавший его контекст.
     pub fn try_new_from_mesh(
         mesh: &Mesh,
-        limits: &Limits,
+        context: &OpenGlContext,
         maybe_vertex_buffer_usage: Option<BufferDataUsage>,
         maybe_element_buffer_usage: Option<BufferDataUsage>,
     ) -> SimpleResult<Self> {
+        context.ensure_current()?;
+
         // -- Предварительная подготовка перед обращением к OpenGL --
 
         // Правила использования VBO и EBO
@@ -41,7 +43,7 @@ impl OpenGlMesh {
         let element_buffer_usage = maybe_element_buffer_usage.unwrap_or(vertex_buffer_usage);
 
         // Подготовка описания вершин
-        let vertex_layout = create_vertex_layout!(Vertex, limits, [
+        let vertex_layout = create_vertex_layout!(Vertex, context, [
             0 => position: Vec3,
             1 => texture_coords: Vec2,
             2 => normal: Vec3,
@@ -83,7 +85,11 @@ impl OpenGlMesh {
         };
 
         // Проверяем на ошибки OpenGL
-        check_errors()?;
+        #[cfg(debug_assertions)]
+        {
+            let errors_manager = context.get_errors_manager();
+            errors_manager.check_errors()
+        }?;
 
         Ok(Self {
             vertex_array_object,
@@ -98,7 +104,13 @@ impl OpenGlMesh {
     /// Отрисовать геометрический объект.
     ///
     /// После отрисовки VAO этого меша останется привязанным в текущем контексте OpenGL.
-    pub fn draw(&self, maybe_mode: Option<PrimitiveMode>) -> SimpleResult<()> {
+    /// `context` должен быть тем же контекстом, в котором был создан меш.
+    pub fn draw(
+        &self,
+        context: &OpenGlContext,
+        maybe_mode: Option<PrimitiveMode>,
+    ) -> SimpleResult<()> {
+        context.ensure_current()?;
         if self.element_buffer_size == 0 {
             return Ok(());
         }
@@ -108,7 +120,10 @@ impl OpenGlMesh {
         vao_guard.draw_elements(mode, self.element_buffer_size)?;
 
         #[cfg(debug_assertions)]
-        check_errors()?;
+        {
+            let errors_manager = context.get_errors_manager();
+            errors_manager.check_errors()
+        }?;
 
         Ok(())
     }
