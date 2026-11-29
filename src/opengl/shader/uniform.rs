@@ -116,12 +116,39 @@ impl UniformMetadata {
     }
 }
 
-/// Типаж, описывающий объект, который может передавать свои данные в uniform-переменную шейдера
-pub trait UniformData {
-    /// Проверить на совместимость с типом данных OpenGL
+/// Значение, совместимое с типом GLSL uniform-переменной.
+///
+/// Реализация задаёт загрузку как одиночного значения, так и среза элементов.
+pub trait UniformData: Sized {
+    /// Проверить на совместимость с типом данных OpenGL.
     fn is_compatible_with(opengl_type: u32) -> bool;
-    /// Установить значение uniform-переменной по её расположению
-    fn set_uniform_value(&self, location: i32);
+
+    /// Загрузить срез значений. Число элементов выводится из длины среза.
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()>;
+
+    /// Загрузить одно значение.
+    fn set_uniform_value(&self, location: i32) -> SimpleResult<()> {
+        Self::set_uniform_values(std::slice::from_ref(self), location)
+    }
+}
+
+/// Преобразовать длину среза в GLsizei, не допуская переполнения.
+fn gl_uniform_count<T>(values: &[T]) -> SimpleResult<i32> {
+    i32::try_from(values.len())
+        .map_err(|err| simple_error!("Uniform data set size cannot be converted to GLsizei: {err}"))
+}
+
+/// Упаковать значения в плотный массив компонентов для OpenGL.
+/// Не полагаемся на layout Rust/glam-типов в памяти.
+fn flatten_components<T, const N: usize>(
+    values: &[T],
+    mut to_components: impl FnMut(&T) -> [f32; N],
+) -> Vec<f32> {
+    let mut result = Vec::with_capacity(values.len().saturating_mul(N));
+    for value in values {
+        result.extend_from_slice(&to_components(value));
+    }
+    result
 }
 
 // -----------------------
@@ -177,10 +204,15 @@ impl UniformData for i32 {
         opengl_type == gl::INT || is_sampler_type(opengl_type)
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        unsafe {
-            gl::Uniform1i(location, *self);
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        unsafe {
+            gl::Uniform1iv(location, count, values.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -190,10 +222,15 @@ impl UniformData for u32 {
         opengl_type == gl::UNSIGNED_INT
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        unsafe {
-            gl::Uniform1ui(location, *self);
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        unsafe {
+            gl::Uniform1uiv(location, count, values.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -203,10 +240,15 @@ impl UniformData for f32 {
         opengl_type == gl::FLOAT
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        unsafe {
-            gl::Uniform1f(location, *self);
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        unsafe {
+            gl::Uniform1fv(location, count, values.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -222,10 +264,16 @@ impl UniformData for Vec2 {
         opengl_type == gl::FLOAT_VEC2
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        unsafe {
-            gl::Uniform2fv(location, 1, self.to_array().as_ptr());
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        let packed = flatten_components(values, |value| value.to_array());
+        unsafe {
+            gl::Uniform2fv(location, count, packed.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -235,10 +283,16 @@ impl UniformData for Vec3 {
         opengl_type == gl::FLOAT_VEC3
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        unsafe {
-            gl::Uniform3fv(location, 1, self.to_array().as_ptr());
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        let packed = flatten_components(values, |value| value.to_array());
+        unsafe {
+            gl::Uniform3fv(location, count, packed.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -248,10 +302,16 @@ impl UniformData for Vec4 {
         opengl_type == gl::FLOAT_VEC4
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        unsafe {
-            gl::Uniform4fv(location, 1, self.to_array().as_ptr());
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        let packed = flatten_components(values, |value| value.to_array());
+        unsafe {
+            gl::Uniform4fv(location, count, packed.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -266,11 +326,16 @@ impl UniformData for LinSrgb<f32> {
         opengl_type == gl::FLOAT_VEC3
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        let flat: [f32; 3] = (*self).into();
-        unsafe {
-            gl::Uniform3fv(location, 1, flat.as_ptr());
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        let packed = flatten_components(values, |value| (*value).into());
+        unsafe {
+            gl::Uniform3fv(location, count, packed.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -279,11 +344,16 @@ impl UniformData for Srgb<f32> {
         opengl_type == gl::FLOAT_VEC3
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        let flat: [f32; 3] = (*self).into();
-        unsafe {
-            gl::Uniform3fv(location, 1, flat.as_ptr());
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        let packed = flatten_components(values, |value| (*value).into());
+        unsafe {
+            gl::Uniform3fv(location, count, packed.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -292,11 +362,16 @@ impl UniformData for LinSrgba<f32> {
         opengl_type == gl::FLOAT_VEC4
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        let flat: [f32; 4] = (*self).into();
-        unsafe {
-            gl::Uniform4fv(location, 1, flat.as_ptr());
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        let packed = flatten_components(values, |value| (*value).into());
+        unsafe {
+            gl::Uniform4fv(location, count, packed.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -305,11 +380,16 @@ impl UniformData for Srgba<f32> {
         opengl_type == gl::FLOAT_VEC4
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        let flat: [f32; 4] = (*self).into();
-        unsafe {
-            gl::Uniform4fv(location, 1, flat.as_ptr());
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        let packed = flatten_components(values, |value| (*value).into());
+        unsafe {
+            gl::Uniform4fv(location, count, packed.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -324,11 +404,17 @@ impl UniformData for Mat3 {
         opengl_type == gl::FLOAT_MAT3
     }
 
-    fn set_uniform_value(&self, location: i32) {
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
+        }
+        let count = gl_uniform_count(values)?;
+        let packed = flatten_components(values, |value| value.to_cols_array());
         unsafe {
             // false = GL_FALSE (glam хранит матрицы в column-major, как и OpenGL)
-            gl::UniformMatrix3fv(location, 1, gl::FALSE, self.to_cols_array().as_ptr());
+            gl::UniformMatrix3fv(location, count, gl::FALSE, packed.as_ptr());
         }
+        Ok(())
     }
 }
 
@@ -337,10 +423,16 @@ impl UniformData for Mat4 {
         opengl_type == gl::FLOAT_MAT4
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        unsafe {
-            gl::UniformMatrix4fv(location, 1, gl::FALSE, self.to_cols_array().as_ptr());
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        let packed = flatten_components(values, |value| value.to_cols_array());
+        unsafe {
+            gl::UniformMatrix4fv(location, count, gl::FALSE, packed.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -349,10 +441,16 @@ impl UniformData for bool {
         opengl_type == gl::BOOL
     }
 
-    fn set_uniform_value(&self, location: i32) {
-        unsafe {
-            gl::Uniform1i(location, i32::from(*self));
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
         }
+        let count = gl_uniform_count(values)?;
+        let packed: Vec<i32> = values.iter().map(|value| i32::from(*value)).collect();
+        unsafe {
+            gl::Uniform1iv(location, count, packed.as_ptr());
+        }
+        Ok(())
     }
 }
 
@@ -454,6 +552,26 @@ mod tests {
         assert!(!<Srgba<f32> as UniformData>::is_compatible_with(
             gl::FLOAT_VEC3
         ));
+    }
+
+    fn accepts_uniform_slice<T: UniformData>(_: &[T]) {}
+
+    #[test]
+    fn vecs_and_fixed_arrays_coerce_to_uniform_slices() {
+        let values = vec![1.0f32, 2.0, 3.0];
+        let fixed = [4.0f32, 5.0, 6.0];
+
+        accepts_uniform_slice(&values);
+        accepts_uniform_slice(&fixed);
+    }
+
+    #[test]
+    fn vector_slices_are_packed_as_tightly_packed_components() {
+        let values = [Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 5.0, 6.0)];
+
+        let packed = flatten_components(&values, |value| value.to_array());
+
+        assert_eq!(packed, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     }
 
     #[test]

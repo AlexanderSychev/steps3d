@@ -49,7 +49,12 @@ impl ProgramManager {
     }
 }
 
-/// RAII-гард, гарантирующий строгий LIFO-порядок привязки программ
+/// RAII-гард, гарантирующий строгий LIFO-порядок привязки программ.
+///
+/// Нативный OpenGL-контекст, связанный с этим guard, должен оставаться текущим
+/// всё время жизни guard. Переключение текущего контекста, пока guard жив, не
+/// поддерживается. Если контекст перестанет быть текущим, uniform-операции
+/// вернут ошибку, а `Drop` не сможет восстановить стек привязок.
 pub struct ProgramBindGuard<'guard, 'native, 'program> {
     /// Связь с контекстом OpenGL
     context_handle: OpenGlContextHandle,
@@ -60,7 +65,7 @@ pub struct ProgramBindGuard<'guard, 'native, 'program> {
 }
 
 impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
-    /// Установить значение uniform-переменной для текущей привязанной программы
+    /// Установить значение **одиночной** uniform-переменной для текущей привязанной программы
     pub fn set_uniform<T: UniformData>(&mut self, name: &str, value: &T) -> SimpleResult<bool> {
         self.context.ensure_current()?;
 
@@ -80,7 +85,56 @@ impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
                     name
                 ));
             }
-            value.set_uniform_value(info.get_location());
+            value.set_uniform_value(info.get_location())?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Установить значения среза для текущей списочной uniform-переменной.
+    pub fn set_uniform_data_set<T: UniformData>(
+        &mut self,
+        name: &str,
+        value: &[T],
+    ) -> SimpleResult<bool> {
+        self.context.ensure_current()?;
+
+        let manager = self.context.get_program_manager();
+        if !manager.is_bound(self.program.opengl_id) {
+            return Err(simple_error!(
+                "Shader program #{} is not active",
+                self.program.opengl_id
+            ));
+        }
+
+        // OpenGL может вырезать uniform-переменную (если она не используется, например), поэтому это не считается ошибкой.
+        if let Some(&info) = self.program.uniform_metadata.get(name) {
+            let size = value.len();
+
+            // Передачу пустого списка прерываем как "успешную"
+            if size == 0 {
+                return Ok(true);
+            }
+
+            let array_size = usize::try_from(info.get_array_size()).map_err(|err| {
+                simple_error!(
+                    "Invalid active uniform array size {}: {err}",
+                    info.get_array_size()
+                )
+            })?;
+
+            // Можно передавать меньше ("голову" списка), но не больше.
+            if size > array_size {
+                return Err(simple_error!(
+                    "Invalid data set size: {size} elements. Uniform variable \"{name}\" has only {array_size} active elements."
+                ));
+            }
+
+            if !T::is_compatible_with(info.get_opengl_type()) {
+                return Err(simple_error!("Invalid type of uniform variable \"{name}\""));
+            }
+            T::set_uniform_values(value, info.get_location())?;
             Ok(true)
         } else {
             Ok(false)
@@ -218,7 +272,10 @@ impl ShaderProgram {
         Ok(result)
     }
 
-    /// Первичная привязка программы через менеджер
+    /// Первичная привязка программы через менеджер.
+    ///
+    /// Нельзя переключать текущий нативный OpenGL-контекст, пока возвращённый
+    /// guard не уничтожен.
     pub fn bind<'guard, 'native, 'program>(
         &'program self,
         context: &'guard mut OpenGlContext<'native>,
@@ -240,7 +297,8 @@ impl ShaderProgram {
         })
     }
 
-    /// Установить значение uniform-переменной (создаёт временный гард на время вызова)
+    /// Установить значение **одиночной** uniform-переменной.
+    /// Создаёт временный гард на время вызова.
     pub fn set_uniform<T: UniformData>(
         &self,
         context: &mut OpenGlContext,
@@ -251,7 +309,21 @@ impl ShaderProgram {
         guard.set_uniform(name, value)
     }
 
-    /// Выполнить несколько операций с шейдерной программой за одну "привязку"
+    /// Установить значения среза для списочной uniform-переменной.
+    /// Создаёт временный гард на время вызова.
+    pub fn set_uniform_data_set<T: UniformData>(
+        &self,
+        context: &mut OpenGlContext,
+        name: &str,
+        value: &[T],
+    ) -> SimpleResult<bool> {
+        let mut guard = self.bind(context)?;
+        guard.set_uniform_data_set(name, value)
+    }
+
+    /// Выполнить несколько операций с шейдерной программой за одну "привязку".
+    ///
+    /// На всё время callback нативный OpenGL-контекст должен оставаться текущим.
     pub fn with_bound<R, F>(&self, context: &mut OpenGlContext, callback: F) -> SimpleResult<R>
     where
         F: FnOnce(&mut ProgramBindGuard) -> SimpleResult<R>,
