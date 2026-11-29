@@ -1,6 +1,8 @@
 //! RAII-структуры для буферов
 
+use super::super::context::{OpenGlContext, OpenGlContextHandle, OpenGlContextId, OpenGlGarbage};
 use super::super::primitive_mode::PrimitiveMode;
+use super::super::version::Extension;
 use super::buffer_data_usage::BufferDataUsage;
 use super::layout::{VertexAttribute, VertexAttributeInputType};
 use bytemuck::{Pod, try_cast_slice};
@@ -33,71 +35,98 @@ fn slice_to_gl_buffer_parts<T: Pod>(data: &[T]) -> SimpleResult<(isize, *const c
 
 /// Владеющая обертка над OpenGL Vertex Array Object (VAO)
 #[derive(Debug)]
-pub struct VertexArrayObject(NonZeroU32);
+pub struct VertexArrayObject {
+    /// Идентификатор VAO в OpenGL
+    opengl_id: NonZeroU32,
+    /// Привязка к контексту OpenGL
+    context_handle: OpenGlContextHandle,
+}
 impl VertexArrayObject {
-    pub fn try_new() -> SimpleResult<Self> {
+    pub fn try_new(context: &OpenGlContext) -> SimpleResult<Self> {
+        context.ensure_current()?;
+
         let mut id = 0;
         unsafe {
             gl::GenVertexArrays(1, &mut id);
         }
         NonZeroU32::new(id)
-            .map(Self)
+            .map(|opengl_id| Self {
+                opengl_id,
+                context_handle: context.get_handle(),
+            })
             .ok_or_else(|| simple_error!("Failed to create VAO"))
     }
 
     /// Привязать VAO для чтения / отрисовки.
     ///
     /// При выходе из guard VAO остаётся привязанным; предыдущая привязка не восстанавливается.
-    pub fn bind(&self) -> VertexArrayObjectReadGuard<'_> {
+    pub fn bind(&self, context: &OpenGlContext) -> SimpleResult<VertexArrayObjectReadGuard<'_>> {
+        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_current()?;
         unsafe {
-            gl::BindVertexArray(self.0.get());
+            gl::BindVertexArray(self.opengl_id.get());
         }
-        VertexArrayObjectReadGuard {
-            opengl_id: self.0,
+        Ok(VertexArrayObjectReadGuard {
+            opengl_id: self.opengl_id,
+            context_id: self.context_handle.get_context_id(),
             _marker: PhantomData,
-        }
+        })
     }
 
     /// Привязать VAO для настройки атрибутов и привязки EBO.
     ///
     /// При выходе из guard VAO остаётся привязанным; предыдущая привязка не восстанавливается.
-    pub fn bind_mut(&mut self) -> VertexArrayObjectWriteGuard<'_> {
+    pub fn bind_mut(
+        &mut self,
+        context: &OpenGlContext,
+    ) -> SimpleResult<VertexArrayObjectWriteGuard<'_>> {
+        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_current()?;
         unsafe {
-            gl::BindVertexArray(self.0.get());
+            gl::BindVertexArray(self.opengl_id.get());
         }
-        VertexArrayObjectWriteGuard {
-            opengl_id: self.0,
+        Ok(VertexArrayObjectWriteGuard {
+            opengl_id: self.opengl_id,
+            context_id: self.context_handle.get_context_id(),
             _marker: PhantomData,
-        }
+        })
     }
 }
 impl Drop for VertexArrayObject {
     fn drop(&mut self) {
-        unsafe {
-            gl::DeleteVertexArrays(1, &self.0.get());
-        }
+        self.context_handle
+            .schedule_delete(OpenGlGarbage::VertexArrayObject(self.opengl_id));
     }
 }
 
 /// Внутренний общий буфер OpenGL (VBO / EBO)
 #[derive(Debug)]
-struct BufferObject(NonZeroU32);
+struct BufferObject {
+    opengl_id: NonZeroU32,
+    /// Привязка к контексту OpenGL
+    context_handle: OpenGlContextHandle,
+}
 impl BufferObject {
-    fn try_new(error_msg: &str) -> SimpleResult<Self> {
+    fn try_new(error_msg: &str, context: &OpenGlContext) -> SimpleResult<Self> {
+        context.ensure_current()?;
+
         let mut id = 0;
         unsafe {
             gl::GenBuffers(1, &mut id);
         }
+
         NonZeroU32::new(id)
-            .map(Self)
+            .map(|opengl_id| Self {
+                opengl_id,
+                context_handle: context.get_handle(),
+            })
             .ok_or_else(|| simple_error!("{}", error_msg))
     }
 }
 impl Drop for BufferObject {
     fn drop(&mut self) {
-        unsafe {
-            gl::DeleteBuffers(1, &self.0.get());
-        }
+        self.context_handle
+            .schedule_delete(OpenGlGarbage::BufferObject(self.opengl_id));
     }
 }
 
@@ -105,18 +134,26 @@ impl Drop for BufferObject {
 #[derive(Debug)]
 pub struct VertexBufferObject(BufferObject);
 impl VertexBufferObject {
-    pub fn try_new() -> SimpleResult<Self> {
-        BufferObject::try_new("Failed to create VBO").map(Self)
+    pub fn try_new(context: &OpenGlContext) -> SimpleResult<Self> {
+        BufferObject::try_new("Failed to create VBO", context).map(Self)
     }
 
-    pub fn bind_mut(&mut self) -> VertexBufferObjectWriteGuard<'_> {
+    pub fn bind_mut(
+        &mut self,
+        context: &OpenGlContext,
+    ) -> SimpleResult<VertexBufferObjectWriteGuard<'_>> {
+        context.ensure_same(self.0.context_handle.get_context_id())?;
+        context.ensure_current()?;
+
         unsafe {
-            gl::BindBuffer(gl::ARRAY_BUFFER, (self.0).0.get());
+            gl::BindBuffer(gl::ARRAY_BUFFER, (self.0).opengl_id.get());
         }
-        VertexBufferObjectWriteGuard {
-            opengl_id: (self.0).0,
+
+        Ok(VertexBufferObjectWriteGuard {
+            opengl_id: (self.0).opengl_id,
+            context_id: self.0.context_handle.get_context_id(),
             _marker: PhantomData,
-        }
+        })
     }
 }
 
@@ -124,12 +161,12 @@ impl VertexBufferObject {
 #[derive(Debug)]
 pub struct ElementBufferObject(BufferObject);
 impl ElementBufferObject {
-    pub fn try_new() -> SimpleResult<Self> {
-        BufferObject::try_new("Failed to create EBO").map(Self)
+    pub fn try_new(context: &OpenGlContext) -> SimpleResult<Self> {
+        BufferObject::try_new("Failed to create EBO", context).map(Self)
     }
 
     pub(crate) fn id(&self) -> NonZeroU32 {
-        (self.0).0
+        (self.0).opengl_id
     }
 }
 
@@ -139,11 +176,19 @@ impl ElementBufferObject {
 /// Перед отрисовкой guard повторно привязывает именно свой VAO; после вызова он остаётся привязанным.
 pub struct VertexArrayObjectReadGuard<'a> {
     opengl_id: NonZeroU32,
+    context_id: OpenGlContextId,
     _marker: PhantomData<&'a ()>,
 }
 impl VertexArrayObjectReadGuard<'_> {
     /// Отрисовать примитивы по индексам из привязанного EBO
-    pub fn draw_elements(&self, mode: PrimitiveMode, indices_count: i32) -> SimpleResult<()> {
+    pub fn draw_elements(
+        &self,
+        context: &OpenGlContext,
+        mode: PrimitiveMode,
+        indices_count: i32,
+    ) -> SimpleResult<()> {
+        context.ensure_same(self.context_id)?;
+        context.ensure_current()?;
         if indices_count <= 0 {
             return Err(simple_error!("Indices count must be positive"));
         }
@@ -163,43 +208,59 @@ impl VertexArrayObjectReadGuard<'_> {
 
 /// Гард заимствования для VAO в режиме записи (настройка атрибутов и EBO).
 /// Методы guard повторно привязывают именно этот VAO перед изменением его состояния.
-pub struct VertexArrayObjectWriteGuard<'a> {
+pub struct VertexArrayObjectWriteGuard<'vao> {
     opengl_id: NonZeroU32,
-    _marker: PhantomData<&'a mut ()>,
+    context_id: OpenGlContextId,
+    _marker: PhantomData<&'vao mut ()>,
 }
 impl<'vao> VertexArrayObjectWriteGuard<'vao> {
     /// Привязать EBO внутри текущего активного VAO.
     /// Требует мутабельной ссылки на VAO-гард и на сам EBO.
     pub fn bind_ebo<'guard, 'ebo>(
         &'guard mut self,
+        context: &OpenGlContext,
         ebo: &'ebo mut ElementBufferObject,
-    ) -> ElementBufferObjectWriteGuard<'guard, 'vao, 'ebo> {
+    ) -> SimpleResult<ElementBufferObjectWriteGuard<'guard, 'vao, 'ebo>> {
+        context.ensure_same(self.context_id)?;
+        context.ensure_same(ebo.0.context_handle.get_context_id())?;
+        context.ensure_current()?;
+
         unsafe {
             gl::BindVertexArray(self.opengl_id.get());
             gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, ebo.id().get());
         }
-        ElementBufferObjectWriteGuard {
+        Ok(ElementBufferObjectWriteGuard {
             _vao: self,
             _ebo: ebo,
-        }
+        })
     }
 
     /// Настроить и включить вершинный атрибут.
     /// Перед настройкой повторно привязывает этот VAO и VBO из переданного guard.
     pub fn set_attribute(
         &mut self,
+        context: &OpenGlContext,
         vbo: &VertexBufferObjectWriteGuard<'_>,
         attribute: &VertexAttribute,
         stride: i32,
     ) -> SimpleResult<()> {
+        context.ensure_same(self.context_id)?;
+        context.ensure_same(vbo.context_id)?;
+        context.ensure_current()?;
+
         let location = attribute.get_location();
         let components = i32::from(attribute.get_components());
         let value_type = attribute.get_value_type() as u32;
         let offset = attribute.get_offset() as *const c_void;
 
-        if attribute.get_input_type() == VertexAttributeInputType::Double
-            && !gl::VertexAttribLPointer::is_loaded()
-        {
+        let version = context.get_version();
+        let has_f64_type = attribute.get_input_type() == VertexAttributeInputType::Double;
+        let major = version.get_major();
+        let minor = version.get_minor();
+        let supports_f64 = major > 4
+            || (major == 4 && minor >= 1)
+            || version.has_extension(&Extension::ArbVertexAttrib64Bit);
+        if has_f64_type && !supports_f64 {
             return Err(simple_error!(
                 "Double vertex attributes require OpenGL 4.1 or ARB_vertex_attrib_64bit"
             ));
@@ -237,11 +298,19 @@ impl<'vao> VertexArrayObjectWriteGuard<'vao> {
 /// Перед загрузкой данных guard повторно привязывает именно свой VBO; после вызова он остаётся привязанным.
 pub struct VertexBufferObjectWriteGuard<'a> {
     opengl_id: NonZeroU32,
+    context_id: OpenGlContextId,
     _marker: PhantomData<&'a mut ()>,
 }
 impl VertexBufferObjectWriteGuard<'_> {
     /// Загрузить массив вершин в VBO
-    pub fn upload_data<T: Pod>(&mut self, data: &[T], usage: BufferDataUsage) -> SimpleResult<()> {
+    pub fn upload_data<T: Pod>(
+        &mut self,
+        context: &OpenGlContext,
+        data: &[T],
+        usage: BufferDataUsage,
+    ) -> SimpleResult<()> {
+        context.ensure_same(self.context_id)?;
+        context.ensure_current()?;
         let (size, ptr) = slice_to_gl_buffer_parts(data)?;
         unsafe {
             gl::BindBuffer(gl::ARRAY_BUFFER, self.opengl_id.get());
@@ -259,7 +328,15 @@ pub struct ElementBufferObjectWriteGuard<'guard, 'vao, 'ebo> {
 }
 impl ElementBufferObjectWriteGuard<'_, '_, '_> {
     /// Загрузить массив индексов в EBO
-    pub fn upload_data(&mut self, indices: &[u32], usage: BufferDataUsage) -> SimpleResult<()> {
+    pub fn upload_data(
+        &mut self,
+        context: &OpenGlContext,
+        indices: &[u32],
+        usage: BufferDataUsage,
+    ) -> SimpleResult<()> {
+        context.ensure_same(self._vao.context_id)?;
+        context.ensure_same(self._ebo.0.context_handle.get_context_id())?;
+        context.ensure_current()?;
         let (size, ptr) = slice_to_gl_buffer_parts(indices)?;
         unsafe {
             gl::BindVertexArray(self._vao.opengl_id.get());

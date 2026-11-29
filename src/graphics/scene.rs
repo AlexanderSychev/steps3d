@@ -214,11 +214,11 @@ impl Scene {
     pub fn create_camera(
         &mut self,
         field_of_view: FieldOfView,
-        clipping: ClippingPlanes,
+        maybe_clipping: Option<ClippingPlanes>,
     ) -> NodeId {
         let camera_id = self
             .cameras
-            .insert(PerspectiveCamera::new(field_of_view, clipping));
+            .insert(PerspectiveCamera::new(field_of_view, maybe_clipping));
         self.nodes.insert(SceneNode {
             content: SceneNodeContent::Camera(camera_id),
             ..Default::default()

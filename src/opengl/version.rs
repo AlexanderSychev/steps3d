@@ -8,9 +8,12 @@ use strum::EnumString;
 /// Расширения OpenGL
 #[derive(Debug, EnumString, Clone, PartialEq, Eq)]
 pub enum Extension {
-    /// Расширение "KHR_debug"
+    /// Расширение "KHR_debug" (отладочные логи)
     #[strum(serialize = "GL_KHR_debug")]
     KhrDebug,
+    /// Расширение "ARB_vertex_attrib_64bit" (64-битные атрибуты вершин)
+    #[strum(serialize = "GL_ARB_vertex_attrib_64bit")]
+    ArbVertexAttrib64Bit,
     /// Неизвестное расширение: содержит оригинальное строковое название.
     /// В OpenGL больше 500 расширений, инварианты будем добавлять только по необходимости.
     #[strum(default)]

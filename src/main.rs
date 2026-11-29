@@ -11,6 +11,36 @@ mod opengl;
 mod ray_tracing;
 mod sdl_window;
 
+/// Создать демонстрационную сцену
+fn create_scene(
+    width: u32,
+    height: u32,
+) -> SimpleResult<(
+    graphics::Scene,
+    graphics::NodeId,
+    graphics::NodeId,
+    graphics::MeshId,
+)> {
+    use glam::Vec3;
+    use graphics::{FieldOfView, Mesh, Viewport};
+
+    let mut scene = graphics::Scene::default();
+
+    let cube = Mesh::try_new_cube(None)?;
+    let cube_mesh_id = scene.register_mesh(cube);
+    let cube_node_id = scene.create_mesh_node(cube_mesh_id)?;
+    let cube_node = scene.get_node_mut(cube_node_id).unwrap(); // Этот узел точно есть
+    cube_node
+        .local_transform
+        .set_position(Vec3::new(0.0, 0.0, 5.0))?;
+
+    let viewport = Viewport::try_new(width, height, None, None)?;
+    let fov = FieldOfView::try_new_from_y_angle(60.0_f32.to_radians(), viewport)?;
+    let camera_node_id = scene.create_camera(fov, None);
+
+    Ok((scene, camera_node_id, cube_node_id, cube_mesh_id))
+}
+
 fn main() -> SimpleResult<()> {
     use sdl2::event::{Event, WindowEvent};
     use sdl2::keyboard::Keycode;
@@ -20,6 +50,8 @@ fn main() -> SimpleResult<()> {
 
     const WIDTH: u32 = 1024;
     const HEIGHT: u32 = 768;
+
+    let (scene, camera_node_id, cube_node_id, cube_mesh_id) = create_scene(WIDTH, HEIGHT)?;
 
     // Начальная инициализация
     let window = sdl_window::SdlGlWindow::try_new("Steps 3D - OpenGL", WIDTH, HEIGHT)?;
@@ -60,6 +92,38 @@ fn main() -> SimpleResult<()> {
     context.get_viewport_manager_mut().resize(WIDTH, HEIGHT)?;
     context.get_errors_manager().check_errors()?;
 
+    // Загружаем куб в OpenGL
+    let gl_cube = {
+        let cube = scene.get_mesh(cube_mesh_id).unwrap();
+        opengl::OpenGlMesh::try_new_from_mesh(cube, &context, None, None)
+    }?;
+
+    // Создаем шейдерную программу
+    let shader_program = {
+        let vertex = opengl::Shader::try_new_from_file(
+            &context,
+            opengl::ShaderType::VertexShader,
+            "./resources/shaders/simple/vertex.glsl",
+        )?;
+        let fragment = opengl::Shader::try_new_from_file(
+            &context,
+            opengl::ShaderType::VertexShader,
+            "./resources/shaders/simple/fragment.glsl",
+        )?;
+        opengl::ShaderProgram::try_new(&context, &[vertex, fragment])
+    }?;
+
+    // Чистим накопившийся "мусор"
+    context.flush_deletions()?;
+
+    // Вычисляем матрицу для шейдера (пока один раз)
+    let model_view_projection = {
+        let model: glam::prelude::Mat4 = scene.get_world_matrix(cube_node_id).unwrap();
+        let view = scene.get_camera_view_matrix(camera_node_id)?;
+        let projection = &scene.get_camera_projection_matrix(camera_node_id)?;
+        model * view * projection
+    };
+
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
     let mut frame_delta = app::FrameDelta::default();
     let mut event_pump = window.event_pump()?;
@@ -93,6 +157,16 @@ fn main() -> SimpleResult<()> {
             }
         }
 
+        // Передаем матрицу в шейдер
+        shader_program.set_uniform(
+            &mut context,
+            "model_view_projection",
+            &model_view_projection,
+        )?;
+
+        // Рисуем куб
+        gl_cube.draw(&context, None)?;
+
         let remaining = TARGET_FRAME_TIME.saturating_sub(frame_start.elapsed());
         if !remaining.is_zero() {
             std::thread::sleep(remaining);
@@ -100,6 +174,7 @@ fn main() -> SimpleResult<()> {
 
         frame_delta.tick();
     }
+    context.flush_deletions()?;
 
     Ok(())
 }

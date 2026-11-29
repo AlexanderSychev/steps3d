@@ -351,10 +351,10 @@ pub struct PerspectiveCamera {
 }
 impl PerspectiveCamera {
     /// Создать камеру со стандартным базисом
-    pub fn new(field_of_view: FieldOfView, clipping: ClippingPlanes) -> Self {
+    pub fn new(field_of_view: FieldOfView, maybe_clipping: Option<ClippingPlanes>) -> Self {
         Self {
             field_of_view,
-            clipping,
+            clipping: maybe_clipping.unwrap_or(ClippingPlanes::default()),
         }
     }
 

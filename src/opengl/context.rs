@@ -38,6 +38,10 @@ pub enum OpenGlGarbage {
     Shader(NonZeroU32),
     /// Шейдерная программа
     Program(NonZeroU32),
+    /// Объект состояния вершинных буферов (VAO)
+    VertexArrayObject(NonZeroU32),
+    /// Буфер (VBO/EBO)
+    BufferObject(NonZeroU32),
 }
 
 /// Общий хендл для связи ресурса с контекстом
@@ -54,6 +58,7 @@ impl OpenGlContextHandle {
         self.context_id
     }
 
+    /// Запланировать удаление
     pub fn schedule_delete(&self, item: OpenGlGarbage) {
         // Игнорируем ошибку, если контекст уже уничтожен вместе с Receiver
         let _ = self.garbage_producer.send(item);
@@ -204,6 +209,8 @@ impl<'native> OpenGlContext<'native> {
                 match item {
                     OpenGlGarbage::Shader(id) => gl::DeleteShader(id.get()),
                     OpenGlGarbage::Program(id) => gl::DeleteProgram(id.get()),
+                    OpenGlGarbage::VertexArrayObject(id) => gl::DeleteVertexArrays(1, &id.get()),
+                    OpenGlGarbage::BufferObject(id) => gl::DeleteBuffers(1, &id.get()),
                 }
             }
         }
@@ -221,6 +228,19 @@ impl<'native> OpenGlContext<'native> {
             Ok(())
         } else {
             Err(simple_error!("OpenGL context is not current"))
+        }
+    }
+
+    /// Проверить, что полученный идентификатор контекста равен идентификатору этого контекста, иначе вернуть ошибку
+    pub fn ensure_same(&self, id: OpenGlContextId) -> SimpleResult<()> {
+        if self.id != id {
+            Err(simple_error!(
+                "Context id mismatch: expected {}, got {}",
+                self.id.0,
+                id.0
+            ))
+        } else {
+            Ok(())
         }
     }
 
@@ -342,6 +362,11 @@ impl<'native> OpenGlContext<'native> {
     /// Получить менеджер текущих настроек теста глубины для записи
     pub fn get_depth_state_manager_mut(&mut self) -> &mut DepthStateManager {
         &mut self.depth_state_manager
+    }
+
+    /// Получить данные о версии OpenGL
+    pub fn get_version(&self) -> &OpenGlVersion {
+        &self.version
     }
 }
 

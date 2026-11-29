@@ -1,4 +1,4 @@
-use super::super::context::OpenGlContext;
+use super::super::context::{OpenGlContext, OpenGlContextHandle};
 use super::super::primitive_mode::PrimitiveMode;
 use super::buffer_data_usage::BufferDataUsage;
 use super::guards::{ElementBufferObject, VertexArrayObject, VertexBufferObject};
@@ -10,6 +10,8 @@ use simple_error::{SimpleResult, simple_error};
 /// Геометрический объект в OpenGL
 #[derive(Debug)]
 pub struct OpenGlMesh {
+    /// Связка с контекстом OpenGL
+    context_handle: OpenGlContextHandle,
     /// Объект состояния вершинных буферов (VAO)
     vertex_array_object: VertexArrayObject,
     /// Буфер вершин (VBO)
@@ -65,23 +67,23 @@ impl OpenGlMesh {
         }
 
         // Создание объектов OpenGL
-        let mut vertex_array_object = VertexArrayObject::try_new()?;
-        let mut vertex_buffer_object = VertexBufferObject::try_new()?;
-        let mut element_buffer_object = ElementBufferObject::try_new()?;
+        let mut vertex_array_object = VertexArrayObject::try_new(context)?;
+        let mut vertex_buffer_object = VertexBufferObject::try_new(context)?;
+        let mut element_buffer_object = ElementBufferObject::try_new(context)?;
 
         // Загрузка данных и настройка атрибутов
         {
-            let mut vao_guard = vertex_array_object.bind_mut();
-            let mut vbo_guard = vertex_buffer_object.bind_mut();
+            let mut vao_guard = vertex_array_object.bind_mut(context)?;
+            let mut vbo_guard = vertex_buffer_object.bind_mut(context)?;
 
-            vbo_guard.upload_data(&mesh.vertices, vertex_buffer_usage)?;
+            vbo_guard.upload_data(context, &mesh.vertices, vertex_buffer_usage)?;
 
             for attribute in vertex_layout.get_attributes() {
-                vao_guard.set_attribute(&vbo_guard, attribute, vertex_stride)?;
+                vao_guard.set_attribute(context, &vbo_guard, attribute, vertex_stride)?;
             }
 
-            let mut ebo_guard = vao_guard.bind_ebo(&mut element_buffer_object);
-            ebo_guard.upload_data(&mesh.indices, element_buffer_usage)?;
+            let mut ebo_guard = vao_guard.bind_ebo(context, &mut element_buffer_object)?;
+            ebo_guard.upload_data(context, &mesh.indices, element_buffer_usage)?;
         };
 
         // Проверяем на ошибки OpenGL
@@ -92,6 +94,7 @@ impl OpenGlMesh {
         }?;
 
         Ok(Self {
+            context_handle: context.get_handle(),
             vertex_array_object,
             vertex_buffer_object,
             vertex_buffer_usage,
@@ -110,14 +113,16 @@ impl OpenGlMesh {
         context: &OpenGlContext,
         maybe_mode: Option<PrimitiveMode>,
     ) -> SimpleResult<()> {
+        context.ensure_same(self.context_handle.get_context_id())?;
         context.ensure_current()?;
+
         if self.element_buffer_size == 0 {
             return Ok(());
         }
 
         let mode = maybe_mode.unwrap_or_default();
-        let vao_guard = self.vertex_array_object.bind();
-        vao_guard.draw_elements(mode, self.element_buffer_size)?;
+        let vao_guard = self.vertex_array_object.bind(context)?;
+        vao_guard.draw_elements(context, mode, self.element_buffer_size)?;
 
         #[cfg(debug_assertions)]
         {

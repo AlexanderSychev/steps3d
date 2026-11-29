@@ -146,11 +146,8 @@ impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
         &'next_guard mut self,
         program: &'next_prog ShaderProgram,
     ) -> SimpleResult<ProgramBindGuard<'next_guard, 'native, 'next_prog>> {
-        if self.context_handle.get_context_id() != program.context_handle.get_context_id() {
-            return Err(simple_error!(
-                "Received program belongs to another OpenGL context"
-            ));
-        }
+        self.context
+            .ensure_same(program.context_handle.get_context_id())?;
         self.context.ensure_current()?;
         self.context
             .get_program_manager_mut()
@@ -163,7 +160,6 @@ impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
         })
     }
 }
-
 impl Drop for ProgramBindGuard<'_, '_, '_> {
     fn drop(&mut self) {
         if self.context.is_current() {
@@ -280,11 +276,7 @@ impl ShaderProgram {
         &'program self,
         context: &'guard mut OpenGlContext<'native>,
     ) -> SimpleResult<ProgramBindGuard<'guard, 'native, 'program>> {
-        if self.context_handle.get_context_id() != context.get_id() {
-            return Err(simple_error!(
-                "ShaderProgram belongs to another OpenGL context"
-            ));
-        }
+        context.ensure_same(self.context_handle.get_context_id())?;
         context.ensure_current()?;
         context
             .get_program_manager_mut()

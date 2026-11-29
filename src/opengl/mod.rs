@@ -2,7 +2,7 @@
 
 pub mod blend;
 mod buffer;
-pub mod buffer_object;
+mod buffer_object;
 mod capability;
 mod context;
 pub mod errors;
@@ -11,7 +11,7 @@ mod limits;
 pub mod log;
 mod primitive_mode;
 mod provoking_vertex;
-pub mod shader;
+mod shader;
 mod stencil_and_depth;
 pub mod texture;
 mod typings;
@@ -19,11 +19,13 @@ mod version;
 mod viewport;
 
 pub use buffer::Buffer;
+pub use buffer_object::*;
 pub use capability::*;
 pub use context::*;
 pub use faces::*;
 pub use primitive_mode::*;
 pub use provoking_vertex::*;
+pub use shader::*;
 pub use stencil_and_depth::*;
 pub use version::*;
 pub use viewport::*;
