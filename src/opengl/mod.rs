@@ -1,7 +1,7 @@
 //! Различная "обвязка" для OpenGL
 
 pub mod blend;
-mod buffer;
+mod frame_buffer;
 mod buffer_object;
 mod capability;
 mod context;
@@ -18,7 +18,7 @@ mod typings;
 mod version;
 mod viewport;
 
-pub use buffer::Buffer;
+pub use frame_buffer::*;
 pub use buffer_object::*;
 pub use capability::*;
 pub use context::*;

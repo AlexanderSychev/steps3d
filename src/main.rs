@@ -50,6 +50,7 @@ fn main() -> SimpleResult<()> {
 
     const WIDTH: u32 = 1024;
     const HEIGHT: u32 = 768;
+    let background_color: palette::LinSrgba<f32> = palette::Srgba::<u8>::new(77, 50, 140, 255).into_linear();
 
     let (scene, camera_node_id, cube_node_id, cube_mesh_id) = create_scene(WIDTH, HEIGHT)?;
 
@@ -84,10 +85,15 @@ fn main() -> SimpleResult<()> {
     }
 
     // Инициализировать настройки буферов кадра.
-    let color_buffer = opengl::Buffer::default_color();
-    let depth_buffer = opengl::Buffer::default_depth();
-    let stencil_buffer = opengl::Buffer::default_stencil();
-    opengl::Buffer::clear_buffers(&[color_buffer, depth_buffer, stencil_buffer]);
+    {
+        let color_buffer = context.get_color_frame_buffer_mut();
+        color_buffer.set_clear_value(background_color);
+    }
+    // let depth_buffer = opengl::Buffer::default_depth();
+    // let stencil_buffer = opengl::Buffer::default_stencil();
+
+    let cleaner = context.get_frame_buffer_cleaner();
+    cleaner.clean(&context, Some(&[opengl::FrameBufferType::ColorBuffer]))?;
 
     context.get_viewport_manager_mut().resize(WIDTH, HEIGHT)?;
     context.get_errors_manager().check_errors()?;

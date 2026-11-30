@@ -18,6 +18,12 @@ use super::shader::ProgramManager;
 use super::stencil_and_depth::{DepthStateManager, StencilStateManager};
 use super::version::OpenGlVersion;
 use super::viewport::ViewportManager;
+use super::frame_buffer::{
+    FrameBufferCleaner,
+    ColorFrameBuffer,
+    DepthFrameBuffer,
+    StencilFrameBuffer,
+};
 
 /// Счетчик уникальных идентификатов контекстов OpenGL
 static OPENGL_NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -103,6 +109,14 @@ pub struct OpenGlContext<'native> {
     stencil_state_manager: StencilStateManager,
     /// Менеджер текущих настроек теста глубины
     depth_state_manager: DepthStateManager,
+    /// "Очиститель" буферов кадра
+    frame_buffer_cleaner: FrameBufferCleaner,
+    /// Буфер цвета
+    color_frame_buffer: ColorFrameBuffer,
+    /// Буфер глубины
+    depth_frame_buffer: DepthFrameBuffer,
+    /// Буфер трафарета
+    stencil_frame_buffer: StencilFrameBuffer,
     /// Ограничения GPU
     limits: Limits,
 }
@@ -169,6 +183,22 @@ impl<'native> OpenGlContext<'native> {
         let program_manager = ProgramManager::new();
         debug!("Shader program manager initialized.");
 
+        debug!("Init frame buffer cleaner...");
+        let frame_buffer_cleaner = FrameBufferCleaner::from_current_context(id);
+        debug!("Frame buffer cleaner initialized.");
+
+        debug!("Init color frame buffer...");
+        let color_frame_buffer = ColorFrameBuffer::from_current_context();
+        debug!("Color frame buffer initalized.");
+
+        debug!("Init depth frame buffer...");
+        let depth_frame_buffer = DepthFrameBuffer::from_current_context();
+        debug!("Depth frame buffer initalized.");
+
+        debug!("Init stencil frame buffer...");
+        let stencil_frame_buffer = StencilFrameBuffer::from_current_context();
+        debug!("Stencil frame buffer initalized.");
+
         Ok(OpenGlContext {
             id,
             garbage_producer,
@@ -184,6 +214,10 @@ impl<'native> OpenGlContext<'native> {
             errors_manager,
             stencil_state_manager,
             depth_state_manager,
+            frame_buffer_cleaner,
+            color_frame_buffer,
+            depth_frame_buffer,
+            stencil_frame_buffer,
             debug_logger: None,
         })
     }
@@ -367,6 +401,41 @@ impl<'native> OpenGlContext<'native> {
     /// Получить данные о версии OpenGL
     pub fn get_version(&self) -> &OpenGlVersion {
         &self.version
+    }
+
+    /// Получить "очиститель" экранных буферов
+    pub fn get_frame_buffer_cleaner(&self) -> &FrameBufferCleaner {
+        &self.frame_buffer_cleaner
+    }
+
+    /// Получить буфер цвета для чтения
+    pub fn get_color_frame_buffer(&self) -> &ColorFrameBuffer {
+        &self.color_frame_buffer
+    }
+
+    /// Получить буфер цвета для записи
+    pub fn get_color_frame_buffer_mut(&mut self) -> &mut ColorFrameBuffer {
+        &mut self.color_frame_buffer
+    }
+
+    /// Получить буфер глубины для чтения
+    pub fn get_depth_frame_buffer(&self) -> &DepthFrameBuffer {
+        &self.depth_frame_buffer
+    }
+
+    /// Получить буфер глубины для записи
+    pub fn get_depth_frame_buffer_mut(&mut self) -> &mut DepthFrameBuffer {
+        &mut self.depth_frame_buffer
+    }
+
+    /// Получить буфер трафарета для чтения
+    pub fn get_stencil_frame_buffer(&self) -> &StencilFrameBuffer {
+        &self.stencil_frame_buffer
+    }
+
+    /// Получить буфер трафарета для записи
+    pub fn get_stencil_frame_buffer_mut(&mut self) -> &mut StencilFrameBuffer {
+        &mut self.stencil_frame_buffer
     }
 }
 
