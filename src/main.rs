@@ -85,15 +85,13 @@ fn main() -> SimpleResult<()> {
     }
 
     // Инициализировать настройки буферов кадра.
-    {
-        let color_buffer = context.get_color_frame_buffer_mut();
-        color_buffer.set_clear_value(background_color);
-    }
-    // let depth_buffer = opengl::Buffer::default_depth();
-    // let stencil_buffer = opengl::Buffer::default_stencil();
+    context
+        .get_color_frame_buffer_mut()
+        .set_clear_value(background_color);
 
-    let cleaner = context.get_frame_buffer_cleaner();
-    cleaner.clean(&context, Some(&[opengl::FrameBufferType::ColorBuffer]))?;
+    context
+        .get_frame_buffer_cleaner()
+        .clean(&context, Some(&[opengl::FrameBufferType::ColorBuffer]))?;
 
     context.get_viewport_manager_mut().resize(WIDTH, HEIGHT)?;
     context.get_errors_manager().check_errors()?;
@@ -164,7 +162,9 @@ fn main() -> SimpleResult<()> {
         }
 
         // Очищаем экран
-        // cleaner.clean(&context, Some(&[opengl::FrameBufferType::ColorBuffer]))?;
+        context
+            .get_frame_buffer_cleaner()
+            .clean(&context, Some(&[opengl::FrameBufferType::ColorBuffer]))?;
 
         {
             // Передаем матрицу в шейдер
