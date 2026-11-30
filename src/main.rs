@@ -163,15 +163,20 @@ fn main() -> SimpleResult<()> {
             }
         }
 
-        // Передаем матрицу в шейдер
-        shader_program.set_uniform(
-            &mut context,
-            "model_view_projection",
-            &model_view_projection,
-        )?;
+        // Очищаем экран
+        // cleaner.clean(&context, Some(&[opengl::FrameBufferType::ColorBuffer]))?;
 
-        // Рисуем куб
-        gl_cube.draw(&context, None)?;
+        {
+            // Передаем матрицу в шейдер
+            shader_program.set_uniform(
+                &mut context,
+                "model_view_projection",
+                &model_view_projection,
+            )?;
+
+            // Рисуем куб
+            gl_cube.draw(&context, None)?;
+        }
 
         let remaining = TARGET_FRAME_TIME.saturating_sub(frame_start.elapsed());
         if !remaining.is_zero() {
