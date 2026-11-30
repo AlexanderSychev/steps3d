@@ -9,7 +9,7 @@ use glam::camera::lh::view::look_to_mat4;
 use palette::Srgb;
 use simple_error::{SimpleResult, simple_error};
 use slotmap::{SlotMap, new_key_type};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, BTreeMap};
 
 new_key_type! {
     pub struct NodeId;
@@ -77,6 +77,7 @@ impl SceneNode {
     }
 }
 
+/// Трехмерная сцена
 #[derive(Debug, Default)]
 pub struct Scene {
     /// Узлы сцены
@@ -219,20 +220,29 @@ impl Scene {
         let camera_id = self
             .cameras
             .insert(PerspectiveCamera::new(field_of_view, maybe_clipping));
-        self.nodes.insert(SceneNode {
+        let node_id = self.nodes.insert(SceneNode {
             content: SceneNodeContent::Camera(camera_id),
             ..Default::default()
-        })
+        });
+        node_id
     }
 
     /// Получить камеру для чтения
-    pub fn get_camera(&self, camera_id: CameraId) -> Option<&PerspectiveCamera> {
-        self.cameras.get(camera_id)
+    pub fn get_camera(&self, node_id: NodeId) -> Option<&PerspectiveCamera> {
+        let node = self.nodes.get(node_id)?;
+        match node.content {
+            SceneNodeContent::Camera(camera_id) => self.cameras.get(camera_id),
+            _ => None,
+        }
     }
 
     /// Получить камеру для записи
-    pub fn get_camera_mut(&mut self, camera_id: CameraId) -> Option<&mut PerspectiveCamera> {
-        self.cameras.get_mut(camera_id)
+    pub fn get_camera_mut(&mut self, node_id: NodeId) -> Option<&mut PerspectiveCamera> {
+        let node = self.nodes.get(node_id)?;
+        match node.content {
+            SceneNodeContent::Camera(camera_id) => self.cameras.get_mut(camera_id),
+            _ => None,
+        }
     }
 
     // -- Источники освещения --
@@ -287,13 +297,21 @@ impl Scene {
     }
 
     /// Получить источник света для чтения
-    pub fn get_light(&self, light_id: LightId) -> Option<&LightSource> {
-        self.lights.get(light_id)
+    pub fn get_light(&self, node_id: NodeId) -> Option<&LightSource> {
+        let node = self.nodes.get(node_id)?;
+        match node.content {
+            SceneNodeContent::Light(light_id) => self.lights.get(light_id),
+            _ => None
+        }
     }
 
     /// Получить источник света для записи
-    pub fn get_light_mut(&mut self, light_id: LightId) -> Option<&mut LightSource> {
-        self.lights.get_mut(light_id)
+    pub fn get_light_mut(&mut self, node_id: NodeId) -> Option<&mut LightSource> {
+        let node = self.nodes.get(node_id)?;
+        match node.content {
+            SceneNodeContent::Light(light_id) => self.lights.get_mut(light_id),
+            _ => None
+        }
     }
 
     // --- Доступ к узлам ---
