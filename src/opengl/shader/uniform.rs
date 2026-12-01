@@ -454,6 +454,38 @@ impl UniformData for bool {
     }
 }
 
+use super::super::TextureUnit;
+
+impl UniformData for TextureUnit {
+    fn is_compatible_with(opengl_type: u32) -> bool {
+        matches!(
+            opengl_type,
+            gl::SAMPLER_1D
+            | gl::SAMPLER_2D
+            | gl::SAMPLER_3D
+        )
+    }
+
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
+        }
+
+        let mut transformed_values: Vec<i32> = Vec::with_capacity(values.len());
+        for value in values {
+            let transformed_value = i32::try_from(value.index())
+                .map_err(|err| simple_error!(err.to_string()))?;
+            transformed_values.push(transformed_value);
+        }
+
+        let count = gl_uniform_count(values)?;
+        unsafe {
+            gl::Uniform1iv(location, count, transformed_values.as_ptr());
+        }
+        Ok(())
+    }
+}
+
 // TODO: Добавить другие реализации "UniformData" по необходимости
 
 #[cfg(test)]

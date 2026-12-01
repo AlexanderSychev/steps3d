@@ -171,7 +171,7 @@ fn main() -> SimpleResult<()> {
 
         (to_light, radiance)
     };
-    let object_color = glam::Vec3::new(0.85, 0.85, 0.9);
+    let object_color = glam::Vec3::ONE;
 
     // Вычисление матрицы для шейдера (перед циклом и при изменении размеров экрана)
     let compute_mvp = |scene: &graphics::Scene| -> SimpleResult<glam::Mat4> {
@@ -243,6 +243,7 @@ fn main() -> SimpleResult<()> {
 
         let model = scene.get_world_matrix(cube_node_id).unwrap();
         let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
+        let unit = opengl::TextureUnit::from_index(0).unwrap();
         {
             let mut shader_guard = shader_program.bind(&mut context)?;
             shader_guard.set_uniform("model_view_projection", &model_view_projection)?;
@@ -250,11 +251,9 @@ fn main() -> SimpleResult<()> {
             shader_guard.set_uniform("object_color", &object_color)?;
             shader_guard.set_uniform("light_direction", &light_direction)?;
             shader_guard.set_uniform("light_color", &light_radiance)?;
+            shader_guard.set_uniform("diffuse_texture", &unit)?;
 
-            let _texture_guard = gl_texture.bind(
-                shader_guard.get_context(),
-                opengl::TextureUnit::from_index(0).unwrap(),
-            );
+            let _texture_guard = gl_texture.bind(shader_guard.get_context(), unit)?;
 
             gl_cube.draw(shader_guard.get_context(), None)?;
         }
