@@ -2,6 +2,7 @@
 
 use super::typings::impl_gl_enum_traits;
 use strum::FromRepr;
+use getset::CopyGetters;
 
 /// Операции сравнения для трафарета и теста глубины
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]
@@ -122,9 +123,10 @@ impl StencilState {
 }
 
 /// Менеджер текущих настроек буфера трафарета
-#[derive(Debug)]
+#[derive(Debug, CopyGetters)]
 pub struct StencilStateManager {
     /// Текущие настройки буфера трафарета
+    #[getset(get_copy = "pub with_prefix")]
     state: StencilState,
 }
 impl StencilStateManager {
@@ -132,11 +134,6 @@ impl StencilStateManager {
         Self {
             state: StencilState::new(),
         }
-    }
-
-    /// Получить текущие настройки буфера трафарета
-    pub fn get_state(&self) -> StencilState {
-        self.state
     }
 
     /// Изменить текущие настройки буфера трафарета

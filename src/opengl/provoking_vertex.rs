@@ -3,6 +3,7 @@
 use super::typings::impl_gl_enum_traits;
 use simple_error::{SimpleResult, simple_error};
 use strum::FromRepr;
+use getset::CopyGetters;
 
 /// Тип используемой провоцирующей вершины
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]
@@ -17,9 +18,10 @@ pub enum ProvokingVertexConvention {
 impl_gl_enum_traits!(ProvokingVertexConvention);
 
 /// Менеджер состояния провоцирующей вершины с кэшированием
-#[derive(Debug, Default)]
+#[derive(Debug, Default, CopyGetters)]
 pub struct ProvokingVertexManager {
     /// Закэшированный тип провоцирующей вершины
+    #[getset(get_copy = "pub with_prefix")]
     convention: ProvokingVertexConvention,
 }
 impl ProvokingVertexManager {
@@ -37,11 +39,6 @@ impl ProvokingVertexManager {
         }?;
 
         Ok(Self { convention })
-    }
-
-    /// Получить текущую провоцирующую вершину
-    pub fn get_convention(&self) -> ProvokingVertexConvention {
-        self.convention
     }
 
     /// Установить провоцирующую вершину

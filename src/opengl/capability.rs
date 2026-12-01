@@ -1,8 +1,8 @@
 //! Базовые состояния OpenGL ("Capabilities")
 
 use gl::{Disable, Enable};
-use simple_error::{SimpleError, SimpleResult, simple_error};
 use strum::{EnumCount, EnumIter, FromRepr, IntoEnumIterator};
+use super::typings::impl_gl_enum_traits;
 
 /// Различные флаги состояний OpenGL, которые можно включить или выключить
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, EnumCount, EnumIter)]
@@ -47,25 +47,7 @@ pub enum Capability {
     TextureCubeMapSeamless = gl::TEXTURE_CUBE_MAP_SEAMLESS,
     ProgramPointSize = gl::PROGRAM_POINT_SIZE,
 }
-
-impl PartialEq<u32> for Capability {
-    fn eq(&self, other: &u32) -> bool {
-        *self as u32 == *other
-    }
-}
-
-impl TryFrom<u32> for Capability {
-    type Error = SimpleError;
-
-    fn try_from(value: u32) -> SimpleResult<Self> {
-        Self::from_repr(value).ok_or_else(|| {
-            simple_error!(
-                "Cannot create \"Capability\" value from \"u32\" value: {}",
-                value
-            )
-        })
-    }
-}
+impl_gl_enum_traits!(Capability);
 
 impl Capability {
     /// Получить индекс элемента перечисления (только для внутренних нужд)

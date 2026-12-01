@@ -4,6 +4,7 @@ use simple_error::{SimpleResult, simple_error};
 use std::ffi::CStr;
 use std::str::FromStr;
 use strum::EnumString;
+use getset::CopyGetters;
 
 /// Расширения OpenGL
 #[derive(Debug, EnumString, Clone, PartialEq, Eq)]
@@ -21,12 +22,16 @@ pub enum Extension {
 }
 
 /// Данные о версии OpenGL
+#[derive(Debug, CopyGetters)]
 pub struct OpenGlVersion {
     /// Мажорная версия
+    #[getset(get_copy = "pub with_prefix")]
     major: u32,
     /// Минорная версия
+    #[getset(get_copy = "pub with_prefix")]
     minor: u32,
     /// Доступные расширения
+    #[getset(skip)]
     extensions: Vec<Extension>,
 }
 impl OpenGlVersion {
@@ -80,16 +85,6 @@ impl OpenGlVersion {
             minor,
             extensions,
         })
-    }
-
-    /// Получить мажорную версию OpenGL
-    pub fn get_major(&self) -> u32 {
-        self.major
-    }
-
-    /// Получить мажорную версию OpenGL
-    pub fn get_minor(&self) -> u32 {
-        self.minor
     }
 
     /// Проверить наличие расширения

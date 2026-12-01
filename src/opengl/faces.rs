@@ -4,6 +4,7 @@ use super::capability::{Capability, CapabilityManager};
 use super::typings::impl_gl_enum_traits;
 use simple_error::{SimpleResult, simple_error};
 use strum::FromRepr;
+use getset::CopyGetters;
 
 /// Направление лицевых граней
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]
@@ -32,11 +33,13 @@ pub enum CullFaceMode {
 impl_gl_enum_traits!(FrontFaceDirection, CullFaceMode);
 
 /// Менеджер настроек граней
-#[derive(Debug)]
+#[derive(Debug, CopyGetters)]
 pub struct FacesManager {
     /// Текущее направление лицевых граней
+    #[getset(get_copy = "pub with_prefix")]
     direction: FrontFaceDirection,
     /// Текущий режим отсечения граней
+    #[getset(get_copy = "pub with_prefix")]
     mode: CullFaceMode,
 }
 impl FacesManager {
@@ -68,11 +71,6 @@ impl FacesManager {
         Ok(Self { direction, mode })
     }
 
-    /// Получить текущее направление лицевых граней
-    pub fn get_direction(&self) -> FrontFaceDirection {
-        self.direction
-    }
-
     /// Задать текущее направление лицевых граней
     pub fn set_direction(&mut self, direction: FrontFaceDirection) {
         if self.direction != direction {
@@ -81,11 +79,6 @@ impl FacesManager {
                 gl::FrontFace(self.direction as u32);
             }
         }
-    }
-
-    /// Получить текущий режим отсечения граней
-    pub fn get_mode(&self) -> CullFaceMode {
-        self.mode
     }
 
     pub fn set_mode(&mut self, mode: CullFaceMode) {

@@ -2,6 +2,7 @@
 
 use super::typings::impl_gl_enum_traits;
 use strum::FromRepr;
+use getset::CopyGetters;
 
 /// Источник или приёмник цвета при смешивании
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]
@@ -26,11 +27,13 @@ pub enum BlendFactor {
 impl_gl_enum_traits!(BlendFactor);
 
 /// Менеджер смешивания цветов
-#[derive(Debug)]
+#[derive(Debug, CopyGetters)]
 pub struct BlendColorsManager {
     /// Исходный цвет (цвет фрагмента)
+    #[getset(get_copy = "pub with_prefix")]
     source: BlendFactor,
     /// Цвет приемника (цвет буфера)
+    #[getset(get_copy = "pub with_prefix")]
     destination: BlendFactor,
 }
 impl BlendColorsManager {
@@ -42,11 +45,6 @@ impl BlendColorsManager {
         }
     }
 
-    /// Получить исходный цвет (цвет фрагмента)
-    pub fn get_source(&self) -> BlendFactor {
-        self.source
-    }
-
     /// Изменить исходный цвет (цвет фрагмента)
     pub fn set_source(&mut self, source: BlendFactor) {
         if self.source != source {
@@ -55,11 +53,6 @@ impl BlendColorsManager {
             }
             self.source = source;
         }
-    }
-
-    /// Получить цвет приемника (цвет буфера)
-    pub fn get_destination(&self) -> BlendFactor {
-        self.destination
     }
 
     /// Изменить цвет приемника (цвет буфера)
