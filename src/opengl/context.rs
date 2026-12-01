@@ -48,6 +48,8 @@ pub enum OpenGlGarbage {
     VertexArrayObject(NonZeroU32),
     /// Буфер (VBO/EBO)
     BufferObject(NonZeroU32),
+    /// Текстура
+    Texture(NonZeroU32),
 }
 
 /// Общий хендл для связи ресурса с контекстом
@@ -245,6 +247,7 @@ impl<'native> OpenGlContext<'native> {
                     OpenGlGarbage::Program(id) => gl::DeleteProgram(id.get()),
                     OpenGlGarbage::VertexArrayObject(id) => gl::DeleteVertexArrays(1, &id.get()),
                     OpenGlGarbage::BufferObject(id) => gl::DeleteBuffers(1, &id.get()),
+                    OpenGlGarbage::Texture(id) => gl::DeleteTextures(1, &id.get()),
                 }
             }
         }

@@ -1,8 +1,52 @@
 //! Назначнение текстур
 
 use super::super::typings::impl_gl_enum_traits;
-use simple_error::{SimpleError, SimpleResult, simple_error};
+use simple_error::{SimpleError, SimpleResult};
 use strum::FromRepr;
+
+/// Номер "слота" текстуры в шейдере
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct TextureUnit(u32);
+impl TextureUnit {
+    pub const MAX_UNITS: u32 = 32;
+
+    pub const UNITS: [Self; 32] = {
+        let mut units = [Self(0); 32];
+        let mut i = 0;
+        while i < 32 {
+            units[i] = Self(gl::TEXTURE0 + i as u32);
+            i += 1;
+        }
+        units
+    };
+
+    /// Создаёт юнит по индексу (0..32)
+    pub const fn from_index(index: u32) -> Option<Self> {
+        if index < Self::MAX_UNITS {
+            Some(Self(gl::TEXTURE0 + index))
+        } else {
+            None
+        }
+    }
+
+    /// Создаёт юнит из сырой константы OpenGL (аналог вашего FromRepr)
+    pub const fn from_gl(raw: u32) -> Option<Self> {
+        if raw >= gl::TEXTURE0 && raw < gl::TEXTURE0 + Self::MAX_UNITS {
+            Some(Self(raw))
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_gl(self) -> u32 {
+        self.0
+    }
+
+    pub const fn index(self) -> u32 {
+        self.0 - gl::TEXTURE0
+    }
+}
 
 /// Назначение текстуры
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]
@@ -21,11 +65,6 @@ pub enum TextureTarget {
     Texture2dMultisampleArray = gl::TEXTURE_2D_MULTISAMPLE_ARRAY,
 }
 impl TextureTarget {
-    /// Можно ли тестировать текстуру без выделения памяти
-    pub fn can_test(&self) -> bool {
-        ProxyTextureTarget::try_from(*self).is_ok()
-    }
-
     /// Получить "альтернативную" версию соответствующей константы OpenGL
     /// (для проверки текущей привязанной текстуры)
     pub fn to_binding(&self) -> u32 {
@@ -116,42 +155,9 @@ impl From<UnsampledTextureTarget> for TextureTarget {
     }
 }
 
-/// Специальные таргеты для тестирования возможностей GPU без выделения памяти
-#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]
-#[repr(u32)]
-pub enum ProxyTextureTarget {
-    Texture1d = gl::PROXY_TEXTURE_1D,
-    Texture2d = gl::PROXY_TEXTURE_2D,
-    Texture3d = gl::PROXY_TEXTURE_3D,
-    Texture1dArray = gl::PROXY_TEXTURE_1D_ARRAY,
-    Texture2dArray = gl::PROXY_TEXTURE_2D_ARRAY,
-    TextureRectangle = gl::PROXY_TEXTURE_RECTANGLE,
-    TextureCubeMap = gl::PROXY_TEXTURE_CUBE_MAP,
-}
-impl TryFrom<TextureTarget> for ProxyTextureTarget {
-    type Error = SimpleError;
-
-    fn try_from(value: TextureTarget) -> SimpleResult<Self> {
-        match value {
-            TextureTarget::Texture1d => Ok(ProxyTextureTarget::Texture1d),
-            TextureTarget::Texture2d => Ok(ProxyTextureTarget::Texture2d),
-            TextureTarget::Texture3d => Ok(ProxyTextureTarget::Texture3d),
-            TextureTarget::Texture1dArray => Ok(ProxyTextureTarget::Texture1dArray),
-            TextureTarget::Texture2dArray => Ok(ProxyTextureTarget::Texture2dArray),
-            TextureTarget::TextureRectangle => Ok(ProxyTextureTarget::TextureRectangle),
-            TextureTarget::TextureCubeMap => Ok(ProxyTextureTarget::TextureCubeMap),
-            _ => Err(simple_error!(
-                "Texture target {:?} has no corresponding proxy target",
-                &value
-            )),
-        }
-    }
-}
-
 impl_gl_enum_traits!(
     TextureTarget,
     MipmappedTextureTarget,
     RectangleTextureTarget,
     UnsampledTextureTarget,
-    ProxyTextureTarget,
 );

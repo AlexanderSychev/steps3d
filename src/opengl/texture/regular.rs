@@ -1,13 +1,13 @@
 //! "Обычные" текстуры
 
-use super::super::context::OpenGlContext;
+use super::super::context::{OpenGlContext, OpenGlContextHandle, OpenGlGarbage};
 use super::guards::{PixelUnpackAlignmentGuard, TextureBindingGuard};
 use super::parameter::{
     BaseTextureMinFilter, BaseTextureParametersWizard, MipmappedTextureMinFilter,
     MipmappedTextureParametersWizard, MipmappedTextureWrap, MipmappedTextureWrapMode,
     TextureMagFilter, TextureWrapAxis,
 };
-use super::target::MipmappedTextureTarget;
+use super::target::{MipmappedTextureTarget, TextureUnit};
 use crate::graphics::{MipMappedTexture, Picture};
 use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
@@ -23,14 +23,14 @@ pub struct RegularTexture {
     target: MipmappedTextureTarget,
     /// Идентификатор текстуры в OpenGL
     opengl_id: NonZeroU32,
+    /// Привязка к контексту OpenGL
+    context_handle: OpenGlContextHandle,
 }
 
 impl Drop for RegularTexture {
     // Уничтожать текстуру нужно, пока текущим является создавший её контекст OpenGL.
     fn drop(&mut self) {
-        unsafe {
-            gl::DeleteTextures(1, &self.opengl_id.get());
-        }
+        self.context_handle.schedule_delete(OpenGlGarbage::Texture(self.opengl_id));
     }
 }
 impl RegularTexture {
@@ -40,16 +40,16 @@ impl RegularTexture {
         pic: &Picture,
     ) -> SimpleResult<RegularTexture> {
         Self::try_from_picture_with_configure(context, pic, |wizard| {
-            wizard.apply(MipmappedTextureWrap::new(
+            wizard.apply(context, MipmappedTextureWrap::new(
                 TextureWrapAxis::S,
                 MipmappedTextureWrapMode::Repeat,
-            ));
-            wizard.apply(MipmappedTextureWrap::new(
+            ))?;
+            wizard.apply(context, MipmappedTextureWrap::new(
                 TextureWrapAxis::T,
                 MipmappedTextureWrapMode::Repeat,
-            ));
-            wizard.apply(TextureMagFilter::Nearest);
-            wizard.apply(BaseTextureMinFilter::Nearest);
+            ))?;
+            wizard.apply(context, TextureMagFilter::Nearest)?;
+            wizard.apply(context, BaseTextureMinFilter::Nearest)?;
 
             Ok(())
         })
@@ -120,10 +120,11 @@ impl RegularTexture {
             height,
             opengl_id,
             target,
+            context_handle: context.get_handle(),
         };
 
         // Делаем текстуру текущей (на время выполнения метода)
-        let _binding_guard = TextureBindingGuard::new(target.into(), opengl_id);
+        let _binding_guard = TextureBindingGuard::try_new(context, target.into(), opengl_id, TextureUnit::UNITS[0])?;
 
         // Загружаем пиксели в текстуру
         unsafe {
@@ -141,7 +142,7 @@ impl RegularTexture {
         }
 
         // Применяем настройки к текстуре
-        configure(&BaseTextureParametersWizard::new(target, opengl_id))?;
+        configure(&BaseTextureParametersWizard::new(context, target, opengl_id))?;
 
         // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
         // то дескриптор текстуры должен автоматически удалиться
@@ -159,16 +160,16 @@ impl RegularTexture {
         mipmapped: &MipMappedTexture,
     ) -> SimpleResult<RegularTexture> {
         Self::try_from_mip_mapped_with_configure(context, mipmapped, |wizard| {
-            wizard.apply(MipmappedTextureWrap::new(
+            wizard.apply(context, MipmappedTextureWrap::new(
                 TextureWrapAxis::S,
                 MipmappedTextureWrapMode::Repeat,
-            ));
-            wizard.apply(MipmappedTextureWrap::new(
+            ))?;
+            wizard.apply(context, MipmappedTextureWrap::new(
                 TextureWrapAxis::T,
                 MipmappedTextureWrapMode::Repeat,
-            ));
-            wizard.apply(TextureMagFilter::Linear);
-            wizard.apply(MipmappedTextureMinFilter::LinearMipmapLinear);
+            ))?;
+            wizard.apply(context, TextureMagFilter::Linear)?;
+            wizard.apply(context, MipmappedTextureMinFilter::LinearMipmapLinear)?;
 
             Ok(())
         })
@@ -244,10 +245,11 @@ impl RegularTexture {
             height,
             opengl_id,
             target,
+            context_handle: context.get_handle(),
         };
 
         // Делаем текстуру текущей (на время выполнения метода)
-        let _binding_guard = TextureBindingGuard::new(target.into(), opengl_id);
+        let _binding_guard = TextureBindingGuard::try_new(context, target.into(), opengl_id, TextureUnit::UNITS[0]);
 
         // Загружаем пиксели в текстуру
         let (mut level_width, mut level_height) = (gl_width, gl_height);
@@ -271,7 +273,7 @@ impl RegularTexture {
         }
 
         // Применяем настройки к текстуре
-        configure(&MipmappedTextureParametersWizard::new(target, opengl_id))?;
+        configure(&MipmappedTextureParametersWizard::new(&context, target, opengl_id))?;
 
         // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
         // то дескриптор текстуры должен автоматически удалиться
@@ -284,12 +286,24 @@ impl RegularTexture {
     }
 
     /// Сделать текстуру текущей в контексте, в котором она была создана.
-    pub fn bind(&self, context: &OpenGlContext) -> SimpleResult<()> {
+    pub fn bind<'guard, 'native>(&self, context: &'guard OpenGlContext<'native>, unit: TextureUnit) -> SimpleResult<TextureBindingGuard<'guard, 'native>> {
+        context.ensure_same(self.context_handle.get_context_id())?;
         context.ensure_current()?;
-        unsafe {
-            gl::BindTexture(self.target as u32, self.opengl_id.get());
-        }
-        Ok(())
+
+        TextureBindingGuard::try_new(context, self.target.into(), self.opengl_id, unit)
+    }
+
+    /// Выполнить операции, пока текстура привязана
+    pub fn with_bound<R, F>(&self, context: &OpenGlContext, unit: TextureUnit, callback: F) -> SimpleResult<R>
+    where
+        F: FnOnce(&Self, &OpenGlContext) -> SimpleResult<R>,
+    {
+        // let mut guard = self.bind(context)?;
+        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_current()?;
+
+        let _binding_guard = TextureBindingGuard::try_new(context, self.target.into(), self.opengl_id, unit)?;
+        callback(self, context)
     }
 
     /// Получить ширину текстуры

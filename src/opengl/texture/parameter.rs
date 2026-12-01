@@ -1,8 +1,8 @@
 //! Параметры текстуры для OpenGL
 
 use super::super::limits::Limits;
+use super::super::context::{OpenGlContext, OpenGlContextHandle};
 use super::super::typings::{gl_enum_to_i32, impl_gl_enum_traits};
-use super::guards::TextureBindingGuard;
 use super::target::{SupportsMipmaps, SupportsTextureParameters, TextureTarget};
 use palette::{LinSrgba, Srgba};
 use simple_error::{SimpleError, SimpleResult, simple_error};
@@ -581,46 +581,64 @@ impl_gl_enum_traits!(
     TextureWrapAxis,
 );
 
-/// "Мастер" базовых настроек текстуры
-#[derive(Debug, Hash, Eq, PartialEq)]
+/// "Мастер" базовых настроек текстуры. Работает только для привязанной текстуры.
+#[derive(Debug)]
 pub struct BaseTextureParametersWizard<T: SupportsTextureParameters> {
     /// Назначение текстуры
     target: T,
     /// Идентификатор текстуры в OpenGL
     opengl_id: NonZeroU32,
+    /// Привязка к контексту OpenGL
+    context_handle: OpenGlContextHandle,
 }
 impl<T: SupportsTextureParameters> BaseTextureParametersWizard<T> {
     /// Создать новый мастер настройки текстуры
-    pub fn new(target: T, opengl_id: NonZeroU32) -> Self {
-        Self { target, opengl_id }
+    pub (in super) fn new(context: &OpenGlContext, target: T, opengl_id: NonZeroU32) -> Self {
+        Self {
+            target,
+            opengl_id,
+            context_handle: context.get_handle(),
+        }
     }
 
     /// Применить параметр к текстуре
-    pub fn apply<P: ApplyTextureParameter<T>>(&self, parameter: P) {
-        // Делаем текстуру текущей (на время выполнения метода)
-        let _binding_guard = TextureBindingGuard::new(self.target.into(), self.opengl_id);
+    pub fn apply<P: ApplyTextureParameter<T>>(&self, context: &OpenGlContext, parameter: P) -> SimpleResult<()> {
+        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_current()?;
+
         parameter.apply(self.target);
+
+        Ok(())
     }
 }
 
-/// "Мастер" настроек текстуры с MIP-уровнями
-#[derive(Debug, Hash, Eq, PartialEq)]
+/// "Мастер" настроек текстуры с MIP-уровнями. Работает только для привязанной текстуры.
+#[derive(Debug)]
 pub struct MipmappedTextureParametersWizard<T: SupportsMipmaps> {
     /// Назначение текстуры
     target: T,
     /// Идентификатор текстуры в OpenGL
     opengl_id: NonZeroU32,
+    /// Привязка к контексту OpenGL
+    context_handle: OpenGlContextHandle,
 }
 impl<T: SupportsMipmaps> MipmappedTextureParametersWizard<T> {
     /// Создать новый мастер настройки текстуры
-    pub fn new(target: T, opengl_id: NonZeroU32) -> Self {
-        Self { target, opengl_id }
+    pub (in super) fn new(context: &OpenGlContext, target: T, opengl_id: NonZeroU32) -> Self {
+        Self {
+            target,
+            opengl_id,
+            context_handle: context.get_handle(),
+        }
     }
 
     /// Применить параметр к текстуре
-    pub fn apply<P: ApplyTextureParameter<T>>(&self, parameter: P) {
-        // Делаем текстуру текущей (на время выполнения метода)
-        let _binding_guard = TextureBindingGuard::new(self.target.into(), self.opengl_id);
+    pub fn apply<P: ApplyTextureParameter<T>>(&self, context: &OpenGlContext, parameter: P) -> SimpleResult<()> {
+        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_current()?;
+
         parameter.apply(self.target);
+
+        Ok(())
     }
 }
