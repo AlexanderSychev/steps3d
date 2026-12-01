@@ -150,6 +150,7 @@ impl DirectionalLight {
     }
 }
 
+/// Прожектор
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpotLight {
     /// Яркость
