@@ -111,7 +111,7 @@ fn main() -> SimpleResult<()> {
         )?;
         let fragment = opengl::Shader::try_new_from_file(
             &context,
-            opengl::ShaderType::VertexShader,
+            opengl::ShaderType::FragmentShader,
             "./resources/shaders/simple/fragment.glsl",
         )?;
         opengl::ShaderProgram::try_new(&context, &[vertex, fragment])
@@ -137,6 +137,8 @@ fn main() -> SimpleResult<()> {
         // Удаляем накопившийся "мусор" из контекста OpenGL
         context.flush_deletions()?;
 
+        window.swap_buffers();
+
         for event in event_pump.poll_iter() {
             match event {
                 Event::Quit { .. } => break 'running,
@@ -154,7 +156,6 @@ fn main() -> SimpleResult<()> {
                         && height > 0
                     {
                         context.get_viewport_manager_mut().resize(width, height)?;
-                        context.get_errors_manager().check_errors()?;
                     }
                 }
                 _ => {}
