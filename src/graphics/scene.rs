@@ -9,7 +9,7 @@ use glam::camera::lh::view::look_to_mat4;
 use palette::Srgb;
 use simple_error::{SimpleResult, simple_error};
 use slotmap::{SlotMap, new_key_type};
-use std::collections::{BTreeSet, BTreeMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 new_key_type! {
     pub struct NodeId;
@@ -301,7 +301,7 @@ impl Scene {
         let node = self.nodes.get(node_id)?;
         match node.content {
             SceneNodeContent::Light(light_id) => self.lights.get(light_id),
-            _ => None
+            _ => None,
         }
     }
 
@@ -310,7 +310,7 @@ impl Scene {
         let node = self.nodes.get(node_id)?;
         match node.content {
             SceneNodeContent::Light(light_id) => self.lights.get_mut(light_id),
-            _ => None
+            _ => None,
         }
     }
 

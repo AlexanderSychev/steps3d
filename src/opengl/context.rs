@@ -8,9 +8,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 // Импортируем менеджеры
+use super::blend::BlendColorsManager;
 use super::capability::CapabilityManager;
 use super::errors::ErrorsManager;
 use super::faces::FacesManager;
+use super::frame_buffer::{
+    ColorFrameBuffer, DepthFrameBuffer, FrameBufferCleaner, StencilFrameBuffer,
+};
 use super::limits::Limits;
 use super::log::{DebugLogger, attach_log};
 use super::provoking_vertex::ProvokingVertexManager;
@@ -18,12 +22,6 @@ use super::shader::ProgramManager;
 use super::stencil_and_depth::{DepthStateManager, StencilStateManager};
 use super::version::OpenGlVersion;
 use super::viewport::ViewportManager;
-use super::frame_buffer::{
-    FrameBufferCleaner,
-    ColorFrameBuffer,
-    DepthFrameBuffer,
-    StencilFrameBuffer,
-};
 
 /// Счетчик уникальных идентификатов контекстов OpenGL
 static OPENGL_NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -119,6 +117,8 @@ pub struct OpenGlContext<'native> {
     depth_frame_buffer: DepthFrameBuffer,
     /// Буфер трафарета
     stencil_frame_buffer: StencilFrameBuffer,
+    /// Менеджер смешивания цветов
+    blend_colors_manager: BlendColorsManager,
     /// Ограничения GPU
     limits: Limits,
 }
@@ -201,6 +201,10 @@ impl<'native> OpenGlContext<'native> {
         let stencil_frame_buffer = StencilFrameBuffer::from_current_context();
         debug!("Stencil frame buffer initalized.");
 
+        debug!("Init blend colors manager...");
+        let blend_colors_manager = BlendColorsManager::from_current_context();
+        debug!("Blend colors manager initialized.");
+
         Ok(OpenGlContext {
             id,
             garbage_producer,
@@ -220,6 +224,7 @@ impl<'native> OpenGlContext<'native> {
             color_frame_buffer,
             depth_frame_buffer,
             stencil_frame_buffer,
+            blend_colors_manager,
             debug_logger: None,
         })
     }
@@ -439,6 +444,16 @@ impl<'native> OpenGlContext<'native> {
     /// Получить буфер трафарета для записи
     pub fn get_stencil_frame_buffer_mut(&mut self) -> &mut StencilFrameBuffer {
         &mut self.stencil_frame_buffer
+    }
+
+    /// Получить менеджер смешивания цветов для чтения
+    pub fn get_blend_colors_manager(&self) -> &BlendColorsManager {
+        &self.blend_colors_manager
+    }
+
+    /// Получить менеджер смешивания цветов для записи
+    pub fn get_blend_colors_manager_mut(&mut self) -> &mut BlendColorsManager {
+        &mut self.blend_colors_manager
     }
 }
 

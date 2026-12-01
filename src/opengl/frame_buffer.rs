@@ -1,11 +1,11 @@
 //! Работа с буферами кадра OpenGL
 
+use super::context::{OpenGlContext, OpenGlContextId};
+use super::typings::impl_gl_enum_traits;
 use glam::BVec4;
 use palette::LinSrgba;
-use strum::{FromRepr, VariantArray};
 use simple_error::SimpleResult;
-use super::typings::impl_gl_enum_traits;
-use super::context::{OpenGlContext, OpenGlContextId};
+use strum::{FromRepr, VariantArray};
 
 /// Типы буферов кадра
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, VariantArray)]
@@ -24,12 +24,16 @@ pub struct FrameBufferCleaner {
 }
 impl FrameBufferCleaner {
     /// Создать для текущего контекста
-    pub (in crate::opengl) fn from_current_context(context_id: OpenGlContextId) -> Self {
+    pub(in crate::opengl) fn from_current_context(context_id: OpenGlContextId) -> Self {
         Self { context_id }
     }
 
     /// Очистить экранные буферы
-    pub fn clean(&self, context: &OpenGlContext, maybe_types: Option<&[FrameBufferType]>) -> SimpleResult<()> {
+    pub fn clean(
+        &self,
+        context: &OpenGlContext,
+        maybe_types: Option<&[FrameBufferType]>,
+    ) -> SimpleResult<()> {
         context.ensure_same(self.context_id)?;
         context.ensure_current()?;
 
@@ -135,7 +139,7 @@ frame_buffer_object!(
     bool,
     f64,
     true, // Запись в буфер глубины изначально включена
-    1.0, // Изначально буфер очищается в самую дальнюю плоскость (1.0)
+    1.0,  // Изначально буфер очищается в самую дальнюю плоскость (1.0)
     |mask_value| gl::DepthMask(mask_value as u8),
     |clear_value| gl::ClearDepth(clear_value)
 );
@@ -145,7 +149,7 @@ frame_buffer_object!(
     u32,
     i32,
     u32::MAX, // Маска трафарета по умолчанию — все единицы (0xFFFFFFFF)
-    0, // Буфер трафарета изначально очищается в 0
+    0,        // Буфер трафарета изначально очищается в 0
     |mask_value| gl::StencilMask(mask_value),
     |clear_value| gl::ClearStencil(clear_value)
 );

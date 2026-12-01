@@ -3,10 +3,10 @@
 //! Их задача: "проконтролировать" некоторое состояние OpenGL и, при необходимости,
 //! откатить его при выходе из области видимости
 
+use super::super::context::OpenGlContext;
 use super::target::{TextureTarget, TextureUnit};
-use std::num::NonZeroU32;
-use super::super::context::{OpenGlContext};
 use simple_error::SimpleResult;
+use std::num::NonZeroU32;
 
 /// Защитник для выравнивания данных пикселя при распаковке
 pub struct PixelUnpackAlignmentGuard {
@@ -60,7 +60,7 @@ pub struct TextureBindingGuard<'guard, 'native> {
 }
 
 impl<'guard, 'native> TextureBindingGuard<'guard, 'native> {
-    pub (in super) fn try_new(
+    pub(super) fn try_new(
         context: &'guard OpenGlContext<'native>,
         target: TextureTarget,
         next_id: NonZeroU32,

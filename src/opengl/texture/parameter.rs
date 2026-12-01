@@ -1,7 +1,7 @@
 //! Параметры текстуры для OpenGL
 
-use super::super::limits::Limits;
 use super::super::context::{OpenGlContext, OpenGlContextHandle};
+use super::super::limits::Limits;
 use super::super::typings::{gl_enum_to_i32, impl_gl_enum_traits};
 use super::target::{SupportsMipmaps, SupportsTextureParameters, TextureTarget};
 use palette::{LinSrgba, Srgba};
@@ -593,7 +593,7 @@ pub struct BaseTextureParametersWizard<T: SupportsTextureParameters> {
 }
 impl<T: SupportsTextureParameters> BaseTextureParametersWizard<T> {
     /// Создать новый мастер настройки текстуры
-    pub (in super) fn new(context: &OpenGlContext, target: T, opengl_id: NonZeroU32) -> Self {
+    pub(super) fn new(context: &OpenGlContext, target: T, opengl_id: NonZeroU32) -> Self {
         Self {
             target,
             opengl_id,
@@ -602,7 +602,11 @@ impl<T: SupportsTextureParameters> BaseTextureParametersWizard<T> {
     }
 
     /// Применить параметр к текстуре
-    pub fn apply<P: ApplyTextureParameter<T>>(&self, context: &OpenGlContext, parameter: P) -> SimpleResult<()> {
+    pub fn apply<P: ApplyTextureParameter<T>>(
+        &self,
+        context: &OpenGlContext,
+        parameter: P,
+    ) -> SimpleResult<()> {
         context.ensure_same(self.context_handle.get_context_id())?;
         context.ensure_current()?;
 
@@ -624,7 +628,7 @@ pub struct MipmappedTextureParametersWizard<T: SupportsMipmaps> {
 }
 impl<T: SupportsMipmaps> MipmappedTextureParametersWizard<T> {
     /// Создать новый мастер настройки текстуры
-    pub (in super) fn new(context: &OpenGlContext, target: T, opengl_id: NonZeroU32) -> Self {
+    pub(super) fn new(context: &OpenGlContext, target: T, opengl_id: NonZeroU32) -> Self {
         Self {
             target,
             opengl_id,
@@ -633,7 +637,11 @@ impl<T: SupportsMipmaps> MipmappedTextureParametersWizard<T> {
     }
 
     /// Применить параметр к текстуре
-    pub fn apply<P: ApplyTextureParameter<T>>(&self, context: &OpenGlContext, parameter: P) -> SimpleResult<()> {
+    pub fn apply<P: ApplyTextureParameter<T>>(
+        &self,
+        context: &OpenGlContext,
+        parameter: P,
+    ) -> SimpleResult<()> {
         context.ensure_same(self.context_handle.get_context_id())?;
         context.ensure_current()?;
 

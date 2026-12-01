@@ -23,8 +23,8 @@ fn create_scene(
     graphics::NodeId,
 )> {
     use glam::Vec3;
-    use palette::Srgb;
     use graphics::{FieldOfView, Mesh, Viewport};
+    use palette::Srgb;
 
     let mut scene = graphics::Scene::default();
 
@@ -45,9 +45,11 @@ fn create_scene(
     // Создаем бесконечно удаленный направленный источник света
     let light_id = scene.create_directional_light(0.5, Srgb::new(255, 254, 230))?;
     let light_node = scene.get_node_mut(light_id).unwrap();
-    light_node
-        .local_transform
-        .rotate(Vec3::new(45.0_f32.to_radians(), 45.0_f32.to_radians(), 45.0_f32.to_radians()))?;
+    light_node.local_transform.rotate(Vec3::new(
+        45.0_f32.to_radians(),
+        45.0_f32.to_radians(),
+        45.0_f32.to_radians(),
+    ))?;
 
     scene.update_world_matrices();
 
@@ -63,9 +65,11 @@ fn main() -> SimpleResult<()> {
 
     const WIDTH: u32 = 1024;
     const HEIGHT: u32 = 768;
-    let background_color: palette::LinSrgba<f32> = palette::Srgba::<u8>::new(77, 50, 140, 255).into_linear();
+    let background_color: palette::LinSrgba<f32> =
+        palette::Srgba::<u8>::new(77, 50, 140, 255).into_linear();
 
-    let (mut scene, camera_node_id, cube_node_id, cube_mesh_id, light_id) = create_scene(WIDTH, HEIGHT)?;
+    let (mut scene, camera_node_id, cube_node_id, cube_mesh_id, light_id) =
+        create_scene(WIDTH, HEIGHT)?;
 
     // Начальная инициализация
     let window = sdl_window::SdlGlWindow::try_new("Steps 3D - OpenGL", WIDTH, HEIGHT)?;
@@ -80,10 +84,10 @@ fn main() -> SimpleResult<()> {
                 id, source, message_type, message
             );
             match severity {
-                opengl::log::DebugLogSeverity::DebugSeverityHigh => warn!("{}", text),
-                opengl::log::DebugLogSeverity::DebugSeverityMedium => info!("{}", text),
-                opengl::log::DebugLogSeverity::DebugSeverityLow => debug!("{}", text),
-                opengl::log::DebugLogSeverity::DebugSeverityNotification => trace!("{}", text),
+                opengl::DebugLogSeverity::DebugSeverityHigh => warn!("{}", text),
+                opengl::DebugLogSeverity::DebugSeverityMedium => info!("{}", text),
+                opengl::DebugLogSeverity::DebugSeverityLow => debug!("{}", text),
+                opengl::DebugLogSeverity::DebugSeverityNotification => trace!("{}", text),
             }
         })?;
     if !debug_logger_attached {
@@ -157,11 +161,8 @@ fn main() -> SimpleResult<()> {
 
         // Переводим цвет света из sRGB в линейное пространство и умножаем на интенсивность
         let linear_color: LinSrgb<f32> = light.get_color().into_linear(); // или Srgb::new(...).into_format::<f32>().into_linear()
-        let radiance = glam::Vec3::new(
-            linear_color.red,
-            linear_color.green,
-            linear_color.blue,
-        ) * light.get_intensity();
+        let radiance = glam::Vec3::new(linear_color.red, linear_color.green, linear_color.blue)
+            * light.get_intensity();
 
         (to_light, radiance)
     };
@@ -184,7 +185,9 @@ fn main() -> SimpleResult<()> {
 
         let dt = frame_delta.get_delta();
         if let Some(cube_node) = scene.get_node_mut(cube_node_id) {
-            cube_node.local_transform.turn(glam::Vec3::new(0.5 * dt, 0.8 * dt, 0.0))?;
+            cube_node
+                .local_transform
+                .turn(glam::Vec3::new(0.5 * dt, 0.8 * dt, 0.0))?;
             scene.update_world_matrices();
             model_view_projection = compute_mvp(&scene)?;
         }
@@ -210,9 +213,11 @@ fn main() -> SimpleResult<()> {
                     {
                         context.get_viewport_manager_mut().resize(width, height)?;
                         if let Some(camera) = scene.get_camera_mut(camera_node_id) {
-                            use graphics::{Viewport, FieldOfViewKeepAxis};
+                            use graphics::{FieldOfViewKeepAxis, Viewport};
                             let viewport = Viewport::try_new(width, height, None, None)?;
-                            camera.get_field_of_view_mut().set_viewport(viewport, Some(FieldOfViewKeepAxis::KeepY))?;
+                            camera
+                                .get_field_of_view_mut()
+                                .set_viewport(viewport, Some(FieldOfViewKeepAxis::KeepY))?;
                             scene.update_world_matrices();
                             model_view_projection = compute_mvp(&scene)?;
                         }
@@ -223,12 +228,13 @@ fn main() -> SimpleResult<()> {
         }
 
         // Очищаем экран
-        context
-            .get_frame_buffer_cleaner()
-            .clean(&context, Some(&[
+        context.get_frame_buffer_cleaner().clean(
+            &context,
+            Some(&[
                 opengl::FrameBufferType::ColorBuffer,
                 opengl::FrameBufferType::DepthBuffer,
-            ]))?;
+            ]),
+        )?;
 
         let model = scene.get_world_matrix(cube_node_id).unwrap();
         let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();

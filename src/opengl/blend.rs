@@ -25,63 +25,76 @@ pub enum BlendFactor {
 }
 impl_gl_enum_traits!(BlendFactor);
 
-/// Настройки смешивания цветов
-#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
-pub struct BlendColorsSettings {
+/// Менеджер смешивания цветов
+#[derive(Debug)]
+pub struct BlendColorsManager {
     /// Исходный цвет (цвет фрагмента)
-    pub source: BlendFactor,
+    source: BlendFactor,
     /// Цвет приемника (цвет буфера)
-    pub destination: BlendFactor,
+    destination: BlendFactor,
 }
-impl Default for BlendColorsSettings {
-    fn default() -> Self {
+impl BlendColorsManager {
+    pub(in crate::opengl) fn from_current_context() -> Self {
+        // Начальные значения согласно спецификации OpenGL
         Self {
             source: BlendFactor::One,
             destination: BlendFactor::Zero,
         }
     }
-}
-impl BlendColorsSettings {
-    /// Создать состояние со значениями OpenGL по умолчанию
-    pub const fn new() -> Self {
-        Self {
-            source: BlendFactor::One,
-            destination: BlendFactor::Zero,
+
+    /// Получить исходный цвет (цвет фрагмента)
+    pub fn get_source(&self) -> BlendFactor {
+        self.source
+    }
+
+    /// Изменить исходный цвет (цвет фрагмента)
+    pub fn set_source(&mut self, source: BlendFactor) {
+        if self.source != source {
+            unsafe {
+                gl::BlendFunc(source as u32, self.destination as u32);
+            }
+            self.source = source;
         }
+    }
+
+    /// Получить цвет приемника (цвет буфера)
+    pub fn get_destination(&self) -> BlendFactor {
+        self.destination
+    }
+
+    /// Изменить цвет приемника (цвет буфера)
+    pub fn set_destination(&mut self, destination: BlendFactor) {
+        if self.destination != destination {
+            unsafe {
+                gl::BlendFunc(self.source as u32, destination as u32);
+            }
+            self.destination = destination;
+        }
+    }
+
+    /// Задать оба цвета
+    pub fn set_factors(&mut self, source: BlendFactor, destination: BlendFactor) {
+        if self.source != source || self.destination != destination {
+            unsafe {
+                gl::BlendFunc(source as u32, destination as u32);
+            }
+            self.source = source;
+            self.destination = destination;
+        }
+    }
+
+    /// Готовый пресет по-умолчанию
+    pub fn default_preset(&mut self) {
+        self.set_factors(BlendFactor::One, BlendFactor::Zero);
     }
 
     /// Готовый пресет для классической альфа-прозрачности
-    pub const fn alpha_blending() -> Self {
-        Self {
-            source: BlendFactor::SrcAlpha,
-            destination: BlendFactor::OneMinusSrcAlpha,
-        }
+    pub fn alpha_blending_preset(&mut self) {
+        self.set_factors(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
     }
 
-    /// Готовый пресет для аддитивного смешивания (эффекты огня, света, частиц)
-    pub const fn additive() -> Self {
-        Self {
-            source: BlendFactor::SrcAlpha,
-            destination: BlendFactor::One,
-        }
-    }
-
-    /// Установить исходный цвет
-    pub const fn with_source(mut self, source: BlendFactor) -> Self {
-        self.source = source;
-        self
-    }
-
-    /// Установить цвет приемника
-    pub const fn with_destination(mut self, destination: BlendFactor) -> Self {
-        self.destination = destination;
-        self
-    }
-
-    /// Применить данную конфигурацию к текущему контексту OpenGL
-    pub fn apply(&self) {
-        unsafe {
-            gl::BlendFunc(self.source as u32, self.destination as u32);
-        }
+    ///  Готовый пресет для аддитивного смешивания (эффекты огня, света, частиц)
+    pub fn additive_preset(&mut self) {
+        self.set_factors(BlendFactor::SrcAlpha, BlendFactor::One);
     }
 }
