@@ -101,7 +101,8 @@ impl RegularTexture {
         let target = MipmappedTextureTarget::Texture2d;
 
         // Конвертируем пиксели в "сырой" набор байт
-        let pixels: &[u8] = bytemuck::try_cast_slice(pic.get_pixels())
+        let flipped_pixels = Self::flip_rows_vertically(pic.get_pixels(), width);
+        let pixels: &[u8] = bytemuck::try_cast_slice(&flipped_pixels)
             .map_err(|err| simple_error!(err.to_string()))?;
 
         // Включаем выравнивание данных пикселя (на время выполнения метода)
@@ -223,12 +224,20 @@ impl RegularTexture {
         // Назначение текстуры
         let target = MipmappedTextureTarget::Texture2d;
 
-        // Конвертируем пиксели каждого уровня в "сырые" наборы байт
-        let mut raw_levels: Vec<&[u8]> = Vec::with_capacity(mipmapped.get_mip_levels_count());
+        let mut flipped_levels: Vec<Vec<palette::Srgba<u8>>> =
+            Vec::with_capacity(mipmapped.get_mip_levels_count());
+        let mut level_width = width;
+
         for i in 0..mipmapped.get_mip_levels_count() {
             let pixels = mipmapped.get_pixels(i)?;
-            let level: &[u8] =
-                bytemuck::try_cast_slice(pixels).map_err(|err| simple_error!(err.to_string()))?;
+            flipped_levels.push(Self::flip_rows_vertically(pixels, level_width));
+            level_width = (level_width / 2).max(1);
+        }
+
+        let mut raw_levels: Vec<&[u8]> = Vec::with_capacity(flipped_levels.len());
+        for level_pixels in &flipped_levels {
+            let level: &[u8] = bytemuck::try_cast_slice(level_pixels)
+                .map_err(|err| simple_error!(err.to_string()))?;
             raw_levels.push(level);
         }
 
@@ -254,7 +263,7 @@ impl RegularTexture {
 
         // Делаем текстуру текущей (на время выполнения метода)
         let _binding_guard =
-            TextureBindingGuard::try_new(context, target.into(), opengl_id, TextureUnit::UNITS[0]);
+            TextureBindingGuard::try_new(context, target.into(), opengl_id, TextureUnit::UNITS[0])?;
 
         // Загружаем пиксели в текстуру
         let (mut level_width, mut level_height) = (gl_width, gl_height);
@@ -331,5 +340,15 @@ impl RegularTexture {
     /// Получить высоту текстуры
     pub fn get_height(&self) -> usize {
         self.height
+    }
+
+    /// "Перевернуть" пиксели по вертикали (в OpenGL пиксели должны идти слева направо и снизу вверх)
+    fn flip_rows_vertically(pixels: &[palette::Srgba<u8>], width: usize) -> Vec<palette::Srgba<u8>> {
+        pixels
+            .chunks_exact(width)
+            .rev()
+            .flatten()
+            .copied()
+            .collect()
     }
 }
