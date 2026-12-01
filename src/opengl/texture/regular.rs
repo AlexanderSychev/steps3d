@@ -105,7 +105,7 @@ impl RegularTexture {
             .map_err(|err| simple_error!(err.to_string()))?;
 
         // Включаем выравнивание данных пикселя (на время выполнения метода)
-        let _unpack_alignment_guard = PixelUnpackAlignmentGuard::new(4);
+        let _unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
 
         // Создаем дескриптор текстуры в OpenGL
         let mut opengl_id = 0;
@@ -233,7 +233,7 @@ impl RegularTexture {
         }
 
         // Включаем выравнивание данных пикселя (на время выполнения метода)
-        let _unpack_alignment_guard = PixelUnpackAlignmentGuard::new(4);
+        let _unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
 
         // Создаем дескриптор текстуры в OpenGL
         let mut opengl_id = 0;

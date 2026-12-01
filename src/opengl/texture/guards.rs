@@ -9,14 +9,18 @@ use simple_error::SimpleResult;
 use std::num::NonZeroU32;
 
 /// Защитник для выравнивания данных пикселя при распаковке
-pub struct PixelUnpackAlignmentGuard {
+pub struct PixelUnpackAlignmentGuard<'guard, 'native> {
+    /// Связанный контекст OpenGL
+    context: &'guard OpenGlContext<'native>,
     /// Предыдущее выравнивание данных пикселя
     previous: i32,
     /// Следующее выравнивание данных пикселя
     next: i32,
 }
-impl PixelUnpackAlignmentGuard {
-    pub fn new(next: i32) -> Self {
+impl<'guard, 'native> PixelUnpackAlignmentGuard<'guard, 'native> {
+    pub(super) fn try_new(context: &'guard OpenGlContext<'native>, next: i32) -> SimpleResult<Self> {
+        context.ensure_current()?;
+
         // Получаем текущее выравнивание
         let mut previous = 0;
         unsafe {
@@ -30,22 +34,31 @@ impl PixelUnpackAlignmentGuard {
             }
         }
 
-        Self { previous, next }
+        Ok(Self {
+            previous,
+            next,
+            context,
+        })
     }
 }
-impl Drop for PixelUnpackAlignmentGuard {
+impl Drop for PixelUnpackAlignmentGuard<'_, '_> {
     fn drop(&mut self) {
-        // Возвращаем старое выравнивание, если оно отличалось
-        if self.previous != self.next {
-            unsafe {
-                gl::PixelStorei(gl::UNPACK_ALIGNMENT, self.previous);
+        if self.context.is_current() {
+            // Возвращаем старое выравнивание, если оно отличалось
+            if self.previous != self.next {
+                unsafe {
+                    gl::PixelStorei(gl::UNPACK_ALIGNMENT, self.previous);
+                }
             }
+        } else {
+            log::error!("Pixel unpack alignment out of it's OpenGL context");
         }
     }
 }
 
 /// Защитник для привязки текстуры
 pub struct TextureBindingGuard<'guard, 'native> {
+    /// Связанный контекст OpenGL
     context: &'guard OpenGlContext<'native>,
     /// Назначение текстуры
     target: TextureTarget,
