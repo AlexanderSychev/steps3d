@@ -3,7 +3,7 @@
 //! Этот модуль отвечает только за создание SDL-окна/контекста и платформенные
 //! операции. Загрузчик OpenGL и GL API находятся в модуле `opengl`.
 
-use super::opengl::OpenGlContextProvider;
+use super::super::opengl::OpenGlContextProvider;
 use sdl2::{
     EventPump, Sdl, VideoSubsystem, init,
     video::{GLContext, GLProfile, Window},

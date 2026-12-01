@@ -9,7 +9,7 @@ mod light;
 mod logger;
 mod opengl;
 mod ray_tracing;
-mod sdl_window;
+mod sdl;
 
 /// Создать демонстрационную сцену
 fn create_scene(
@@ -72,7 +72,8 @@ fn main() -> SimpleResult<()> {
         create_scene(WIDTH, HEIGHT)?;
 
     // Начальная инициализация
-    let window = sdl_window::SdlGlWindow::try_new("Steps 3D - OpenGL", WIDTH, HEIGHT)?;
+    let window = sdl::SdlGlWindow::try_new("Steps 3D - OpenGL", WIDTH, HEIGHT)?;
+    let mut input_state = sdl::SdlInputState::new();
     let mut context = opengl::OpenGlContext::try_new(&window)?;
 
     // "Опрос" устройства и привязка GL debug logger к этому контексту.
@@ -186,6 +187,10 @@ fn main() -> SimpleResult<()> {
     let mut frame_delta = app::FrameDelta::default();
     let mut event_pump = window.event_pump()?;
     'running: loop {
+        if input_state.is_key_pressed(Keycode::ESCAPE) {
+            break 'running;
+        }
+
         let frame_start = Instant::now();
 
         let dt = frame_delta.get_delta();
@@ -201,13 +206,9 @@ fn main() -> SimpleResult<()> {
         context.flush_deletions()?;
 
         for event in event_pump.poll_iter() {
+            input_state.refresh_by(&event);
             match event {
                 Event::Quit { .. } => break 'running,
-                Event::KeyDown { keycode, .. } => {
-                    if keycode == Some(Keycode::Escape) {
-                        break 'running;
-                    }
-                }
                 Event::Window {
                     win_event: WindowEvent::SizeChanged(width, height),
                     ..
