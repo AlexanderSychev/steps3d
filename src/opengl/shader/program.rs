@@ -65,6 +65,11 @@ pub struct ProgramBindGuard<'guard, 'native, 'program> {
 }
 
 impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
+    /// Получить общий доступ к контексту, пока программа остаётся привязанной.
+    pub fn get_context(&self) -> &OpenGlContext<'native> {
+        self.context
+    }
+
     /// Установить значение **одиночной** uniform-переменной для текущей привязанной программы
     pub fn set_uniform<T: UniformData>(&mut self, name: &str, value: &T) -> SimpleResult<bool> {
         self.context.ensure_current()?;
@@ -318,10 +323,15 @@ impl ShaderProgram {
     /// На всё время callback нативный OpenGL-контекст должен оставаться текущим.
     pub fn with_bound<R, F>(&self, context: &mut OpenGlContext, callback: F) -> SimpleResult<R>
     where
-        F: FnOnce(&mut ProgramBindGuard) -> SimpleResult<R>,
+        F: FnOnce(&Self, &mut OpenGlContext) -> SimpleResult<R>,
     {
-        let mut guard = self.bind(context)?;
-        callback(&mut guard)
+        // let mut guard = self.bind(context)?;
+        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_current()?;
+        context
+            .get_program_manager_mut()
+            .push_program(self.opengl_id)?;
+        callback(self, context)
     }
 }
 impl Drop for ShaderProgram {

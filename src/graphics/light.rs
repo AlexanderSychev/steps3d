@@ -328,4 +328,22 @@ impl LightSource {
     ) -> SimpleResult<Self> {
         SpotLight::try_new(intensity, inner_angle, outer_angle, range, color).map(Self::Spot)
     }
+
+    /// Получить цвет источника (есть у всех типов)
+    pub fn get_color(&self) -> Srgb<u8> {
+        match self {
+            LightSource::Point(point_light) => point_light.color,
+            LightSource::Directional(directional_light) => directional_light.color,
+            LightSource::Spot(spot_light) => spot_light.color,
+        }
+    }
+
+    /// Получить яркость источника (есть у всех типов)
+    pub fn get_intensity(&self) -> f32 {
+        match self {
+            LightSource::Point(point_light) => point_light.intensity,
+            LightSource::Directional(directional_light) => directional_light.intensity,
+            LightSource::Spot(spot_light) => spot_light.intensity,
+        }
+    }
 }
