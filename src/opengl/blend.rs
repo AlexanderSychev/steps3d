@@ -1,8 +1,8 @@
 //! Смешивание цветов
 
 use super::typings::impl_gl_enum_traits;
-use strum::FromRepr;
 use getset::CopyGetters;
+use strum::FromRepr;
 
 /// Источник или приёмник цвета при смешивании
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]

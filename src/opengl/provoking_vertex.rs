@@ -1,9 +1,9 @@
 //! Провоцирующая вершина
 
 use super::typings::impl_gl_enum_traits;
+use getset::CopyGetters;
 use simple_error::{SimpleResult, simple_error};
 use strum::FromRepr;
-use getset::CopyGetters;
 
 /// Тип используемой провоцирующей вершины
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]

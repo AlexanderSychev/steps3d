@@ -2,9 +2,9 @@
 
 use super::capability::{Capability, CapabilityManager};
 use super::typings::impl_gl_enum_traits;
+use getset::CopyGetters;
 use simple_error::{SimpleResult, simple_error};
 use strum::FromRepr;
-use getset::CopyGetters;
 
 /// Направление лицевых граней
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]

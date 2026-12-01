@@ -18,7 +18,10 @@ pub struct PixelUnpackAlignmentGuard<'guard, 'native> {
     next: i32,
 }
 impl<'guard, 'native> PixelUnpackAlignmentGuard<'guard, 'native> {
-    pub(super) fn try_new(context: &'guard OpenGlContext<'native>, next: i32) -> SimpleResult<Self> {
+    pub(super) fn try_new(
+        context: &'guard OpenGlContext<'native>,
+        next: i32,
+    ) -> SimpleResult<Self> {
         context.ensure_current()?;
 
         // Получаем текущее выравнивание

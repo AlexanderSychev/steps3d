@@ -94,6 +94,9 @@ fn main() -> SimpleResult<()> {
         log::warn!("OpenGL debug output is not supported by this context");
     }
 
+    let texture =
+        graphics::MipMappedTexture::try_from_file("./resources/textures/sides.png", None)?;
+
     // Отдельно включить отсечение и задать параметры лицевых граней.
     {
         let faces_manager = context.get_faces_manager_mut();
@@ -128,6 +131,8 @@ fn main() -> SimpleResult<()> {
         let cube = scene.get_mesh(cube_mesh_id).unwrap();
         opengl::OpenGlMesh::try_new_from_mesh(cube, &context, None, None)
     }?;
+
+    let gl_texture = opengl::RegularTexture::try_from_mip_mapped(&context, &texture)?;
 
     // Создаем шейдерную программу
     let shader_program = {
@@ -239,14 +244,19 @@ fn main() -> SimpleResult<()> {
         let model = scene.get_world_matrix(cube_node_id).unwrap();
         let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
         {
-            let mut guard = shader_program.bind(&mut context)?;
-            guard.set_uniform("model_view_projection", &model_view_projection)?;
-            guard.set_uniform("normal_matrix", &normal_matrix)?;
-            guard.set_uniform("object_color", &object_color)?;
-            guard.set_uniform("light_direction", &light_direction)?;
-            guard.set_uniform("light_color", &light_radiance)?;
+            let mut shader_guard = shader_program.bind(&mut context)?;
+            shader_guard.set_uniform("model_view_projection", &model_view_projection)?;
+            shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
+            shader_guard.set_uniform("object_color", &object_color)?;
+            shader_guard.set_uniform("light_direction", &light_direction)?;
+            shader_guard.set_uniform("light_color", &light_radiance)?;
 
-            gl_cube.draw(guard.get_context(), None)?;
+            let _texture_guard = gl_texture.bind(
+                shader_guard.get_context(),
+                opengl::TextureUnit::from_index(0).unwrap(),
+            );
+
+            gl_cube.draw(shader_guard.get_context(), None)?;
         }
 
         // Меняем местами буферы окна (это следует делать в самом конце отрисовки)

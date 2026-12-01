@@ -1,8 +1,8 @@
 //! Буфер трафарета и тест глубины
 
 use super::typings::impl_gl_enum_traits;
-use strum::FromRepr;
 use getset::CopyGetters;
+use strum::FromRepr;
 
 /// Операции сравнения для трафарета и теста глубины
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]

@@ -1,10 +1,10 @@
 //! Версия OpenGL и ее расширения
 
+use getset::CopyGetters;
 use simple_error::{SimpleResult, simple_error};
 use std::ffi::CStr;
 use std::str::FromStr;
 use strum::EnumString;
-use getset::CopyGetters;
 
 /// Расширения OpenGL
 #[derive(Debug, EnumString, Clone, PartialEq, Eq)]

@@ -1,8 +1,8 @@
 //! Базовые состояния OpenGL ("Capabilities")
 
+use super::typings::impl_gl_enum_traits;
 use gl::{Disable, Enable};
 use strum::{EnumCount, EnumIter, FromRepr, IntoEnumIterator};
-use super::typings::impl_gl_enum_traits;
 
 /// Различные флаги состояний OpenGL, которые можно включить или выключить
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, EnumCount, EnumIter)]
