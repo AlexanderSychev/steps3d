@@ -28,6 +28,8 @@ impl SdlGlWindow {
         let gl_attributes = video.gl_attr();
         gl_attributes.set_context_profile(GLProfile::Core);
         gl_attributes.set_context_version(3, 3);
+        gl_attributes.set_multisample_buffers(1);
+        gl_attributes.set_multisample_samples(4);
 
         let window = video
             .window(title, width, height)

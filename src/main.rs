@@ -103,6 +103,9 @@ fn main() -> SimpleResult<()> {
     context
         .get_capability_manager_mut()
         .enable(opengl::Capability::CullFace);
+    context
+        .get_capability_manager_mut()
+        .enable(opengl::Capability::Multisample);
 
     // Инициализировать настройки буферов кадра.
     context
@@ -189,8 +192,6 @@ fn main() -> SimpleResult<()> {
         // Удаляем накопившийся "мусор" из контекста OpenGL
         context.flush_deletions()?;
 
-        window.swap_buffers();
-
         for event in event_pump.poll_iter() {
             match event {
                 Event::Quit { .. } => break 'running,
@@ -242,6 +243,10 @@ fn main() -> SimpleResult<()> {
             gl_cube.draw(guard.get_context(), None)?;
         }
 
+        // Меняем местами буферы окна (это следует делать в самом конце отрисовки)
+        window.swap_buffers();
+
+        // Удерживаем частоту 60 кадров в секунду
         let remaining = TARGET_FRAME_TIME.saturating_sub(frame_start.elapsed());
         if !remaining.is_zero() {
             std::thread::sleep(remaining);
