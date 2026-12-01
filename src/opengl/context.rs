@@ -6,6 +6,7 @@ use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
+use getset::{Getters, CopyGetters, MutGetters};
 
 // Импортируем менеджеры
 use super::blend::BlendColorsManager;
@@ -80,46 +81,67 @@ pub trait OpenGlContextProvider {
 }
 
 /// Контекст OpenGL. Может существовать только один контекст на поток.
+#[derive(Getters, CopyGetters, MutGetters)]
 pub struct OpenGlContext<'native> {
     /// Уникальный идентификатор контекста
+    #[getset(get_copy = "pub with_prefix")]
     id: OpenGlContextId,
     /// Канал для отложенного удаления объектов OpenGL: отправитель
+    #[getset(skip)]
     garbage_producer: Sender<OpenGlGarbage>,
     /// Канал для отложенного удаления объектов OpenGL: получатель
+    #[getset(skip)]
     garbage_consumer: Receiver<OpenGlGarbage>,
     /// Провайдер нативного контекста OpenGL
+    #[getset(skip)]
     native: &'native dyn OpenGlContextProvider,
     /// Версия OpenGL и ее расширения
+    #[getset(get = "pub with_prefix")]
     version: OpenGlVersion,
     /// Менеджер шейдерных программ
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     program_manager: ProgramManager,
     /// Менеджер флагов состояний OpenGL
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     capability_manager: CapabilityManager,
     /// Менеджер области видимости OpenGL
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     viewport_manager: ViewportManager,
     /// Менеджер настроек граней OpenGL
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     faces_manager: FacesManager,
     /// Менеджер состояния провоцирующей вершины
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     provoking_vertex_manager: ProvokingVertexManager,
     /// Отладочный callback, принадлежащий этому native-контексту
+    #[getset(skip)]
     debug_logger: Option<DebugLogger>,
     /// Менеджер ошибок OpenGL
+    #[getset(get = "pub with_prefix")]
     errors_manager: ErrorsManager,
     /// Менеджер текущих настроек буфера трафарета
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     stencil_state_manager: StencilStateManager,
     /// Менеджер текущих настроек теста глубины
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     depth_state_manager: DepthStateManager,
     /// "Очиститель" буферов кадра
+    #[getset(get = "pub with_prefix")]
     frame_buffer_cleaner: FrameBufferCleaner,
     /// Буфер цвета
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     color_frame_buffer: ColorFrameBuffer,
     /// Буфер глубины
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     depth_frame_buffer: DepthFrameBuffer,
     /// Буфер трафарета
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     stencil_frame_buffer: StencilFrameBuffer,
     /// Менеджер смешивания цветов
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     blend_colors_manager: BlendColorsManager,
     /// Ограничения GPU
+    #[getset(get = "pub with_prefix")]
     limits: Limits,
 }
 impl<'native> OpenGlContext<'native> {
@@ -229,11 +251,6 @@ impl<'native> OpenGlContext<'native> {
         })
     }
 
-    /// Получить идентификатор контекста
-    pub fn get_id(&self) -> OpenGlContextId {
-        self.id
-    }
-
     /// Получить хендл контекста для связи с ресурсами
     pub fn get_handle(&self) -> OpenGlContextHandle {
         OpenGlContextHandle {
@@ -324,136 +341,6 @@ impl<'native> OpenGlContext<'native> {
             logger.detach(&mut self.capability_manager);
         }
         Ok(())
-    }
-
-    /// Получить менеджер флагов состояний для чтения
-    pub fn get_capability_manager(&self) -> &CapabilityManager {
-        &self.capability_manager
-    }
-
-    /// Получить менеджер флагов состояний для записи
-    pub fn get_capability_manager_mut(&mut self) -> &mut CapabilityManager {
-        &mut self.capability_manager
-    }
-
-    /// Получить менеджер шейдерных программ для чтения
-    pub fn get_program_manager(&self) -> &ProgramManager {
-        &self.program_manager
-    }
-
-    /// Получить менеджер шейдерных программ для записи
-    pub fn get_program_manager_mut(&mut self) -> &mut ProgramManager {
-        &mut self.program_manager
-    }
-
-    /// Получить менеджер области видимости для чтения
-    pub fn get_viewport_manager(&self) -> &ViewportManager {
-        &self.viewport_manager
-    }
-
-    /// Получить менеджер области видимости для записи
-    pub fn get_viewport_manager_mut(&mut self) -> &mut ViewportManager {
-        &mut self.viewport_manager
-    }
-
-    /// Получить менеджер настроек граней для чтения
-    pub fn get_faces_manager(&self) -> &FacesManager {
-        &self.faces_manager
-    }
-
-    /// Получить менеджер настроек граней для записи
-    pub fn get_faces_manager_mut(&mut self) -> &mut FacesManager {
-        &mut self.faces_manager
-    }
-
-    /// Получить менеджер состояния провоцирующей вершины для чтения
-    pub fn get_provoking_vertex_manager(&self) -> &ProvokingVertexManager {
-        &self.provoking_vertex_manager
-    }
-
-    /// Получить менеджер состояния провоцирующей вершины для записи
-    pub fn get_provoking_vertex_manager_mut(&mut self) -> &mut ProvokingVertexManager {
-        &mut self.provoking_vertex_manager
-    }
-
-    /// Получить ограничения GPU для чтения (запись не имеет смысла)
-    pub fn get_limits(&self) -> &Limits {
-        &self.limits
-    }
-
-    /// Получить менеджер ошибок OpenGL
-    pub fn get_errors_manager(&self) -> &ErrorsManager {
-        &self.errors_manager
-    }
-
-    /// Получить менеджер текущих настроек буфера трафарета для чтения
-    pub fn get_stencil_state_manager(&self) -> &StencilStateManager {
-        &self.stencil_state_manager
-    }
-
-    /// Получить менеджер текущих настроек буфера трафарета для записи
-    pub fn get_stencil_state_manager_mut(&mut self) -> &mut StencilStateManager {
-        &mut self.stencil_state_manager
-    }
-
-    /// Получить менеджер текущих настроек теста глубины для чтения
-    pub fn get_depth_state_manager(&self) -> &DepthStateManager {
-        &self.depth_state_manager
-    }
-
-    /// Получить менеджер текущих настроек теста глубины для записи
-    pub fn get_depth_state_manager_mut(&mut self) -> &mut DepthStateManager {
-        &mut self.depth_state_manager
-    }
-
-    /// Получить данные о версии OpenGL
-    pub fn get_version(&self) -> &OpenGlVersion {
-        &self.version
-    }
-
-    /// Получить "очиститель" экранных буферов
-    pub fn get_frame_buffer_cleaner(&self) -> &FrameBufferCleaner {
-        &self.frame_buffer_cleaner
-    }
-
-    /// Получить буфер цвета для чтения
-    pub fn get_color_frame_buffer(&self) -> &ColorFrameBuffer {
-        &self.color_frame_buffer
-    }
-
-    /// Получить буфер цвета для записи
-    pub fn get_color_frame_buffer_mut(&mut self) -> &mut ColorFrameBuffer {
-        &mut self.color_frame_buffer
-    }
-
-    /// Получить буфер глубины для чтения
-    pub fn get_depth_frame_buffer(&self) -> &DepthFrameBuffer {
-        &self.depth_frame_buffer
-    }
-
-    /// Получить буфер глубины для записи
-    pub fn get_depth_frame_buffer_mut(&mut self) -> &mut DepthFrameBuffer {
-        &mut self.depth_frame_buffer
-    }
-
-    /// Получить буфер трафарета для чтения
-    pub fn get_stencil_frame_buffer(&self) -> &StencilFrameBuffer {
-        &self.stencil_frame_buffer
-    }
-
-    /// Получить буфер трафарета для записи
-    pub fn get_stencil_frame_buffer_mut(&mut self) -> &mut StencilFrameBuffer {
-        &mut self.stencil_frame_buffer
-    }
-
-    /// Получить менеджер смешивания цветов для чтения
-    pub fn get_blend_colors_manager(&self) -> &BlendColorsManager {
-        &self.blend_colors_manager
-    }
-
-    /// Получить менеджер смешивания цветов для записи
-    pub fn get_blend_colors_manager_mut(&mut self) -> &mut BlendColorsManager {
-        &mut self.blend_colors_manager
     }
 }
 
