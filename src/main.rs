@@ -20,7 +20,6 @@ fn create_scene(
     graphics::NodeId,
     graphics::NodeId,
     graphics::MeshId,
-    graphics::NodeId,
 )> {
     use glam::Vec3;
     use graphics::{FieldOfView, Mesh, Viewport};
@@ -42,18 +41,34 @@ fn create_scene(
     let fov = FieldOfView::try_new_from_y_angle(60.0_f32.to_radians(), viewport)?;
     let camera_node_id = scene.create_camera(fov, None);
 
-    // Создаем бесконечно удаленный направленный источник света
-    let light_id = scene.create_directional_light(0.5, Srgb::new(255, 254, 230))?;
-    let light_node = scene.get_node_mut(light_id).unwrap();
-    light_node.local_transform.rotate(Vec3::new(
+    // 1. Тёплый направленный свет сверху-сбоку
+    let dir_light = scene.create_directional_light(0.4, Srgb::new(255, 240, 210))?;
+    scene.get_node_mut(dir_light).unwrap().local_transform.rotate(Vec3::new(
+        35.0_f32.to_radians(),
         45.0_f32.to_radians(),
-        45.0_f32.to_radians(),
-        45.0_f32.to_radians(),
+        0.0,
     ))?;
+
+    // 2. Яркий голубой точечный свет слева-спереди от куба (куб в (0, 0, 5))
+    let point_light = scene.create_point_light(4.0, 8.0, Srgb::new(80, 180, 255))?;
+    scene.get_node_mut(point_light).unwrap().local_transform
+        .set_position(Vec3::new(-2.0, 1.0, 3.5))?;
+
+    // 3. Красный прожектор справа, направленный на куб
+    let spot_light = scene.create_spot_light(
+        6.0,
+        20.0_f32.to_radians(),
+        35.0_f32.to_radians(),
+        10.0,
+        Srgb::new(255, 90, 90),
+    )?;
+    let spot_node = scene.get_node_mut(spot_light).unwrap();
+    spot_node.local_transform.set_position(Vec3::new(2.2, 0.5, 3.5))?;
+    spot_node.local_transform.rotate(Vec3::new(0.0, -45.0_f32.to_radians(), 0.0))?;
 
     scene.update_world_matrices();
 
-    Ok((scene, camera_node_id, cube_node_id, cube_mesh_id, light_id))
+    Ok((scene, camera_node_id, cube_node_id, cube_mesh_id))
 }
 
 fn main() -> SimpleResult<()> {
@@ -68,7 +83,7 @@ fn main() -> SimpleResult<()> {
     let background_color: palette::LinSrgba<f32> =
         palette::Srgba::<u8>::new(77, 50, 140, 255).into_linear();
 
-    let (mut scene, camera_node_id, cube_node_id, cube_mesh_id, light_id) =
+    let (mut scene, camera_node_id, cube_node_id, cube_mesh_id) =
         create_scene(WIDTH, HEIGHT)?;
 
     // Начальная инициализация
@@ -154,24 +169,6 @@ fn main() -> SimpleResult<()> {
     context.flush_deletions()?;
 
     // Цвет для источника света
-    let (light_direction, light_radiance) = {
-        use palette::LinSrgb;
-
-        let light_node = scene.get_node(light_id).unwrap();
-        let light = scene.get_light(light_id).unwrap();
-
-        // Направление луча света из мировой матрицы узла (ось Z в вашей левосторонней системе).
-        // Для формулы Ламберта нужен вектор НАВСТРЕЧУ лучу (от поверхности к источнику), поэтому берём минус:
-        let forward = light_node.get_world_matrix().z_axis.truncate().normalize();
-        let to_light = -forward;
-
-        // Переводим цвет света из sRGB в линейное пространство и умножаем на интенсивность
-        let linear_color: LinSrgb<f32> = light.get_color().into_linear(); // или Srgb::new(...).into_format::<f32>().into_linear()
-        let radiance = glam::Vec3::new(linear_color.red, linear_color.green, linear_color.blue)
-            * light.get_intensity();
-
-        (to_light, radiance)
-    };
     let object_color = glam::Vec3::ONE;
 
     // Вычисление матрицы для шейдера (перед циклом и при изменении размеров экрана)
@@ -242,18 +239,21 @@ fn main() -> SimpleResult<()> {
             ]),
         )?;
 
+        let gpu_lights = opengl::GpuLight::collect_from_scene(&scene);
+        let ambient_color = glam::Vec3::new(0.05, 0.05, 0.08);
         let model = scene.get_world_matrix(cube_node_id).unwrap();
         let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
         let unit = opengl::TextureUnit::from_index(0).unwrap();
         {
             let mut shader_guard = shader_program.bind(&mut context)?;
+            shader_guard.set_uniform("model", &model)?;
             shader_guard.set_uniform("model_view_projection", &model_view_projection)?;
             shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
             shader_guard.set_uniform("object_color", &object_color)?;
-            shader_guard.set_uniform("light_direction", &light_direction)?;
-            shader_guard.set_uniform("light_color", &light_radiance)?;
-            shader_guard.set_uniform("diffuse_texture", &unit)?;
+            shader_guard.set_uniform("ambient_color", &ambient_color)?;
+            opengl::GpuLight::upload_all(&gpu_lights, &mut shader_guard)?;
 
+            shader_guard.set_uniform("diffuse_texture", &unit)?;
             let _texture_guard = gl_texture.bind(shader_guard.get_context(), unit)?;
 
             gl_cube.draw(shader_guard.get_context(), None)?;
