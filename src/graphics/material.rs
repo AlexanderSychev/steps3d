@@ -8,13 +8,13 @@ pub struct Material {
     /// Базовый цвет поверхности
     pub base_color: Srgba<u8>,
     /// Дескриптор текстуры
-    pub diffure_texture: Option<TextureId>,
+    pub diffuse_texture: Option<TextureId>,
 }
 impl Default for Material {
     fn default() -> Self {
         Self {
             base_color: Srgba::new(255, 255, 255, 255),
-            diffure_texture: None,
+            diffuse_texture: None,
         }
     }
 }

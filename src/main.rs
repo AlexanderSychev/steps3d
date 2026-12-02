@@ -25,7 +25,7 @@ fn create_scene(width: u32, height: u32) -> SimpleResult<(graphics::Scene, graph
 
     // Загружаем материал
     let material = Material {
-        diffure_texture: Some(texture_id),
+        diffuse_texture: Some(texture_id),
         ..Default::default()
     };
     let material_id = scene.register_material(material);
@@ -282,7 +282,7 @@ fn main() -> SimpleResult<()> {
                 shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
                 shader_guard.set_uniform("object_color", &material.base_color)?;
 
-                let texture = opengl_cache.get_texture_or_fallback(material.diffure_texture);
+                let texture = opengl_cache.get_texture_or_fallback(material.diffuse_texture);
                 let _tex_guard = texture.bind(shader_guard.get_context(), unit)?;
 
                 gl_mesh.draw(shader_guard.get_context(), None)?;
