@@ -16,6 +16,7 @@ fn create_scene(width: u32, height: u32) -> SimpleResult<(graphics::Scene, graph
     use glam::Vec3;
     use graphics::{FieldOfView, Material, Mesh, MipMappedTexture, Viewport};
     use palette::Srgb;
+    use std::f32::consts::FRAC_PI_2;
 
     let mut scene = graphics::Scene::default();
 
@@ -38,6 +39,33 @@ fn create_scene(width: u32, height: u32) -> SimpleResult<(graphics::Scene, graph
     cube_node
         .local_transform
         .set_position(Vec3::new(0.0, 0.0, 5.0))?;
+
+    // 1. Пол (бежевый матовый материал без текстуры)
+    let floor_mat = scene.register_material(Material {
+        base_color: palette::Srgba::new(180, 175, 165, 255),
+        ..Default::default()
+    });
+    let floor_mesh = scene.register_mesh(Mesh::try_new_quad(Some(glam::Vec2::splat(10.0)))?);
+    let floor_node = scene.create_mesh_node(floor_mesh, Some(floor_mat))?;
+    let floor = scene.get_node_mut(floor_node).unwrap();
+    floor.local_transform.set_position(Vec3::new(0.0, -1.2, 5.0))?;
+    floor.local_transform.rotate(Vec3::new(FRAC_PI_2, 0.0, 0.0))?; // Кладем горизонтально (+Z -> +Y)
+
+    // 2. Сфера слева (с голубоватым оттенком)
+    let sphere_mat = scene.register_material(Material {
+        base_color: palette::Srgba::new(140, 210, 255, 255),
+        ..Default::default()
+    });
+    let sphere_mesh = scene.register_mesh(Mesh::try_new_sphere(0.6, 24, 32)?);
+    let sphere_node = scene.create_mesh_node(sphere_mesh, Some(sphere_mat))?;
+    scene.get_node_mut(sphere_node).unwrap()
+        .local_transform.set_position(Vec3::new(-1.8, -0.4, 5.5))?;
+
+    // 3. Тор справа (с текстурой куба)
+    let torus_mesh = scene.register_mesh(Mesh::try_new_torus(0.55, 0.2, 32, 16)?);
+    let torus_node = scene.create_mesh_node(torus_mesh, Some(material_id))?;
+    scene.get_node_mut(torus_node).unwrap()
+        .local_transform.set_position(Vec3::new(1.8, -0.3, 5.5))?;
 
     // Создаем камеру
     let viewport = Viewport::try_new(width, height, None, None)?;
