@@ -343,7 +343,10 @@ impl RegularTexture {
     }
 
     /// "Перевернуть" пиксели по вертикали (в OpenGL пиксели должны идти слева направо и снизу вверх)
-    fn flip_rows_vertically(pixels: &[palette::Srgba<u8>], width: usize) -> Vec<palette::Srgba<u8>> {
+    fn flip_rows_vertically(
+        pixels: &[palette::Srgba<u8>],
+        width: usize,
+    ) -> Vec<palette::Srgba<u8>> {
         pixels
             .chunks_exact(width)
             .rev()

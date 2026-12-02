@@ -1,14 +1,14 @@
 //! Контекст OpenGL
 
 // Импортируем внешние библиотеки
+use getset::{CopyGetters, Getters, MutGetters};
 use log::debug;
 use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use getset::{Getters, CopyGetters, MutGetters};
 
-// Импортируем менеджеры
+// Импортируем объекты
 use super::blend::BlendColorsManager;
 use super::capability::CapabilityManager;
 use super::errors::ErrorsManager;

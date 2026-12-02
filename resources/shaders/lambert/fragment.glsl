@@ -25,7 +25,7 @@ in vec2 frag_tex_coords; // Текстурные координаты
 in vec3 frag_normal;     // Нормаль в мировых координатах
 
 uniform sampler2D diffuse_texture; // Текстура
-uniform vec3 object_color;         // Цвет объекта
+uniform vec4 object_color;         // Цвет объекта
 uniform vec3 ambient_color;        // Цвет фонового освещения
 
 uniform int lights_count;
@@ -67,7 +67,7 @@ vec3 evaluate_light(Light light, vec3 normal, vec3 world_pos, vec3 albedo) {
 void main() {
   vec3 normal = normalize(frag_normal);
   vec4 tex_sample = texture(diffuse_texture, frag_tex_coords);
-  vec3 albedo = tex_sample.rgb * object_color;
+  vec3 albedo = tex_sample.rgb * object_color.xyz;
 
   vec3 total_light = ambient_color * albedo;
   int count = clamp(lights_count, 0, MAX_LIGHTS);

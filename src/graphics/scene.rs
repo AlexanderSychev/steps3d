@@ -1,30 +1,26 @@
 //! Преобразования объектов в трехмерном пространстве
 
 use super::camera::{ClippingPlanes, FieldOfView, PerspectiveCamera};
+use super::handles::{CameraId, LightId, MaterialId, MeshId, NodeId, TextureId};
 use super::light::LightSource;
+use super::material::Material;
 use super::mesh::Mesh;
+use super::pictures::MipMappedTexture;
 use super::transform::Transform;
 use glam::Mat4;
 use glam::camera::lh::view::look_to_mat4;
 use palette::Srgb;
 use simple_error::{SimpleResult, simple_error};
-use slotmap::{SlotMap, new_key_type};
-use std::collections::{BTreeMap, BTreeSet};
+use slotmap::SlotMap;
+use std::collections::BTreeSet;
 
-new_key_type! {
-    pub struct NodeId;
-    pub struct MeshId;
-    pub struct CameraId;
-    pub struct LightId;
-}
-
-/// Содежримое узла сцены
+/// Содержимое узла сцены
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum SceneNodeContent {
     /// Пустой узел. Для потомков будет выполнять роль "опорной точки"
     Pivot,
     /// Геометрический примитив
-    Mesh(MeshId),
+    Mesh(MeshId, Option<MaterialId>),
     /// Камера
     Camera(CameraId),
     /// Источник света
@@ -88,6 +84,10 @@ pub struct Scene {
     cameras: SlotMap<CameraId, PerspectiveCamera>,
     /// Источники света
     lights: SlotMap<LightId, LightSource>,
+    /// Текстуры
+    textures: SlotMap<TextureId, MipMappedTexture>,
+    /// Материалы
+    materials: SlotMap<MaterialId, Material>,
 }
 impl Scene {
     /// Пересчитать мировые матрицы для всех узлов сцены (вызывать перед рендерингом кадра)
@@ -199,14 +199,52 @@ impl Scene {
     }
 
     /// Создать узел сцены с указанным мешем
-    pub fn create_mesh_node(&mut self, mesh_id: MeshId) -> SimpleResult<NodeId> {
+    pub fn create_mesh_node(
+        &mut self,
+        mesh_id: MeshId,
+        maybe_material_id: Option<MaterialId>,
+    ) -> SimpleResult<NodeId> {
         if !self.meshes.contains_key(mesh_id) {
             return Err(simple_error!("Mesh with given MeshId does not exist"));
         }
         Ok(self.nodes.insert(SceneNode {
-            content: SceneNodeContent::Mesh(mesh_id),
+            content: SceneNodeContent::Mesh(mesh_id, maybe_material_id),
             ..Default::default()
         }))
+    }
+
+    /// Перебрать сетки вместе с их дескрипторами
+    pub fn iter_meshes(&self) -> impl Iterator<Item = (MeshId, &Mesh)> {
+        self.meshes.iter()
+    }
+
+    // -- Текстуры --
+
+    /// Добавить текстуру в хранилище сцены
+    pub fn register_texture(&mut self, texture: MipMappedTexture) -> TextureId {
+        self.textures.insert(texture)
+    }
+
+    /// Перебрать текстуры вместе с их дескрипторами
+    pub fn iter_textures(&self) -> impl Iterator<Item = (TextureId, &MipMappedTexture)> {
+        self.textures.iter()
+    }
+
+    /// Получить текстуру по дескриптору
+    pub fn get_texture(&self, texture_id: TextureId) -> Option<&MipMappedTexture> {
+        self.textures.get(texture_id)
+    }
+
+    // -- Материалы --
+
+    /// Добавить материал в хранилище сцены
+    pub fn register_material(&mut self, material: Material) -> MaterialId {
+        self.materials.insert(material)
+    }
+
+    /// Получить материал по дескриптору
+    pub fn get_material(&self, material_id: MaterialId) -> Option<&Material> {
+        self.materials.get(material_id)
     }
 
     // -- Камеры --

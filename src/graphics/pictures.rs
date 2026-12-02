@@ -1,18 +1,22 @@
 //! Работа с изображениями
 
+use getset::{CopyGetters, Getters};
 use image::{DynamicImage, ImageReader, Rgba, RgbaImage, imageops::FilterType};
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::path::Path;
 
 /// Изображение в памяти
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, CopyGetters, Getters)]
 pub struct Picture {
     /// Ширина в пикселях
+    #[getset(get_copy = "pub with_prefix")]
     width: usize,
     /// Высота в пикселях
+    #[getset(get_copy = "pub with_prefix")]
     height: usize,
     /// Пиксели
+    #[getset(skip)]
     pixels: Vec<Srgba<u8>>,
 }
 impl Picture {
@@ -71,16 +75,6 @@ impl Picture {
             height,
             pixels,
         })
-    }
-
-    /// Получить ширину изображения
-    pub fn get_width(&self) -> usize {
-        self.width
-    }
-
-    /// Получить высоту изображения
-    pub fn get_height(&self) -> usize {
-        self.height
     }
 
     /// Получить число пикселей изображения

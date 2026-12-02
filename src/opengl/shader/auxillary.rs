@@ -1,7 +1,7 @@
 //! Вспомогательные структуры данных для шейдеров
 
-use crate::graphics::{Scene, SceneNodeContent};
 use crate::graphics::LightSource;
+use crate::graphics::{Scene, SceneNodeContent};
 use crate::opengl::ProgramBindGuard;
 use glam::Vec3;
 use palette::LinSrgb;

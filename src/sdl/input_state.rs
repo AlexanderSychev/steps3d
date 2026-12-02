@@ -1,9 +1,9 @@
-use std::collections::HashSet;
-use sdl2::keyboard::Keycode;
-use sdl2::event::Event;
-use sdl2::mouse::MouseButton;
-use glam::IVec2;
 use getset::CopyGetters;
+use glam::IVec2;
+use sdl2::event::Event;
+use sdl2::keyboard::Keycode;
+use sdl2::mouse::MouseButton;
+use std::collections::HashSet;
 
 /// Состояние ввода
 #[derive(Debug, CopyGetters)]
@@ -45,25 +45,33 @@ impl SdlInputState {
     /// Обновить состояние по событию SDL,
     pub fn refresh_by(&mut self, event: &Event) {
         match event {
-            Event::KeyDown { keycode: Some(keycode), .. } => {
+            Event::KeyDown {
+                keycode: Some(keycode),
+                ..
+            } => {
                 self.pressed_keys.insert(*keycode);
-            },
-            Event::KeyUp { keycode: Some(keycode), .. } => {
+            }
+            Event::KeyUp {
+                keycode: Some(keycode),
+                ..
+            } => {
                 self.pressed_keys.remove(&keycode);
-            },
+            }
             Event::MouseButtonDown { mouse_btn, .. } => {
                 self.pressed_mouse_buttons.insert(*mouse_btn);
-            },
+            }
             Event::MouseButtonUp { mouse_btn, .. } => {
                 self.pressed_mouse_buttons.remove(&mouse_btn);
-            },
-            Event::MouseMotion { x, y, xrel, yrel, .. } => {
+            }
+            Event::MouseMotion {
+                x, y, xrel, yrel, ..
+            } => {
                 self.mouse_position_absolute.x = *x;
                 self.mouse_position_absolute.y = *y;
                 self.mouse_position_relative.x = *xrel;
                 self.mouse_position_relative.y = *yrel;
-            },
-            _ => ()
+            }
+            _ => (),
         }
     }
 }

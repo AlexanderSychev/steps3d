@@ -393,6 +393,27 @@ impl UniformData for Srgba<f32> {
     }
 }
 
+impl UniformData for Srgba<u8> {
+    fn is_compatible_with(opengl_type: u32) -> bool {
+        opengl_type == gl::FLOAT_VEC4
+    }
+
+    fn set_uniform_values(values: &[Self], location: i32) -> SimpleResult<()> {
+        if values.is_empty() {
+            return Ok(());
+        }
+        let count = gl_uniform_count(values)?;
+        let floats: Vec<LinSrgba<f32>> = values.iter().map(|value| value.into_linear()).collect();
+        let packed = flatten_components(&floats, |value| {
+            [value.red, value.green, value.blue, value.alpha]
+        });
+        unsafe {
+            gl::Uniform4fv(location, count, packed.as_ptr());
+        }
+        Ok(())
+    }
+}
+
 // -------------------
 // - Передача матриц -
 // -------------------
@@ -460,9 +481,7 @@ impl UniformData for TextureUnit {
     fn is_compatible_with(opengl_type: u32) -> bool {
         matches!(
             opengl_type,
-            gl::SAMPLER_1D
-            | gl::SAMPLER_2D
-            | gl::SAMPLER_3D
+            gl::SAMPLER_1D | gl::SAMPLER_2D | gl::SAMPLER_3D
         )
     }
 
@@ -473,8 +492,8 @@ impl UniformData for TextureUnit {
 
         let mut transformed_values: Vec<i32> = Vec::with_capacity(values.len());
         for value in values {
-            let transformed_value = i32::try_from(value.index())
-                .map_err(|err| simple_error!(err.to_string()))?;
+            let transformed_value =
+                i32::try_from(value.index()).map_err(|err| simple_error!(err.to_string()))?;
             transformed_values.push(transformed_value);
         }
 

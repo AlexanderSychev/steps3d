@@ -12,25 +12,28 @@ mod ray_tracing;
 mod sdl;
 
 /// Создать демонстрационную сцену
-fn create_scene(
-    width: u32,
-    height: u32,
-) -> SimpleResult<(
-    graphics::Scene,
-    graphics::NodeId,
-    graphics::NodeId,
-    graphics::MeshId,
-)> {
+fn create_scene(width: u32, height: u32) -> SimpleResult<(graphics::Scene, graphics::NodeId, graphics::NodeId)> {
     use glam::Vec3;
-    use graphics::{FieldOfView, Mesh, Viewport};
+    use graphics::{FieldOfView, Material, Mesh, MipMappedTexture, Viewport};
     use palette::Srgb;
 
     let mut scene = graphics::Scene::default();
 
+    // Загружаем текстуру
+    let texture = MipMappedTexture::try_from_file("./resources/textures/sides.png", None)?;
+    let texture_id = scene.register_texture(texture);
+
+    // Загружаем материал
+    let material = Material {
+        diffure_texture: Some(texture_id),
+        ..Default::default()
+    };
+    let material_id = scene.register_material(material);
+
     // Создаем куб
     let cube = Mesh::try_new_cube(None)?;
     let cube_mesh_id = scene.register_mesh(cube);
-    let cube_node_id = scene.create_mesh_node(cube_mesh_id)?;
+    let cube_node_id = scene.create_mesh_node(cube_mesh_id, Some(material_id))?;
     let cube_node = scene.get_node_mut(cube_node_id).unwrap(); // Этот узел точно есть
     cube_node
         .local_transform
@@ -43,15 +46,18 @@ fn create_scene(
 
     // 1. Тёплый направленный свет сверху-сбоку
     let dir_light = scene.create_directional_light(0.4, Srgb::new(255, 240, 210))?;
-    scene.get_node_mut(dir_light).unwrap().local_transform.rotate(Vec3::new(
-        35.0_f32.to_radians(),
-        45.0_f32.to_radians(),
-        0.0,
-    ))?;
+    scene
+        .get_node_mut(dir_light)
+        .unwrap()
+        .local_transform
+        .rotate(Vec3::new(35.0_f32.to_radians(), 45.0_f32.to_radians(), 0.0))?;
 
     // 2. Яркий голубой точечный свет слева-спереди от куба (куб в (0, 0, 5))
     let point_light = scene.create_point_light(4.0, 8.0, Srgb::new(80, 180, 255))?;
-    scene.get_node_mut(point_light).unwrap().local_transform
+    scene
+        .get_node_mut(point_light)
+        .unwrap()
+        .local_transform
         .set_position(Vec3::new(-2.0, 1.0, 3.5))?;
 
     // 3. Красный прожектор справа, направленный на куб
@@ -63,12 +69,16 @@ fn create_scene(
         Srgb::new(255, 90, 90),
     )?;
     let spot_node = scene.get_node_mut(spot_light).unwrap();
-    spot_node.local_transform.set_position(Vec3::new(2.2, 0.5, 3.5))?;
-    spot_node.local_transform.rotate(Vec3::new(0.0, -45.0_f32.to_radians(), 0.0))?;
+    spot_node
+        .local_transform
+        .set_position(Vec3::new(2.2, 0.5, 3.5))?;
+    spot_node
+        .local_transform
+        .rotate(Vec3::new(0.0, -45.0_f32.to_radians(), 0.0))?;
 
     scene.update_world_matrices();
 
-    Ok((scene, camera_node_id, cube_node_id, cube_mesh_id))
+    Ok((scene, camera_node_id, cube_node_id))
 }
 
 fn main() -> SimpleResult<()> {
@@ -83,13 +93,13 @@ fn main() -> SimpleResult<()> {
     let background_color: palette::LinSrgba<f32> =
         palette::Srgba::<u8>::new(77, 50, 140, 255).into_linear();
 
-    let (mut scene, camera_node_id, cube_node_id, cube_mesh_id) =
-        create_scene(WIDTH, HEIGHT)?;
+    let (mut scene, camera_node_id, cube_node_id) = create_scene(WIDTH, HEIGHT)?;
 
     // Начальная инициализация
     let window = sdl::SdlGlWindow::try_new("Steps 3D - OpenGL", WIDTH, HEIGHT)?;
     let mut input_state = sdl::SdlInputState::new();
     let mut context = opengl::OpenGlContext::try_new(&window)?;
+
 
     // "Опрос" устройства и привязка GL debug logger к этому контексту.
     let debug_logger_attached =
@@ -109,9 +119,6 @@ fn main() -> SimpleResult<()> {
     if !debug_logger_attached {
         log::warn!("OpenGL debug output is not supported by this context");
     }
-
-    let texture =
-        graphics::MipMappedTexture::try_from_file("./resources/textures/sides.png", None)?;
 
     // Отдельно включить отсечение и задать параметры лицевых граней.
     {
@@ -142,13 +149,9 @@ fn main() -> SimpleResult<()> {
     context.get_viewport_manager_mut().resize(WIDTH, HEIGHT)?;
     context.get_errors_manager().check_errors()?;
 
-    // Загружаем куб в OpenGL
-    let gl_cube = {
-        let cube = scene.get_mesh(cube_mesh_id).unwrap();
-        opengl::OpenGlMesh::try_new_from_mesh(cube, &context, None, None)
-    }?;
-
-    let gl_texture = opengl::RegularTexture::try_from_mip_mapped(&context, &texture)?;
+    // Создаем OpenGL-кэш сцены
+    let mut opengl_cache = opengl::OpenGlSceneCache::try_new(&context)?;
+    opengl_cache.sync(&scene, &context)?;
 
     // Создаем шейдерную программу
     let shader_program = {
@@ -168,17 +171,19 @@ fn main() -> SimpleResult<()> {
     // Чистим накопившийся "мусор"
     context.flush_deletions()?;
 
-    // Цвет для источника света
-    let object_color = glam::Vec3::ONE;
+    // Материал по-умолчанию
+    let default_material = graphics::Material::default();
 
-    // Вычисление матрицы для шейдера (перед циклом и при изменении размеров экрана)
-    let compute_mvp = |scene: &graphics::Scene| -> SimpleResult<glam::Mat4> {
-        let model = scene.get_world_matrix(cube_node_id).unwrap();
+    // Фоновой цвет
+    let ambient_color = glam::Vec3::new(0.05, 0.05, 0.08);
+
+    // Вычисление матрицы "вид-проекция"
+    let compute_view_projection = |scene: &graphics::Scene| -> SimpleResult<glam::Mat4> {
         let view = scene.get_camera_view_matrix(camera_node_id)?;
         let projection = scene.get_camera_projection_matrix(camera_node_id)?;
-        Ok(projection * view * model)
+        Ok(projection * view)
     };
-    let mut model_view_projection = compute_mvp(&scene)?;
+    let mut view_projection = compute_view_projection(&scene)?;
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
     let mut frame_delta = app::FrameDelta::default();
@@ -196,7 +201,6 @@ fn main() -> SimpleResult<()> {
                 .local_transform
                 .turn(glam::Vec3::new(0.5 * dt, 0.8 * dt, 0.0))?;
             scene.update_world_matrices();
-            model_view_projection = compute_mvp(&scene)?;
         }
 
         // Удаляем накопившийся "мусор" из контекста OpenGL
@@ -222,7 +226,7 @@ fn main() -> SimpleResult<()> {
                                 .get_field_of_view_mut()
                                 .set_viewport(viewport, Some(FieldOfViewKeepAxis::KeepY))?;
                             scene.update_world_matrices();
-                            model_view_projection = compute_mvp(&scene)?;
+                            view_projection = compute_view_projection(&scene)?;
                         }
                     }
                 }
@@ -240,23 +244,49 @@ fn main() -> SimpleResult<()> {
         )?;
 
         let gpu_lights = opengl::GpuLight::collect_from_scene(&scene);
-        let ambient_color = glam::Vec3::new(0.05, 0.05, 0.08);
-        let model = scene.get_world_matrix(cube_node_id).unwrap();
-        let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
         let unit = opengl::TextureUnit::from_index(0).unwrap();
+
+        // 1. Собираем очередь отрисовки
+        let mut render_queue: Vec<(Option<graphics::MaterialId>, graphics::MeshId, glam::Mat4)> =
+            scene
+                .iter()
+                .filter_map(|(_, node)| match node.get_content() {
+                    graphics::SceneNodeContent::Mesh(mesh_id, mat_id) => {
+                        Some((mat_id, mesh_id, node.get_world_matrix()))
+                    }
+                    _ => None,
+                })
+                .collect();
+
+        render_queue.sort_by_key(|(mat_id, mesh_id, _)| (*mat_id, *mesh_id));
+
+        // 2. Рисуем всю сцену за одну привязку шейдера и света
         {
             let mut shader_guard = shader_program.bind(&mut context)?;
-            shader_guard.set_uniform("model", &model)?;
-            shader_guard.set_uniform("model_view_projection", &model_view_projection)?;
-            shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
-            shader_guard.set_uniform("object_color", &object_color)?;
             shader_guard.set_uniform("ambient_color", &ambient_color)?;
             opengl::GpuLight::upload_all(&gpu_lights, &mut shader_guard)?;
-
             shader_guard.set_uniform("diffuse_texture", &unit)?;
-            let _texture_guard = gl_texture.bind(shader_guard.get_context(), unit)?;
 
-            gl_cube.draw(shader_guard.get_context(), None)?;
+            for (mat_id, mesh_id, model) in render_queue {
+                let Some(gl_mesh) = opengl_cache.get_mesh(mesh_id) else {
+                    continue;
+                };
+                let material = mat_id
+                    .and_then(|id| scene.get_material(id))
+                    .unwrap_or(&default_material);
+
+                let mvp = view_projection * model;
+                let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
+                shader_guard.set_uniform("model", &model)?;
+                shader_guard.set_uniform("model_view_projection", &mvp)?;
+                shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
+                shader_guard.set_uniform("object_color", &material.base_color)?;
+
+                let texture = opengl_cache.get_texture_or_fallback(material.diffure_texture);
+                let _tex_guard = texture.bind(shader_guard.get_context(), unit)?;
+
+                gl_mesh.draw(shader_guard.get_context(), None)?;
+            }
         }
 
         // Меняем местами буферы окна (это следует делать в самом конце отрисовки)
