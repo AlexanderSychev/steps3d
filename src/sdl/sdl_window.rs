@@ -50,6 +50,11 @@ impl SdlGlWindow {
         })
     }
 
+    /// Включить или выключить относительный режим курсора мыши.
+    pub fn set_relative_mouse_mode(&self, enabled: bool) {
+        self.window.subsystem().sdl().mouse().set_relative_mouse_mode(enabled);
+    }
+
     /// Поменять местами передний и задний буферы окна.
     pub fn swap_buffers(&self) {
         self.window.gl_swap_window();

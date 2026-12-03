@@ -1,3 +1,4 @@
+use glam::Vec3;
 use simple_error::SimpleResult;
 
 mod app;
@@ -12,7 +13,10 @@ mod ray_tracing;
 mod sdl;
 
 /// Создать демонстрационную сцену
-fn create_scene(width: u32, height: u32) -> SimpleResult<(graphics::Scene, graphics::NodeId, graphics::NodeId)> {
+fn create_scene(
+    width: u32,
+    height: u32,
+) -> SimpleResult<(graphics::Scene, graphics::NodeId, graphics::NodeId)> {
     use glam::Vec3;
     use graphics::{FieldOfView, Material, Mesh, MipMappedTexture, Viewport};
     use palette::Srgb;
@@ -48,8 +52,12 @@ fn create_scene(width: u32, height: u32) -> SimpleResult<(graphics::Scene, graph
     let floor_mesh = scene.register_mesh(Mesh::try_new_quad(Some(glam::Vec2::splat(10.0)))?);
     let floor_node = scene.create_mesh_node(floor_mesh, Some(floor_mat))?;
     let floor = scene.get_node_mut(floor_node).unwrap();
-    floor.local_transform.set_position(Vec3::new(0.0, -1.2, 5.0))?;
-    floor.local_transform.rotate(Vec3::new(FRAC_PI_2, 0.0, 0.0))?; // Кладем горизонтально (+Z -> +Y)
+    floor
+        .local_transform
+        .set_position(Vec3::new(0.0, -1.2, 5.0))?;
+    floor
+        .local_transform
+        .rotate(Vec3::new(FRAC_PI_2, 0.0, 0.0))?; // Кладем горизонтально (+Z -> +Y)
 
     // 2. Сфера слева (с голубоватым оттенком)
     let sphere_mat = scene.register_material(Material {
@@ -58,14 +66,20 @@ fn create_scene(width: u32, height: u32) -> SimpleResult<(graphics::Scene, graph
     });
     let sphere_mesh = scene.register_mesh(Mesh::try_new_sphere(0.6, 24, 32)?);
     let sphere_node = scene.create_mesh_node(sphere_mesh, Some(sphere_mat))?;
-    scene.get_node_mut(sphere_node).unwrap()
-        .local_transform.set_position(Vec3::new(-1.8, -0.4, 5.5))?;
+    scene
+        .get_node_mut(sphere_node)
+        .unwrap()
+        .local_transform
+        .set_position(Vec3::new(-1.8, -0.4, 5.5))?;
 
     // 3. Тор справа (с текстурой куба)
     let torus_mesh = scene.register_mesh(Mesh::try_new_torus(0.55, 0.2, 32, 16)?);
     let torus_node = scene.create_mesh_node(torus_mesh, Some(material_id))?;
-    scene.get_node_mut(torus_node).unwrap()
-        .local_transform.set_position(Vec3::new(1.8, -0.3, 5.5))?;
+    scene
+        .get_node_mut(torus_node)
+        .unwrap()
+        .local_transform
+        .set_position(Vec3::new(1.8, -0.3, 5.5))?;
 
     // Создаем камеру
     let viewport = Viewport::try_new(width, height, None, None)?;
@@ -126,8 +140,16 @@ fn main() -> SimpleResult<()> {
     // Начальная инициализация
     let window = sdl::SdlGlWindow::try_new("Steps 3D - OpenGL", WIDTH, HEIGHT)?;
     let mut input_state = sdl::SdlInputState::new();
-    let mut context = opengl::OpenGlContext::try_new(&window)?;
 
+    let mut mouse_captured = true;
+    window.set_relative_mouse_mode(mouse_captured);
+
+    let mut camera_yaw: f32 = 0.0;
+    let mut camera_pitch: f32 = 0.0;
+    const MOUSE_SENSITIVITY: f32 = 0.0025; // радианы на пиксель
+    const MAX_PITCH: f32 = 89.0_f32.to_radians();
+
+    let mut context = opengl::OpenGlContext::try_new(&window)?;
 
     // "Опрос" устройства и привязка GL debug logger к этому контексту.
     let debug_logger_attached =
@@ -217,27 +239,91 @@ fn main() -> SimpleResult<()> {
     let mut frame_delta = app::FrameDelta::default();
     let mut event_pump = window.event_pump()?;
     'running: loop {
+        // Удаляем накопившийся "мусор" из контекста OpenGL
+        context.flush_deletions()?;
+
+        // Выход по "Escape"
         if input_state.is_key_pressed(Keycode::ESCAPE) {
             break 'running;
         }
 
         let frame_start = Instant::now();
-
         let dt = frame_delta.get_delta();
+
         if let Some(cube_node) = scene.get_node_mut(cube_node_id) {
             cube_node
                 .local_transform
                 .turn(glam::Vec3::new(0.5 * dt, 0.8 * dt, 0.0))?;
-            scene.update_world_matrices();
         }
 
-        // Удаляем накопившийся "мусор" из контекста OpenGL
-        context.flush_deletions()?;
+        let mut camera_moved = false;
+        if mouse_captured {
+            let mouse_delta = input_state.get_mouse_position_relative();
+            if mouse_delta != glam::IVec2::ZERO {
+                camera_yaw += (mouse_delta.x as f32) * MOUSE_SENSITIVITY;
+                camera_pitch = (camera_pitch + (mouse_delta.y as f32) * MOUSE_SENSITIVITY)
+                    .clamp(-MAX_PITCH, MAX_PITCH);
 
+                if let Some(camera_node) = scene.get_node_mut(camera_node_id) {
+                    camera_node
+                        .local_transform
+                        .rotate(Vec3::new(-camera_pitch, -camera_yaw, 0.0))?;
+                    camera_moved = true;
+                }
+            }
+        }
+        if let Some(camera) = scene.get_node_mut(camera_node_id) {
+            let mut camera_move_deltas = Vec3::ZERO;
+            let move_factor = 5.0 * dt;
+            if input_state.is_key_pressed(Keycode::W) {
+                camera_move_deltas.z += move_factor;
+            }
+            if input_state.is_key_pressed(Keycode::S) {
+                camera_move_deltas.z -= move_factor;
+            }
+            if input_state.is_key_pressed(Keycode::A) {
+                camera_move_deltas.x -= move_factor;
+            }
+            if input_state.is_key_pressed(Keycode::D) {
+                camera_move_deltas.x += move_factor;
+            }
+            if input_state.is_key_pressed(Keycode::SPACE) {
+                camera_move_deltas.y += move_factor;
+            }
+            if input_state.is_key_pressed(Keycode::LSHIFT) {
+                camera_move_deltas.y -= move_factor;
+            }
+            if camera_move_deltas != Vec3::ZERO {
+                camera.local_transform.translate_local(camera_move_deltas)?;
+                camera_moved = true;
+            }
+        }
+
+        scene.update_world_matrices();
+        if camera_moved {
+            view_projection = compute_view_projection(&scene)?;
+        }
+
+        input_state.begin_frame();
         for event in event_pump.poll_iter() {
             input_state.refresh_by(&event);
             match event {
                 Event::Quit { .. } => break 'running,
+                Event::KeyDown {
+                    keycode: Some(Keycode::TAB),
+                    repeat: false,
+                    ..
+                } => {
+                    mouse_captured = !mouse_captured;
+                    window.set_relative_mouse_mode(mouse_captured);
+                },
+                Event::MouseButtonDown {
+                    mouse_btn: sdl2::mouse::MouseButton::Left,
+                    ..
+                } if !mouse_captured => {
+                    mouse_captured = true;
+                    window.set_relative_mouse_mode(true);
+                },
                 Event::Window {
                     win_event: WindowEvent::SizeChanged(width, height),
                     ..

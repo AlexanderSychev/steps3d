@@ -42,6 +42,11 @@ impl SdlInputState {
         self.pressed_mouse_buttons.contains(&key)
     }
 
+    /// Сбросить относительные дельты перед обработкой событий нового кадра
+    pub fn begin_frame(&mut self) {
+        self.mouse_position_relative = IVec2::ZERO;
+    }
+
     /// Обновить состояние по событию SDL,
     pub fn refresh_by(&mut self, event: &Event) {
         match event {
@@ -68,8 +73,8 @@ impl SdlInputState {
             } => {
                 self.mouse_position_absolute.x = *x;
                 self.mouse_position_absolute.y = *y;
-                self.mouse_position_relative.x = *xrel;
-                self.mouse_position_relative.y = *yrel;
+                self.mouse_position_relative.x += *xrel;
+                self.mouse_position_relative.y += *yrel;
             }
             _ => (),
         }
