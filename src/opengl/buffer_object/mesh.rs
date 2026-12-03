@@ -1,7 +1,7 @@
 use super::super::context::OpenGlContext;
 use super::super::handles::{OpenGlMeshDescriptor, OpenGlMeshId};
 use super::super::primitive_mode::PrimitiveMode;
-use super::super::queue::RenderQueueCommandProducer;
+use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::buffer_data_usage::BufferDataUsage;
 use super::guards::{ElementBufferObject, VertexArrayObject, VertexBufferObject};
 use super::layout::create_vertex_layout;
@@ -18,6 +18,8 @@ pub struct OpenGlMesh {
     render_producer: RenderQueueCommandProducer,
     /// Размер EBO (количество индексов)
     element_buffer_size: i32,
+    /// Дескриптор инициализации сетки
+    init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 impl OpenGlMesh {
     /// Создать геометрический объект в OpenGL по геометрическому примитиву из движка.
@@ -47,54 +49,56 @@ impl OpenGlMesh {
         let vertices = mesh.vertices.clone();
         let indices = mesh.indices.clone();
 
-        let _ = render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-            let vertex_layout = create_vertex_layout!(Vertex, context, [
-                0 => position: Vec3,
-                1 => texture_coords: Vec2,
-                2 => normal: Vec3,
-                3 => tangent: Vec3,
-                4 => binormal: Vec3,
-            ])?;
-            let vertex_stride = i32::try_from(vertex_layout.get_stride())
-                .map_err(|_| simple_error!("Stride is too large for \"GLsizei\""))?;
+        let init_handle =
+            render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                let vertex_layout = create_vertex_layout!(Vertex, context, [
+                    0 => position: Vec3,
+                    1 => texture_coords: Vec2,
+                    2 => normal: Vec3,
+                    3 => tangent: Vec3,
+                    4 => binormal: Vec3,
+                ])?;
+                let vertex_stride = i32::try_from(vertex_layout.get_stride())
+                    .map_err(|_| simple_error!("Stride is too large for \"GLsizei\""))?;
 
-            let mut vao = VertexArrayObject::try_new(context)?;
-            let mut vbo = VertexBufferObject::try_new(context)?;
-            let mut ebo = ElementBufferObject::try_new(context)?;
+                let mut vao = VertexArrayObject::try_new(context)?;
+                let mut vbo = VertexBufferObject::try_new(context)?;
+                let mut ebo = ElementBufferObject::try_new(context)?;
 
-            {
-                let mut vao_guard = vao.bind_mut(context)?;
-                let mut vbo_guard = vbo.bind_mut(context)?;
+                {
+                    let mut vao_guard = vao.bind_mut(context)?;
+                    let mut vbo_guard = vbo.bind_mut(context)?;
 
-                vbo_guard.upload_data(context, &vertices, vertex_buffer_usage)?;
+                    vbo_guard.upload_data(context, &vertices, vertex_buffer_usage)?;
 
-                for attribute in vertex_layout.get_attributes() {
-                    vao_guard.set_attribute(context, &vbo_guard, attribute, vertex_stride)?;
+                    for attribute in vertex_layout.get_attributes() {
+                        vao_guard.set_attribute(context, &vbo_guard, attribute, vertex_stride)?;
+                    }
+
+                    let mut ebo_guard = vao_guard.bind_ebo(context, &mut ebo)?;
+                    ebo_guard.upload_data(context, &indices, element_buffer_usage)?;
                 }
 
-                let mut ebo_guard = vao_guard.bind_ebo(context, &mut ebo)?;
-                ebo_guard.upload_data(context, &indices, element_buffer_usage)?;
-            }
+                #[cfg(debug_assertions)]
+                context.get_errors_manager().check_errors()?;
 
-            #[cfg(debug_assertions)]
-            context.get_errors_manager().check_errors()?;
+                // Сохраняем готовые буферы в реестр контекста
+                context
+                    .get_handlers_registry_mut()
+                    .get_meshes_mapper_mut()
+                    .set_native_descriptor(
+                        id,
+                        OpenGlMeshDescriptor::new(vao, vbo, ebo, element_buffer_size),
+                    );
 
-            // Сохраняем готовые буферы в реестр контекста
-            context
-                .get_handlers_registry_mut()
-                .get_meshes_mapper_mut()
-                .set_native_descriptor(
-                    id,
-                    OpenGlMeshDescriptor::new(vao, vbo, ebo, element_buffer_size),
-                );
-
-            Ok(())
-        });
+                Ok(())
+            });
 
         Ok(Self {
             id,
             render_producer,
             element_buffer_size,
+            init_handle,
         })
     }
 
@@ -106,6 +110,8 @@ impl OpenGlMesh {
     ) -> SimpleResult<()> {
         context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
+
+        Self::try_ensure_initialized(self.id, self.init_handle.clone())?;
 
         if self.element_buffer_size == 0 {
             return Ok(());
@@ -124,6 +130,23 @@ impl OpenGlMesh {
         #[cfg(debug_assertions)]
         context.get_errors_manager().check_errors()?;
 
+        Ok(())
+    }
+
+    /// Проверить, что сетка инициализирована
+    fn try_ensure_initialized(
+        mesh_id: OpenGlMeshId,
+        init_handle: RenderTaskHandle<SimpleResult<()>>,
+    ) -> SimpleResult<()> {
+        let result = init_handle
+            .try_get()
+            .ok_or_else(|| simple_error!("Mesh #{:?} is not initialized yet", mesh_id))?;
+
+        result
+            .as_ref()
+            .map_err(|err| simple_error!("Mesh #{:?} initialization task failed: {err}", mesh_id))?
+            .as_ref()
+            .map_err(|err| simple_error!("Mesh #{:?} initialization failed: {err}", mesh_id))?;
         Ok(())
     }
 }

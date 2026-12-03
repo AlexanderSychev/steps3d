@@ -25,6 +25,8 @@ pub struct RegularTexture {
     height: usize,
     /// Отправитель команд OpenGL
     render_producer: RenderQueueCommandProducer,
+    /// Дескриптор инициализации сетки
+    init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 
 impl Drop for RegularTexture {
@@ -102,108 +104,110 @@ impl RegularTexture {
         // Переворачиваем изображение по вертикали (OpenGL ожидает начало координат в левом нижнем углу))
         let flipped_pixels = Self::flip_rows_vertically(pic.get_pixels(), width);
 
-        render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-            let max_texture_size = {
-                let limits = context.get_limits();
-                limits.get_max_texture_size()
-            };
-            // Валидация размеров текстуры
-            if gl_width > max_texture_size {
-                return Err(simple_error!(
-                    "Texture width is too large: {}px. Max allowed texture width is {}px",
-                    gl_width,
-                    max_texture_size
-                ));
-            }
-            if gl_height > max_texture_size {
-                return Err(simple_error!(
-                    "Texture height is too large: {}px. Max allowed texture height is {}px",
-                    gl_height,
-                    max_texture_size
-                ));
-            }
+        let init_handle =
+            render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                let max_texture_size = {
+                    let limits = context.get_limits();
+                    limits.get_max_texture_size()
+                };
+                // Валидация размеров текстуры
+                if gl_width > max_texture_size {
+                    return Err(simple_error!(
+                        "Texture width is too large: {}px. Max allowed texture width is {}px",
+                        gl_width,
+                        max_texture_size
+                    ));
+                }
+                if gl_height > max_texture_size {
+                    return Err(simple_error!(
+                        "Texture height is too large: {}px. Max allowed texture height is {}px",
+                        gl_height,
+                        max_texture_size
+                    ));
+                }
 
-            // Включаем выравнивание данных пикселя (на время выполнения команды)
-            let mut unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
+                // Включаем выравнивание данных пикселя (на время выполнения команды)
+                let mut unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
 
-            // Создаем дескриптор текстуры в OpenGL
-            let mut opengl_id = 0;
-            unsafe {
-                gl::GenTextures(1, &mut opengl_id);
-            }
-            let opengl_id = NonZeroU32::new(opengl_id)
-                .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
+                // Создаем дескриптор текстуры в OpenGL
+                let mut opengl_id = 0;
+                unsafe {
+                    gl::GenTextures(1, &mut opengl_id);
+                }
+                let opengl_id = NonZeroU32::new(opengl_id)
+                    .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
 
-            // "Shortcut" для удаления текстуры при ошибках
-            let drop_texture = || unsafe { gl::DeleteTextures(1, &opengl_id.get()) };
+                // "Shortcut" для удаления текстуры при ошибках
+                let drop_texture = || unsafe { gl::DeleteTextures(1, &opengl_id.get()) };
 
-            // Делаем текстуру текущей (на время выполнения метода)
-            let mut binding_guard = TextureBindingGuard::try_new(
-                unpack_alignment_guard.get_context_mut(),
-                target.into(),
-                opengl_id,
-                TextureUnit::UNITS[0],
-            )
-            .map_err(|err| {
-                drop_texture();
-                err
-            })?;
-
-            // Конвертируем пиксели в "сырой" набор байт
-            let pixels: &[u8] = bytemuck::try_cast_slice(&flipped_pixels).map_err(|err| {
-                drop_texture();
-                simple_error!(err.to_string())
-            })?;
-
-            // Загружаем пиксели в текстуру
-            unsafe {
-                gl::TexImage2D(
-                    target as u32,
-                    0,
-                    gl_gpu_format,
-                    gl_width,
-                    gl_height,
-                    0,
-                    gl_app_format,
-                    gl::UNSIGNED_BYTE,
-                    pixels.as_ptr().cast(),
-                );
-            }
-
-            // Применяем настройки к текстуре
-            configure(&BaseTextureParametersWizard::new(
-                binding_guard.get_context(),
-                target,
-            ))
-            .map_err(|err| {
-                drop_texture();
-                err
-            })?;
-
-            // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
-            // то дескриптор текстуры должен автоматически удалиться
-            {
-                let errors_manager = binding_guard.get_context().get_errors_manager();
-                errors_manager.check_errors().map_err(|err| {
+                // Делаем текстуру текущей (на время выполнения метода)
+                let mut binding_guard = TextureBindingGuard::try_new(
+                    unpack_alignment_guard.get_context_mut(),
+                    target.into(),
+                    opengl_id,
+                    TextureUnit::UNITS[0],
+                )
+                .map_err(|err| {
                     drop_texture();
                     err
-                })
-            }?;
+                })?;
 
-            binding_guard
-                .get_context_mut()
-                .get_handlers_registry_mut()
-                .get_textures_mapper_mut()
-                .set_native_descriptor(id, TextureDescriptor::new(opengl_id, target.into()));
+                // Конвертируем пиксели в "сырой" набор байт
+                let pixels: &[u8] = bytemuck::try_cast_slice(&flipped_pixels).map_err(|err| {
+                    drop_texture();
+                    simple_error!(err.to_string())
+                })?;
 
-            Ok(())
-        });
+                // Загружаем пиксели в текстуру
+                unsafe {
+                    gl::TexImage2D(
+                        target as u32,
+                        0,
+                        gl_gpu_format,
+                        gl_width,
+                        gl_height,
+                        0,
+                        gl_app_format,
+                        gl::UNSIGNED_BYTE,
+                        pixels.as_ptr().cast(),
+                    );
+                }
+
+                // Применяем настройки к текстуре
+                configure(&BaseTextureParametersWizard::new(
+                    binding_guard.get_context(),
+                    target,
+                ))
+                .map_err(|err| {
+                    drop_texture();
+                    err
+                })?;
+
+                // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
+                // то дескриптор текстуры должен автоматически удалиться
+                {
+                    let errors_manager = binding_guard.get_context().get_errors_manager();
+                    errors_manager.check_errors().map_err(|err| {
+                        drop_texture();
+                        err
+                    })
+                }?;
+
+                binding_guard
+                    .get_context_mut()
+                    .get_handlers_registry_mut()
+                    .get_textures_mapper_mut()
+                    .set_native_descriptor(id, TextureDescriptor::new(opengl_id, target.into()));
+
+                Ok(())
+            });
 
         Ok(Self {
             id,
             width,
             height,
             render_producer,
+            init_handle,
         })
     }
 
@@ -264,114 +268,116 @@ impl RegularTexture {
             level_width = (level_width / 2).max(1);
         }
 
-        let _ = render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-            let max_texture_size = {
-                let limits = context.get_limits();
-                limits.get_max_texture_size()
-            };
-            if gl_width > max_texture_size {
-                return Err(simple_error!(
-                    "Texture width is too large: {}px. Max allowed texture width is {}px",
-                    gl_width,
-                    max_texture_size
-                ));
-            }
-            if gl_height > max_texture_size {
-                return Err(simple_error!(
-                    "Texture height is too large: {}px. Max allowed texture height is {}px",
-                    gl_height,
-                    max_texture_size
-                ));
-            }
-
-            let mut raw_levels: Vec<&[u8]> = Vec::with_capacity(flipped_levels.len());
-            for level_pixels in &flipped_levels {
-                let level: &[u8] = bytemuck::try_cast_slice(level_pixels)
-                    .map_err(|err| simple_error!(err.to_string()))?;
-                raw_levels.push(level);
-            }
-
-            // Включаем выравнивание данных пикселя (на время выполнения метода)
-            let mut unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
-
-            // Создаем дескриптор текстуры в OpenGL
-            let mut opengl_id = 0;
-            unsafe {
-                gl::GenTextures(1, &mut opengl_id);
-            }
-            let opengl_id = NonZeroU32::new(opengl_id)
-                .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
-
-            // "Shortcut" для удаления текстуры при ошибках
-            let drop_texture = || unsafe { gl::DeleteTextures(1, &opengl_id.get()) };
-
-            // Делаем текстуру текущей (на время выполнения метода)
-            let mut binding_guard = TextureBindingGuard::try_new(
-                unpack_alignment_guard.get_context_mut(),
-                target.into(),
-                opengl_id,
-                TextureUnit::UNITS[0],
-            )
-            .map_err(|err| {
-                drop_texture();
-                err
-            })?;
-
-            // Загружаем пиксели в текстуру
-            let (mut level_width, mut level_height) = (gl_width, gl_height);
-            for (level, pixels) in raw_levels.iter().enumerate() {
-                unsafe {
-                    gl::TexImage2D(
-                        target as u32,
-                        level as i32,
-                        gl_gpu_format,
-                        level_width,
-                        level_height,
-                        0,
-                        gl_app_format,
-                        gl::UNSIGNED_BYTE,
-                        pixels.as_ptr().cast(),
-                    );
+        let init_handle =
+            render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                let max_texture_size = {
+                    let limits = context.get_limits();
+                    limits.get_max_texture_size()
+                };
+                if gl_width > max_texture_size {
+                    return Err(simple_error!(
+                        "Texture width is too large: {}px. Max allowed texture width is {}px",
+                        gl_width,
+                        max_texture_size
+                    ));
+                }
+                if gl_height > max_texture_size {
+                    return Err(simple_error!(
+                        "Texture height is too large: {}px. Max allowed texture height is {}px",
+                        gl_height,
+                        max_texture_size
+                    ));
                 }
 
-                level_width = (level_width / 2).max(1);
-                level_height = (level_height / 2).max(1);
-            }
+                let mut raw_levels: Vec<&[u8]> = Vec::with_capacity(flipped_levels.len());
+                for level_pixels in &flipped_levels {
+                    let level: &[u8] = bytemuck::try_cast_slice(level_pixels)
+                        .map_err(|err| simple_error!(err.to_string()))?;
+                    raw_levels.push(level);
+                }
 
-            // Применяем настройки к текстуре
-            configure(&MipmappedTextureParametersWizard::new(
-                binding_guard.get_context(),
-                target,
-            ))
-            .map_err(|err| {
-                drop_texture();
-                err
-            })?;
+                // Включаем выравнивание данных пикселя (на время выполнения метода)
+                let mut unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
 
-            // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
-            // то дескриптор текстуры должен автоматически удалиться
-            {
-                let errors_manager = binding_guard.get_context().get_errors_manager();
-                errors_manager.check_errors().map_err(|err| {
+                // Создаем дескриптор текстуры в OpenGL
+                let mut opengl_id = 0;
+                unsafe {
+                    gl::GenTextures(1, &mut opengl_id);
+                }
+                let opengl_id = NonZeroU32::new(opengl_id)
+                    .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
+
+                // "Shortcut" для удаления текстуры при ошибках
+                let drop_texture = || unsafe { gl::DeleteTextures(1, &opengl_id.get()) };
+
+                // Делаем текстуру текущей (на время выполнения метода)
+                let mut binding_guard = TextureBindingGuard::try_new(
+                    unpack_alignment_guard.get_context_mut(),
+                    target.into(),
+                    opengl_id,
+                    TextureUnit::UNITS[0],
+                )
+                .map_err(|err| {
                     drop_texture();
                     err
-                })
-            }?;
+                })?;
 
-            binding_guard
-                .get_context_mut()
-                .get_handlers_registry_mut()
-                .get_textures_mapper_mut()
-                .set_native_descriptor(id, TextureDescriptor::new(opengl_id, target.into()));
+                // Загружаем пиксели в текстуру
+                let (mut level_width, mut level_height) = (gl_width, gl_height);
+                for (level, pixels) in raw_levels.iter().enumerate() {
+                    unsafe {
+                        gl::TexImage2D(
+                            target as u32,
+                            level as i32,
+                            gl_gpu_format,
+                            level_width,
+                            level_height,
+                            0,
+                            gl_app_format,
+                            gl::UNSIGNED_BYTE,
+                            pixels.as_ptr().cast(),
+                        );
+                    }
 
-            Ok(())
-        });
+                    level_width = (level_width / 2).max(1);
+                    level_height = (level_height / 2).max(1);
+                }
+
+                // Применяем настройки к текстуре
+                configure(&MipmappedTextureParametersWizard::new(
+                    binding_guard.get_context(),
+                    target,
+                ))
+                .map_err(|err| {
+                    drop_texture();
+                    err
+                })?;
+
+                // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
+                // то дескриптор текстуры должен автоматически удалиться
+                {
+                    let errors_manager = binding_guard.get_context().get_errors_manager();
+                    errors_manager.check_errors().map_err(|err| {
+                        drop_texture();
+                        err
+                    })
+                }?;
+
+                binding_guard
+                    .get_context_mut()
+                    .get_handlers_registry_mut()
+                    .get_textures_mapper_mut()
+                    .set_native_descriptor(id, TextureDescriptor::new(opengl_id, target.into()));
+
+                Ok(())
+            });
 
         Ok(Self {
             id,
             width,
             height,
             render_producer,
+            init_handle,
         })
     }
 
@@ -383,6 +389,8 @@ impl RegularTexture {
     ) -> SimpleResult<TextureBindingGuard<'guard, 'native>> {
         context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
+
+        Self::try_ensure_initialized(self.id, self.init_handle.clone())?;
 
         let descriptor = context
             .get_handlers_registry()
@@ -409,8 +417,11 @@ impl RegularTexture {
         F: FnOnce(&mut OpenGlContext) -> SimpleResult<R> + Send + 'static,
     {
         let texture_id = self.id;
+        let init_handle = self.init_handle.clone();
         self.render_producer
             .publish(move |context: &mut OpenGlContext| -> SimpleResult<R> {
+                Self::try_ensure_initialized(texture_id, init_handle)?;
+
                 let descriptor = context
                     .get_handlers_registry()
                     .get_textures_mapper()
@@ -450,5 +461,24 @@ impl RegularTexture {
             .flatten()
             .copied()
             .collect()
+    }
+
+    /// Проверить, что текстура инициализирована
+    fn try_ensure_initialized(
+        mesh_id: TextureId,
+        init_handle: RenderTaskHandle<SimpleResult<()>>,
+    ) -> SimpleResult<()> {
+        let result = init_handle
+            .try_get()
+            .ok_or_else(|| simple_error!("Texture #{:?} is not initialized yet", mesh_id))?;
+
+        result
+            .as_ref()
+            .map_err(|err| {
+                simple_error!("Texture #{:?} initialization task failed: {err}", mesh_id)
+            })?
+            .as_ref()
+            .map_err(|err| simple_error!("Texture #{:?} initialization failed: {err}", mesh_id))?;
+        Ok(())
     }
 }

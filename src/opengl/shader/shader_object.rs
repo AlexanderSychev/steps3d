@@ -153,6 +153,25 @@ impl Shader {
     pub fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
         self.init_handle.clone()
     }
+
+    /// Проверить, что шейдер инициализирован
+    pub(super) fn try_ensure_initialized(
+        shader_id: &ShaderId,
+        init_handle: &RenderTaskHandle<SimpleResult<()>>,
+    ) -> SimpleResult<()> {
+        let result = init_handle
+            .try_get()
+            .ok_or_else(|| simple_error!("Shader #{:?} is not initialized yet", shader_id))?;
+
+        result
+            .as_ref()
+            .map_err(|err| {
+                simple_error!("Shader #{:?} initialization task failed: {err}", shader_id)
+            })?
+            .as_ref()
+            .map_err(|err| simple_error!("Shader #{:?} initialization failed: {err}", shader_id))?;
+        Ok(())
+    }
 }
 impl Drop for Shader {
     fn drop(&mut self) {

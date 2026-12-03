@@ -222,27 +222,6 @@ impl ShaderProgram {
                     gl::DeleteProgram(opengl_id.get());
                 };
 
-                let check_shader_init = |shader_id: &ShaderId,
-                                         init_handle: &RenderTaskHandle<SimpleResult<()>>|
-                 -> SimpleResult<()> {
-                    let result = init_handle.try_get().ok_or_else(|| {
-                        simple_error!("Shader #{:?} is not initialized yet", shader_id)
-                    })?;
-
-                    result
-                        .as_ref()
-                        .map_err(|err| {
-                            simple_error!(
-                                "Shader #{:?} initialization task failed: {err}",
-                                shader_id
-                            )
-                        })?
-                        .as_ref()
-                        .map_err(|err| {
-                            simple_error!("Shader #{:?} initialization failed: {err}", shader_id)
-                        })?;
-                    Ok(())
-                };
                 let attach_shader = |shader_id: &ShaderId| -> SimpleResult<()> {
                     let maybe_shader_opengl_id = context
                         .get_handlers_registry()
@@ -262,7 +241,7 @@ impl ShaderProgram {
 
                 // Добавляем шейдеры в программу
                 for (shader_id, init_handle) in &shaders_ids {
-                    check_shader_init(shader_id, init_handle).map_err(|err| {
+                    Shader::try_ensure_initialized(shader_id, init_handle).map_err(|err| {
                         drop_program();
                         err
                     })?;
@@ -371,8 +350,11 @@ impl ShaderProgram {
         F: FnOnce(&mut ProgramBindGuard) -> SimpleResult<R> + Send + 'static,
     {
         let program_id = self.id;
+        let init_handle = self.init_handle.clone();
         self.render_producer
             .publish(move |context: &mut OpenGlContext| -> SimpleResult<R> {
+                Self::try_ensure_initialized(program_id, init_handle)?;
+
                 let descriptor = context
                     .get_handlers_registry()
                     .get_shader_programs_mapper()
@@ -394,24 +376,29 @@ impl ShaderProgram {
             })
     }
 
-    /// Проверить, что шейдерная программа инициализирован
-    pub fn try_ensure_initialized(&self) -> SimpleResult<()> {
-        let result = self
-            .init_handle
-            .try_get()
-            .ok_or_else(|| simple_error!("Shader program #{:?} is not initialized yet", self.id))?;
+    /// Проверить, что шейдерная программа инициализирована
+    fn try_ensure_initialized(
+        program_id: ShaderProgramId,
+        init_handle: RenderTaskHandle<SimpleResult<()>>,
+    ) -> SimpleResult<()> {
+        let result = init_handle.try_get().ok_or_else(|| {
+            simple_error!("Shader program #{:?} is not initialized yet", program_id)
+        })?;
 
         result
             .as_ref()
             .map_err(|err| {
                 simple_error!(
                     "Shader program #{:?} initialization task failed: {err}",
-                    self.id
+                    program_id
                 )
             })?
             .as_ref()
             .map_err(|err| {
-                simple_error!("Shader program #{:?} initialization failed: {err}", self.id)
+                simple_error!(
+                    "Shader program #{:?} initialization failed: {err}",
+                    program_id
+                )
             })?;
         Ok(())
     }
