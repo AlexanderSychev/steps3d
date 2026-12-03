@@ -1,11 +1,11 @@
 //! Шейдерная программа
 
 use super::super::context::OpenGlContext;
-use super::super::queue::RenderQueueCommandProducer;
+use super::super::handles::{ShaderId, ShaderProgramDescriptor, ShaderProgramId};
+use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::shader_object::Shader;
 use super::uniform::{UniformData, UniformMetadata};
 use simple_error::{SimpleResult, simple_error};
-use std::collections::HashMap;
 use std::num::NonZeroU32;
 
 /// Управляющая структура для шейдерных программ контекста OpenGL.
@@ -15,8 +15,25 @@ pub struct ProgramManager {
     stack: Vec<NonZeroU32>,
 }
 impl ProgramManager {
-    pub(in crate::opengl) fn new() -> Self {
-        Self { stack: vec![] }
+    /// Создать менеджер шейдерных программ для текущего контекста OpenGL.
+    /// Метод опрашивает GPU на наличие активной шейдерной программы.
+    /// Если активная программа есть, она становится текущей в стеке.
+    pub(in crate::opengl) fn try_from_current_context() -> SimpleResult<Self> {
+        // Запрашиваем активную шейдерную программу
+        let mut current_program_raw = 0;
+        unsafe {
+            gl::GetIntegerv(gl::CURRENT_PROGRAM, &mut current_program_raw);
+        }
+        let prev_program_raw =
+            u32::try_from(current_program_raw).map_err(|err| simple_error!(err.to_string()))?;
+
+        // Если есть активная шейдерная программа, то помещаем ее в стек, как текущую
+        let stack = match NonZeroU32::new(prev_program_raw) {
+            Some(current_id) => vec![current_id],
+            None => vec![],
+        };
+
+        Ok(Self { stack })
     }
 
     pub fn get_bound(&self) -> Option<NonZeroU32> {
@@ -56,18 +73,21 @@ impl ProgramManager {
 /// всё время жизни guard. Переключение текущего контекста, пока guard жив, не
 /// поддерживается. Если контекст перестанет быть текущим, uniform-операции
 /// вернут ошибку, а `Drop` не сможет восстановить стек привязок.
-pub struct ProgramBindGuard<'guard, 'native, 'program> {
-    /// Связь с контекстом OpenGL
-    render_producer: RenderQueueCommandProducer,
+pub struct ProgramBindGuard<'guard, 'native> {
     /// Ссылка на контекст OpenGL
     context: &'guard mut OpenGlContext<'native>,
-    /// Ссылка на шейдерную программу
-    program: &'program ShaderProgram,
+    /// Дескриптор шейдерной программы
+    descriptor: ShaderProgramDescriptor,
 }
 
-impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
+impl<'guard, 'native> ProgramBindGuard<'guard, 'native> {
     /// Получить общий доступ к контексту, пока программа остаётся привязанной.
     pub fn get_context(&self) -> &OpenGlContext<'native> {
+        self.context
+    }
+
+    /// Получить изменяемый доступ к контексту (например, для вызова draw_elements)
+    pub fn get_context_mut(&mut self) -> &mut OpenGlContext<'native> {
         self.context
     }
 
@@ -76,15 +96,15 @@ impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
         self.context.ensure_current()?;
 
         let manager = self.context.get_program_manager();
-        if !manager.is_bound(self.program.opengl_id) {
+        if !manager.is_bound(self.descriptor.get_opengl_id()) {
             return Err(simple_error!(
                 "Shader program #{} is not active",
-                self.program.opengl_id
+                self.descriptor.get_opengl_id()
             ));
         }
 
         // OpenGL может вырезать uniform-переменную (если она не используется, например), поэтому это не считается ошибкой.
-        if let Some(&info) = self.program.uniform_metadata.get(name) {
+        if let Some(&info) = self.descriptor.get_uniform_metadata().get(name) {
             if !T::is_compatible_with(info.get_opengl_type()) {
                 return Err(simple_error!(
                     "Invalid type of uniform variable \"{}\"",
@@ -107,15 +127,15 @@ impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
         self.context.ensure_current()?;
 
         let manager = self.context.get_program_manager();
-        if !manager.is_bound(self.program.opengl_id) {
+        if !manager.is_bound(self.descriptor.get_opengl_id()) {
             return Err(simple_error!(
                 "Shader program #{} is not active",
-                self.program.opengl_id
+                self.descriptor.get_opengl_id()
             ));
         }
 
         // OpenGL может вырезать uniform-переменную (если она не используется, например), поэтому это не считается ошибкой.
-        if let Some(&info) = self.program.uniform_metadata.get(name) {
+        if let Some(&info) = self.descriptor.get_uniform_metadata().get(name) {
             let size = value.len();
 
             // Передачу пустого списка прерываем как "успешную"
@@ -146,27 +166,8 @@ impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
             Ok(false)
         }
     }
-
-    /// Вложенная привязка другой шейдерной программы поверх текущей
-    pub fn bind<'next_guard, 'next_prog>(
-        &'next_guard mut self,
-        program: &'next_prog ShaderProgram,
-    ) -> SimpleResult<ProgramBindGuard<'next_guard, 'native, 'next_prog>> {
-        self.context
-            .ensure_same(program.render_producer.get_context_id())?;
-        self.context.ensure_current()?;
-        self.context
-            .get_program_manager_mut()
-            .push_program(program.opengl_id)?;
-
-        Ok(ProgramBindGuard {
-            context: &mut *self.context,
-            render_producer: self.render_producer.clone(),
-            program,
-        })
-    }
 }
-impl Drop for ProgramBindGuard<'_, '_, '_> {
+impl Drop for ProgramBindGuard<'_, '_> {
     fn drop(&mut self) {
         if self.context.is_current() {
             let manager = self.context.get_program_manager_mut();
@@ -180,171 +181,202 @@ impl Drop for ProgramBindGuard<'_, '_, '_> {
 /// Шейдерная программа
 #[derive(Debug)]
 pub struct ShaderProgram {
+    /// Дескриптор шейдерной программы
+    id: ShaderProgramId,
     /// Связь с контекстом OpenGL
     render_producer: RenderQueueCommandProducer,
-    /// Идентификатор программы в OpenGL
-    opengl_id: NonZeroU32,
-    /// Кэшированные метаданные uniform-переменных
-    uniform_metadata: HashMap<String, UniformMetadata>,
 }
 impl ShaderProgram {
     /// Создать шейдерную программу
-    pub fn try_new(context: &OpenGlContext, shaders: &[Shader]) -> SimpleResult<Self> {
-        context.ensure_current()?;
-
+    pub fn try_new(
+        render_producer: RenderQueueCommandProducer,
+        shaders: &[Shader],
+    ) -> SimpleResult<Self> {
         if shaders.is_empty() {
             return Err(simple_error!("Program must contain at least one shader"));
         }
         if shaders
             .iter()
-            .any(|shader| shader.get_context_id() != context.get_id())
+            .any(|shader| shader.get_context_id() != render_producer.get_context_id())
         {
             return Err(simple_error!("All shaders must belong to the same context"));
         }
 
-        // Создаем дескриптор шейдерной программы
-        let opengl_id = unsafe { gl::CreateProgram() };
-        let opengl_id = NonZeroU32::new(opengl_id)
-            .ok_or_else(|| simple_error!("Failed to create shader program"))?;
+        let id = ShaderProgramId::next();
+        let shaders_ids: Vec<ShaderId> = shaders.iter().map(|shader| shader.get_id()).collect();
 
-        // Создаем объект шейдерной программы (автоматически удалит ее при ошибке)
-        let mut result = Self {
-            opengl_id,
-            render_producer: context.take_render_command_producer(),
-            uniform_metadata: HashMap::new(),
-        };
+        let _ =
+            render_producer.publish(move |context: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                // Создаем дескриптор шейдерной программы
+                let opengl_id = unsafe { gl::CreateProgram() };
+                let opengl_id = NonZeroU32::new(opengl_id)
+                    .ok_or_else(|| simple_error!("Failed to create shader program"))?;
 
-        // Добавляем шейдеры в программу
-        for shader in shaders {
-            unsafe {
-                gl::AttachShader(result.opengl_id.get(), shader.get_opengl_id().get());
-            }
-        }
+                // "Shortcut" для удаления программы при ошибках
+                let drop_program = move || unsafe {
+                    gl::DeleteProgram(opengl_id.get());
+                };
 
-        // Линкуем программу
-        let mut link_status = 0;
-        unsafe {
-            gl::LinkProgram(result.opengl_id.get());
-            gl::GetProgramiv(result.opengl_id.get(), gl::LINK_STATUS, &mut link_status);
-        }
+                // Добавляем шейдеры в программу
+                for shader_id in &shaders_ids {
+                    let maybe_shader_opengl_id = context
+                        .get_handlers_registry()
+                        .get_shaders_mapper()
+                        .get_native_descriptor(*shader_id);
+                    match maybe_shader_opengl_id {
+                        Some(shader_opengl_id) => unsafe {
+                            gl::AttachShader(opengl_id.get(), shader_opengl_id.get());
+                        },
+                        None => {
+                            drop_program();
+                            return Err(simple_error!("Shader #{:?} not initalized", shader_id));
+                        }
+                    }
+                }
 
-        // Если линковка не прошла успешно, то получаем ошибку
-        if link_status == 0 {
-            let mut log_length = 0;
-            unsafe {
-                gl::GetProgramiv(result.opengl_id.get(), gl::INFO_LOG_LENGTH, &mut log_length);
-            }
-            let log_capacity = usize::try_from(log_length).map_err(|_| {
-                simple_error!("Invalid shader program info log length: {log_length}")
-            })?;
-            if log_capacity == 0 {
-                return Err(simple_error!(
-                    "Failed to link shader program for unknown reason"
-                ));
-            }
+                // Линкуем программу
+                let mut link_status = 0;
+                unsafe {
+                    gl::LinkProgram(opengl_id.get());
+                    gl::GetProgramiv(opengl_id.get(), gl::LINK_STATUS, &mut link_status);
+                }
 
-            let mut log = vec![0u8; log_capacity];
-            let mut written_length = 0;
-            unsafe {
-                gl::GetProgramInfoLog(
-                    result.opengl_id.get(),
-                    log_length,
-                    &mut written_length,
-                    log.as_mut_ptr().cast::<gl::types::GLchar>(),
-                );
-            }
-            let written_length = usize::try_from(written_length)
-                .map_err(|_| simple_error!("Invalid written shader program info log length"))?
-                .min(log.len());
-            let log = String::from_utf8_lossy(&log[..written_length]).into_owned();
+                // Если линковка не прошла успешно, то получаем ошибку
+                if link_status == 0 {
+                    let mut log_length = 0;
+                    unsafe {
+                        gl::GetProgramiv(opengl_id.get(), gl::INFO_LOG_LENGTH, &mut log_length);
+                    }
+                    let log_capacity = usize::try_from(log_length).map_err(|err| {
+                        drop_program();
+                        simple_error!(
+                            "Invalid shader program info log length: {}",
+                            err.to_string()
+                        )
+                    })?;
+                    if log_capacity == 0 {
+                        drop_program();
+                        return Err(simple_error!(
+                            "Failed to link shader program for unknown reason"
+                        ));
+                    }
 
-            return Err(simple_error!(log));
-        }
+                    let mut log = vec![0u8; log_capacity];
+                    let mut written_length = 0;
+                    unsafe {
+                        gl::GetProgramInfoLog(
+                            opengl_id.get(),
+                            log_length,
+                            &mut written_length,
+                            log.as_mut_ptr().cast::<gl::types::GLchar>(),
+                        );
+                    }
+                    let written_length = usize::try_from(written_length)
+                        .map_err(|_| {
+                            drop_program();
+                            simple_error!("Invalid written shader program info log length")
+                        })?
+                        .min(log.len());
+                    let log = String::from_utf8_lossy(&log[..written_length]).into_owned();
 
-        // Открепляем шейдеры от программы
-        for shader in shaders {
-            unsafe {
-                gl::DetachShader(result.opengl_id.get(), shader.get_opengl_id().get());
-            }
-        }
+                    drop_program();
 
-        // Собираем кэш локаций всех активных uniform-переменных
-        result.uniform_metadata = UniformMetadata::get_for_program(result.opengl_id)?;
+                    return Err(simple_error!(log));
+                }
 
-        Ok(result)
-    }
+                // Открепляем шейдеры от программы
+                for shader_id in &shaders_ids {
+                    if let Some(shader_id) = context
+                        .get_handlers_registry()
+                        .get_shaders_mapper()
+                        .get_native_descriptor(*shader_id)
+                    {
+                        unsafe {
+                            gl::DetachShader(opengl_id.get(), shader_id.get());
+                        }
+                    }
+                }
 
-    /// Первичная привязка программы через менеджер.
-    ///
-    /// Нельзя переключать текущий нативный OpenGL-контекст, пока возвращённый
-    /// guard не уничтожен.
-    pub fn bind<'guard, 'native, 'program>(
-        &'program self,
-        context: &'guard mut OpenGlContext<'native>,
-    ) -> SimpleResult<ProgramBindGuard<'guard, 'native, 'program>> {
-        context.ensure_same(self.render_producer.get_context_id())?;
-        context.ensure_current()?;
-        context
-            .get_program_manager_mut()
-            .push_program(self.opengl_id)?;
+                // Собираем кэш локаций всех активных uniform-переменных
+                let maybe_uniform_metadata = UniformMetadata::get_for_program(opengl_id);
+                match maybe_uniform_metadata {
+                    Ok(uniform_metadata) => {
+                        context
+                            .get_handlers_registry_mut()
+                            .get_shader_programs_mapper_mut()
+                            .set_native_descriptor(
+                                id,
+                                ShaderProgramDescriptor::new(opengl_id, uniform_metadata),
+                            );
+                        Ok(())
+                    }
+                    Err(err) => {
+                        drop_program();
+                        Err(err)
+                    }
+                }
+            });
 
-        Ok(ProgramBindGuard {
-            context,
-            render_producer: self.render_producer.clone(),
-            program: self,
+        Ok(Self {
+            id,
+            render_producer,
         })
     }
 
-    /// Установить значение **одиночной** uniform-переменной.
-    /// Создаёт временный гард на время вызова.
-    pub fn set_uniform<T: UniformData>(
-        &self,
-        context: &mut OpenGlContext,
-        name: &str,
-        value: &T,
-    ) -> SimpleResult<bool> {
-        let mut guard = self.bind(context)?;
-        guard.set_uniform(name, value)
-    }
-
-    /// Установить значения среза для списочной uniform-переменной.
-    /// Создаёт временный гард на время вызова.
-    pub fn set_uniform_data_set<T: UniformData>(
-        &self,
-        context: &mut OpenGlContext,
-        name: &str,
-        value: &[T],
-    ) -> SimpleResult<bool> {
-        let mut guard = self.bind(context)?;
-        guard.set_uniform_data_set(name, value)
-    }
-
     /// Выполнить несколько операций с шейдерной программой за одну "привязку".
-    ///
-    /// На всё время callback нативный OpenGL-контекст должен оставаться текущим.
-    pub fn with_bound<R, F>(&self, context: &mut OpenGlContext, callback: F) -> SimpleResult<R>
+    pub fn with_bound<R: Send + Sync + 'static, F>(
+        &self,
+        callback: F,
+    ) -> RenderTaskHandle<SimpleResult<R>>
     where
-        F: FnOnce(&Self, &mut OpenGlContext) -> SimpleResult<R>,
+        F: FnOnce(&mut ProgramBindGuard) -> SimpleResult<R> + Send + 'static,
     {
-        // let mut guard = self.bind(context)?;
-        context.ensure_same(self.render_producer.get_context_id())?;
-        context.ensure_current()?;
-        context
-            .get_program_manager_mut()
-            .push_program(self.opengl_id)?;
-        callback(self, context)
+        let program_id = self.id;
+        self.render_producer
+            .publish(move |context: &mut OpenGlContext| -> SimpleResult<R> {
+                let descriptor = context
+                    .get_handlers_registry()
+                    .get_shader_programs_mapper()
+                    .get_native_descriptor_cloned(program_id)
+                    .ok_or_else(|| {
+                        simple_error!("Shader program #{:?} not initialized yet", program_id)
+                    })?;
+
+                context
+                    .get_program_manager_mut()
+                    .push_program(descriptor.get_opengl_id())?;
+
+                let mut guard = ProgramBindGuard {
+                    descriptor,
+                    context,
+                };
+
+                callback(&mut guard)
+            })
     }
 }
 impl Drop for ShaderProgram {
     fn drop(&mut self) {
-        let opengl_id = self.opengl_id.get();
-        self.render_producer.publish(Box::new(
-            move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
-                unsafe {
-                    gl::DeleteProgram(opengl_id);
-                }
-                Ok(())
-            },
-        ));
+        let program_id = self.id;
+        let _ =
+            self.render_producer
+                .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                    let descriptor = context
+                        .get_handlers_registry_mut()
+                        .get_shader_programs_mapper_mut()
+                        .remove_native_descriptor(program_id);
+                    if let Some(descriptor) = descriptor {
+                        unsafe {
+                            gl::DeleteProgram(descriptor.get_opengl_id().get());
+                        }
+                    } else {
+                        log::error!(
+                            "Cannot find OpenGL descriptor for shader program #{:?}",
+                            program_id
+                        );
+                    }
+
+                    Ok(())
+                });
     }
 }

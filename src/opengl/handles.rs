@@ -1,0 +1,132 @@
+//! Дескрипторы объектов OpenGL
+
+use super::shader::UniformMetadata;
+use getset::{CloneGetters, CopyGetters, Getters, MutGetters};
+use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Макрос, генерирующий типы дескрипторов OpenGL
+macro_rules! handle_type {
+    (
+        $(#[$meta:meta])*
+        $type_name:ident
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $type_name(u64);
+        impl $type_name {
+            /// Создать новый дескриптор
+            pub fn next() -> Self {
+                static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+                Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+            }
+
+            /// Получить значение дескриптора
+            pub fn get_value(&self) -> u64 {
+                self.0
+            }
+        }
+    };
+}
+
+handle_type!(
+    /// Дескриптор контекста OpenGL
+    OpenGlContextId
+);
+
+handle_type!(
+    /// Дескриптор шейдера OpenGL
+    ShaderId
+);
+
+handle_type!(
+    /// Дескриптор шейдерной программы OpenGL
+    ShaderProgramId
+);
+
+/// Таблица отображения дескриптора объекта приложения в дескриптор объекта OpenGL
+#[derive(Debug)]
+pub struct HandlersMapper<AppObjectId, Descriptor>
+where
+    AppObjectId: Clone + Copy + PartialEq + Eq + PartialOrd + Ord,
+    Descriptor: Clone + PartialEq + Eq,
+{
+    mapping: BTreeMap<AppObjectId, Descriptor>,
+}
+impl<AppObjectId, Descriptor> HandlersMapper<AppObjectId, Descriptor>
+where
+    AppObjectId: Clone + Copy + PartialEq + Eq + PartialOrd + Ord,
+    Descriptor: Clone + PartialEq + Eq,
+{
+    /// Создать новый маппер. Создается только реестром, и существует только в его рамках.
+    fn new() -> Self {
+        Self {
+            mapping: BTreeMap::new(),
+        }
+    }
+
+    /// Получить ссылку на нативный дескриптор OpenGL по дескриптору объекта
+    pub fn get_native_descriptor(&self, app_id: AppObjectId) -> Option<&Descriptor> {
+        self.mapping.get(&app_id)
+    }
+
+    /// Получить клон нативного дескриптора OpenGL по дескриптору объекта
+    pub fn get_native_descriptor_cloned(&self, app_id: AppObjectId) -> Option<Descriptor> {
+        self.mapping.get(&app_id).cloned()
+    }
+
+    /// Задать нативный дескриптор OpenGL по дескриптору объекта
+    pub fn set_native_descriptor(&mut self, app_id: AppObjectId, native_id: Descriptor) {
+        self.mapping.insert(app_id, native_id);
+    }
+
+    /// Удалить нативный дескриптор OpenGL по дескриптору объекта
+    pub fn remove_native_descriptor(&mut self, app_id: AppObjectId) -> Option<Descriptor> {
+        self.mapping.remove(&app_id)
+    }
+}
+
+/// Дескриптор шейдерной программы OpenGL
+#[derive(Debug, Clone, Getters, CopyGetters, PartialEq, Eq)]
+pub struct ShaderProgramDescriptor {
+    /// Идентификатор программы в OpenGL (внутренний дескриптор OpenGL)
+    #[getset(get_copy = "pub with_prefix")]
+    opengl_id: NonZeroU32,
+    /// Метаданные uniform-переменных
+    #[getset(get = "pub with_prefix")]
+    uniform_metadata: Arc<HashMap<String, UniformMetadata>>,
+}
+impl ShaderProgramDescriptor {
+    pub fn new(opengl_id: NonZeroU32, uniform_metadata: HashMap<String, UniformMetadata>) -> Self {
+        Self {
+            opengl_id,
+            uniform_metadata: Arc::new(uniform_metadata),
+        }
+    }
+}
+
+/// Реестр дескрипторов. Существует только в рамках одного конкретного контекста OpenGL
+#[derive(Debug, CopyGetters, Getters, MutGetters)]
+pub struct HandlersRegistry {
+    /// Идентификатор контекста OpenGL
+    #[getset(get_copy = "pub with_prefix")]
+    context_id: OpenGlContextId,
+    /// Соответствие между дескрипторами шейдеров в приложении и в OpenGL
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    shaders_mapper: HandlersMapper<ShaderId, NonZeroU32>,
+    /// Соответствие между дескрипторами шейдерных программ в приложении и в OpenGL
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    shader_programs_mapper: HandlersMapper<ShaderProgramId, ShaderProgramDescriptor>,
+}
+impl HandlersRegistry {
+    /// Создать реестр для контекста
+    pub(in crate::opengl) fn new(context_id: OpenGlContextId) -> Self {
+        Self {
+            context_id,
+            shaders_mapper: HandlersMapper::new(),
+            shader_programs_mapper: HandlersMapper::new(),
+        }
+    }
+}

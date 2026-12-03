@@ -97,7 +97,7 @@ impl OpenGlMesh {
         }?;
 
         Ok(Self {
-            render_producer: context.take_render_command_producer(),
+            render_producer: context.render_command_producer(),
             vertex_array_object,
             vertex_buffer_object,
             vertex_buffer_usage,

@@ -598,7 +598,7 @@ impl<T: SupportsTextureParameters> BaseTextureParametersWizard<T> {
         Self {
             target,
             opengl_id,
-            render_producer: context.take_render_command_producer(),
+            render_producer: context.render_command_producer(),
         }
     }
 
@@ -633,7 +633,7 @@ impl<T: SupportsMipmaps> MipmappedTextureParametersWizard<T> {
         Self {
             target,
             opengl_id,
-            render_producer: context.take_render_command_producer(),
+            render_producer: context.render_command_producer(),
         }
     }
 

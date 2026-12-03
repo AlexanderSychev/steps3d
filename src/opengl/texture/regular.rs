@@ -32,14 +32,14 @@ impl Drop for RegularTexture {
     // Текстура будет уничтожена, когда связанный контекст станет текущим и обработает команду на уничтожение
     fn drop(&mut self) {
         let opengl_id = self.opengl_id.get();
-        self.render_producer.publish(Box::new(
-            move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
-                unsafe {
-                    gl::DeleteTextures(1, &opengl_id);
-                }
-                Ok(())
-            },
-        ));
+        let _ =
+            self.render_producer
+                .publish(move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                    unsafe {
+                        gl::DeleteTextures(1, &opengl_id);
+                    }
+                    Ok(())
+                });
     }
 }
 impl RegularTexture {
@@ -130,7 +130,7 @@ impl RegularTexture {
             height,
             opengl_id,
             target,
-            render_producer: context.take_render_command_producer(),
+            render_producer: context.render_command_producer(),
         };
 
         // Делаем текстуру текущей (на время выполнения метода)
@@ -266,7 +266,7 @@ impl RegularTexture {
             height,
             opengl_id,
             target,
-            render_producer: context.take_render_command_producer(),
+            render_producer: context.render_command_producer(),
         };
 
         // Делаем текстуру текущей (на время выполнения метода)

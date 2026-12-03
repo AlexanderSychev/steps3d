@@ -1,6 +1,7 @@
 //! Работа с буферами кадра OpenGL
 
-use super::context::{OpenGlContext, OpenGlContextId};
+use super::context::OpenGlContext;
+use super::handles::OpenGlContextId;
 use super::typings::impl_gl_enum_traits;
 use glam::BVec4;
 use palette::LinSrgba;

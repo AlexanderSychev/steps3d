@@ -4,7 +4,6 @@
 use getset::{CopyGetters, Getters, MutGetters};
 use log::debug;
 use simple_error::{SimpleResult, simple_error};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 // Импортируем объекты
 use super::blend::BlendColorsManager;
@@ -14,6 +13,8 @@ use super::faces::FacesManager;
 use super::frame_buffer::{
     ColorFrameBuffer, DepthFrameBuffer, FrameBufferCleaner, StencilFrameBuffer,
 };
+use super::handles::HandlersRegistry;
+use super::handles::OpenGlContextId;
 use super::limits::Limits;
 use super::log::{DebugLogger, attach_log};
 use super::provoking_vertex::ProvokingVertexManager;
@@ -22,19 +23,6 @@ use super::shader::ProgramManager;
 use super::stencil_and_depth::{DepthStateManager, StencilStateManager};
 use super::version::OpenGlVersion;
 use super::viewport::ViewportManager;
-
-/// Счетчик уникальных идентификатов контекстов OpenGL
-static OPENGL_NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Уникальный идентификатор контекста OpenGL
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct OpenGlContextId(u64);
-impl OpenGlContextId {
-    /// Создать новый уникальный идентификатор контекста OpenGL
-    pub fn next() -> Self {
-        Self(OPENGL_NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed))
-    }
-}
 
 /// Провайдер контекста "OpenGL"
 pub trait OpenGlContextProvider {
@@ -53,6 +41,9 @@ pub struct OpenGlContext<'native> {
     /// Очередь команд для OpenGL
     #[getset(skip)]
     render_queue: RenderQueue,
+    /// Реестр дескрипторов
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    handlers_registry: HandlersRegistry,
     /// Провайдер нативного контекста OpenGL
     #[getset(skip)]
     native: &'native dyn OpenGlContextProvider,
@@ -123,7 +114,11 @@ impl<'native> OpenGlContext<'native> {
 
         debug!("Initalize render queue...");
         let render_queue = RenderQueue::new(id);
-        debug!("Render queue is ready");
+        debug!("Render queue is ready.");
+
+        debug!("Initalize handlers registry...");
+        let handlers_registry = HandlersRegistry::new(id);
+        debug!("Handlers registry is ready.");
 
         debug!("Get OpenGL version data...");
         let version = OpenGlVersion::try_from_current_context()?;
@@ -168,7 +163,7 @@ impl<'native> OpenGlContext<'native> {
         debug!("GPU limits received.");
 
         debug!("Init shader program manager...");
-        let program_manager = ProgramManager::new();
+        let program_manager = ProgramManager::try_from_current_context()?;
         debug!("Shader program manager initialized.");
 
         debug!("Init frame buffer cleaner...");
@@ -194,6 +189,7 @@ impl<'native> OpenGlContext<'native> {
         Ok(OpenGlContext {
             id,
             render_queue,
+            handlers_registry,
             native,
             version,
             program_manager,
@@ -215,7 +211,7 @@ impl<'native> OpenGlContext<'native> {
     }
 
     /// Создать и вернуть отправителя команд для этог контекста
-    pub fn take_render_command_producer(&self) -> RenderQueueCommandProducer {
+    pub fn render_command_producer(&self) -> RenderQueueCommandProducer {
         self.render_queue.take_producer()
     }
 
@@ -227,7 +223,7 @@ impl<'native> OpenGlContext<'native> {
         // Извлекаем команды по одной, чтобы не удерживать заимствование очереди
         // во время передачи изменяемого контекста команде.
         while let Some(command) = self.render_queue.try_recv_command() {
-            command.execute(self)?;
+            command.execute_erased(self);
         }
 
         Ok(())
@@ -252,8 +248,8 @@ impl<'native> OpenGlContext<'native> {
         if self.id != id {
             Err(simple_error!(
                 "Context id mismatch: expected {}, got {}",
-                self.id.0,
-                id.0
+                self.id.get_value(),
+                id.get_value(),
             ))
         } else {
             Ok(())

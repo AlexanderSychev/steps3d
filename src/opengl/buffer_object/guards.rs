@@ -1,6 +1,7 @@
 //! RAII-структуры для буферов
 
-use super::super::context::{OpenGlContext, OpenGlContextId};
+use super::super::context::OpenGlContext;
+use super::super::handles::OpenGlContextId;
 use super::super::primitive_mode::PrimitiveMode;
 use super::super::queue::RenderQueueCommandProducer;
 use super::super::version::Extension;
@@ -53,7 +54,7 @@ impl VertexArrayObject {
         NonZeroU32::new(id)
             .map(|opengl_id| Self {
                 opengl_id,
-                render_producer: context.take_render_command_producer(),
+                render_producer: context.render_command_producer(),
             })
             .ok_or_else(|| simple_error!("Failed to create VAO"))
     }
@@ -96,12 +97,12 @@ impl VertexArrayObject {
 impl Drop for VertexArrayObject {
     fn drop(&mut self) {
         let opengl_id = self.opengl_id.get();
-        self.render_producer.publish(Box::new(
-            move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
-                unsafe { gl::DeleteVertexArrays(1, &opengl_id) }
-                Ok(())
-            },
-        ));
+        let _ =
+            self.render_producer
+                .publish(move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                    unsafe { gl::DeleteVertexArrays(1, &opengl_id) }
+                    Ok(())
+                });
     }
 }
 
@@ -124,7 +125,7 @@ impl BufferObject {
         NonZeroU32::new(id)
             .map(|opengl_id| Self {
                 opengl_id,
-                render_producer: context.take_render_command_producer(),
+                render_producer: context.render_command_producer(),
             })
             .ok_or_else(|| simple_error!("{}", error_msg))
     }
@@ -132,14 +133,14 @@ impl BufferObject {
 impl Drop for BufferObject {
     fn drop(&mut self) {
         let opengl_id = self.opengl_id.get();
-        self.render_producer.publish(Box::new(
-            move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
-                unsafe {
-                    gl::DeleteBuffers(1, &opengl_id);
-                }
-                Ok(())
-            },
-        ));
+        let _ =
+            self.render_producer
+                .publish(move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                    unsafe {
+                        gl::DeleteBuffers(1, &opengl_id);
+                    }
+                    Ok(())
+                });
     }
 }
 

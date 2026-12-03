@@ -206,16 +206,16 @@ fn main() -> SimpleResult<()> {
     // Создаем шейдерную программу
     let shader_program = {
         let vertex = opengl::Shader::try_new_from_file(
-            &context,
+            context.render_command_producer(),
             opengl::ShaderType::VertexShader,
             "./resources/shaders/lambert/vertex.glsl",
         )?;
         let fragment = opengl::Shader::try_new_from_file(
-            &context,
+            context.render_command_producer(),
             opengl::ShaderType::FragmentShader,
             "./resources/shaders/lambert/fragment.glsl",
         )?;
-        opengl::ShaderProgram::try_new(&context, &[vertex, fragment])
+        opengl::ShaderProgram::try_new(context.render_command_producer(), &[vertex, fragment])
     }?;
 
     // Чистим накопившийся "мусор"
@@ -378,31 +378,34 @@ fn main() -> SimpleResult<()> {
 
         // 2. Рисуем всю сцену за одну привязку шейдера и света
         {
-            let mut shader_guard = shader_program.bind(&mut context)?;
-            shader_guard.set_uniform("ambient_color", &ambient_color)?;
-            opengl::GpuLight::upload_all(&gpu_lights, &mut shader_guard)?;
-            shader_guard.set_uniform("diffuse_texture", &unit)?;
+            shader_program.with_bound(move |shader_guard| -> SimpleResult<()> {
+                shader_guard.set_uniform("ambient_color", &ambient_color)?;
+                opengl::GpuLight::upload_all(&gpu_lights, &mut *shader_guard)?;
+                shader_guard.set_uniform("diffuse_texture", &unit)?;
 
-            for (mat_id, mesh_id, model) in render_queue {
-                let Some(gl_mesh) = opengl_cache.get_mesh(mesh_id) else {
-                    continue;
-                };
-                let material = mat_id
-                    .and_then(|id| scene.get_material(id))
-                    .unwrap_or(&default_material);
+                for (mat_id, mesh_id, model) in render_queue {
+                    let Some(gl_mesh) = opengl_cache.get_mesh(mesh_id) else {
+                        continue;
+                    };
+                    let material = mat_id
+                        .and_then(|id| scene.get_material(id))
+                        .unwrap_or(&default_material);
 
-                let mvp = view_projection * model;
-                let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
-                shader_guard.set_uniform("model", &model)?;
-                shader_guard.set_uniform("model_view_projection", &mvp)?;
-                shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
-                shader_guard.set_uniform("object_color", &material.base_color)?;
+                    let mvp = view_projection * model;
+                    let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
+                    shader_guard.set_uniform("model", &model)?;
+                    shader_guard.set_uniform("model_view_projection", &mvp)?;
+                    shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
+                    shader_guard.set_uniform("object_color", &material.base_color)?;
 
-                let texture = opengl_cache.get_texture_or_fallback(material.diffuse_texture);
-                let _tex_guard = texture.bind(shader_guard.get_context(), unit)?;
+                    let texture = opengl_cache.get_texture_or_fallback(material.diffuse_texture);
+                    let _tex_guard = texture.bind(shader_guard.get_context(), unit)?;
 
-                gl_mesh.draw(shader_guard.get_context(), None)?;
-            }
+                    gl_mesh.draw(shader_guard.get_context(), None)?;
+                }
+
+                Ok(())
+            });
         }
 
         // Меняем местами буферы окна (это следует делать в самом конце отрисовки)
