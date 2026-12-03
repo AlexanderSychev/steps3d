@@ -2,7 +2,7 @@
 
 use super::super::context::OpenGlContext;
 use super::super::handles::OpenGlContextId;
-use super::super::queue::RenderQueueCommandProducer;
+use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::typings::impl_gl_enum_traits;
 use crate::opengl::ShaderId;
 use simple_error::{SimpleResult, simple_error};
@@ -37,8 +37,8 @@ pub struct Shader {
     id: ShaderId,
     /// Связь с контекстом OpenGL
     render_producer: RenderQueueCommandProducer,
-    /// Тип шейдера
-    shader_type: ShaderType,
+    /// Дескриптор инициализации шейдера
+    init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 impl Shader {
     /// Создать шейдер из текстового файла
@@ -62,11 +62,14 @@ impl Shader {
         let source_len = i32::try_from(source.len())
             .map_err(|err| simple_error!("Source code length overflow: {err}"))?;
         let source = String::from(source);
-        let _ = render_producer.publish(
-            move |context: &mut OpenGlContext<'_>| -> SimpleResult<NonZeroU32> {
+        let init_handle =
+            render_producer.publish(move |context: &mut OpenGlContext<'_>| -> SimpleResult<()> {
                 let opengl_id = unsafe { gl::CreateShader(shader_type as u32) };
                 let opengl_id = NonZeroU32::new(opengl_id)
                     .ok_or_else(|| simple_error!("Failed to create shader"))?;
+
+                // "Shortcut" для удаления шейдера при ошибках
+                let drop_shader = || unsafe { gl::DeleteShader(opengl_id.get()) };
 
                 // Загружаем исходный код
                 let source_ptr = source.as_ptr().cast::<gl::types::GLchar>();
@@ -88,9 +91,11 @@ impl Shader {
                         gl::GetShaderiv(opengl_id.get(), gl::INFO_LOG_LENGTH, &mut log_length);
                     }
                     let log_capacity = usize::try_from(log_length).map_err(|_| {
+                        drop_shader();
                         simple_error!("Invalid shader info log length: {log_length}")
                     })?;
                     if log_capacity == 0 {
+                        drop_shader();
                         return Err(simple_error!("Failed to compile shader for unknown reason"));
                     }
 
@@ -105,15 +110,15 @@ impl Shader {
                         );
                     }
 
-                    // Убираем за собой
-                    unsafe {
-                        gl::DeleteShader(opengl_id.get());
-                    }
-
                     let written_length = usize::try_from(written_length)
-                        .map_err(|_| simple_error!("Invalid written shader info log length"))?
+                        .map_err(|_| {
+                            drop_shader();
+                            simple_error!("Invalid written shader info log length")
+                        })?
                         .min(log.len());
                     let log = String::from_utf8_lossy(&log[..written_length]).into_owned();
+
+                    drop_shader();
 
                     return Err(simple_error!(log));
                 }
@@ -124,14 +129,13 @@ impl Shader {
                     .get_shaders_mapper_mut()
                     .set_native_descriptor(id, opengl_id);
 
-                Ok(opengl_id)
-            },
-        );
+                Ok(())
+            });
 
         Ok(Self {
             id,
             render_producer,
-            shader_type,
+            init_handle,
         })
     }
 
@@ -145,9 +149,9 @@ impl Shader {
         self.id
     }
 
-    /// Получить тип шейдера
-    pub fn get_shader_type(&self) -> ShaderType {
-        self.shader_type
+    /// Получить состояние инициализации шейдера
+    pub fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
+        self.init_handle.clone()
     }
 }
 impl Drop for Shader {

@@ -185,6 +185,8 @@ pub struct ShaderProgram {
     id: ShaderProgramId,
     /// Связь с контекстом OpenGL
     render_producer: RenderQueueCommandProducer,
+    /// Дескриптор инициализации шейдера
+    init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 impl ShaderProgram {
     /// Создать шейдерную программу
@@ -203,9 +205,12 @@ impl ShaderProgram {
         }
 
         let id = ShaderProgramId::next();
-        let shaders_ids: Vec<ShaderId> = shaders.iter().map(|shader| shader.get_id()).collect();
+        let shaders_ids: Vec<(ShaderId, RenderTaskHandle<SimpleResult<()>>)> = shaders
+            .iter()
+            .map(|shader| (shader.get_id(), shader.get_init_handle()))
+            .collect();
 
-        let _ =
+        let init_handle =
             render_producer.publish(move |context: &mut OpenGlContext<'_>| -> SimpleResult<()> {
                 // Создаем дескриптор шейдерной программы
                 let opengl_id = unsafe { gl::CreateProgram() };
@@ -217,8 +222,28 @@ impl ShaderProgram {
                     gl::DeleteProgram(opengl_id.get());
                 };
 
-                // Добавляем шейдеры в программу
-                for shader_id in &shaders_ids {
+                let check_shader_init = |shader_id: &ShaderId,
+                                         init_handle: &RenderTaskHandle<SimpleResult<()>>|
+                 -> SimpleResult<()> {
+                    let result = init_handle.try_get().ok_or_else(|| {
+                        simple_error!("Shader #{:?} is not initialized yet", shader_id)
+                    })?;
+
+                    result
+                        .as_ref()
+                        .map_err(|err| {
+                            simple_error!(
+                                "Shader #{:?} initialization task failed: {err}",
+                                shader_id
+                            )
+                        })?
+                        .as_ref()
+                        .map_err(|err| {
+                            simple_error!("Shader #{:?} initialization failed: {err}", shader_id)
+                        })?;
+                    Ok(())
+                };
+                let attach_shader = |shader_id: &ShaderId| -> SimpleResult<()> {
                     let maybe_shader_opengl_id = context
                         .get_handlers_registry()
                         .get_shaders_mapper()
@@ -226,12 +251,25 @@ impl ShaderProgram {
                     match maybe_shader_opengl_id {
                         Some(shader_opengl_id) => unsafe {
                             gl::AttachShader(opengl_id.get(), shader_opengl_id.get());
+                            Ok(())
                         },
-                        None => {
-                            drop_program();
-                            return Err(simple_error!("Shader #{:?} not initalized", shader_id));
-                        }
+                        None => Err(simple_error!(
+                            "Shader program #{:?} not initalized",
+                            shader_id
+                        )),
                     }
+                };
+
+                // Добавляем шейдеры в программу
+                for (shader_id, init_handle) in &shaders_ids {
+                    check_shader_init(shader_id, init_handle).map_err(|err| {
+                        drop_program();
+                        err
+                    })?;
+                    attach_shader(shader_id).map_err(|err| {
+                        drop_program();
+                        err
+                    })?;
                 }
 
                 // Линкуем программу
@@ -285,7 +323,7 @@ impl ShaderProgram {
                 }
 
                 // Открепляем шейдеры от программы
-                for shader_id in &shaders_ids {
+                for (shader_id, _) in &shaders_ids {
                     if let Some(shader_id) = context
                         .get_handlers_registry()
                         .get_shaders_mapper()
@@ -320,6 +358,7 @@ impl ShaderProgram {
         Ok(Self {
             id,
             render_producer,
+            init_handle,
         })
     }
 
@@ -353,6 +392,28 @@ impl ShaderProgram {
 
                 callback(&mut guard)
             })
+    }
+
+    /// Проверить, что шейдерная программа инициализирован
+    pub fn try_ensure_initialized(&self) -> SimpleResult<()> {
+        let result = self
+            .init_handle
+            .try_get()
+            .ok_or_else(|| simple_error!("Shader program #{:?} is not initialized yet", self.id))?;
+
+        result
+            .as_ref()
+            .map_err(|err| {
+                simple_error!(
+                    "Shader program #{:?} initialization task failed: {err}",
+                    self.id
+                )
+            })?
+            .as_ref()
+            .map_err(|err| {
+                simple_error!("Shader program #{:?} initialization failed: {err}", self.id)
+            })?;
+        Ok(())
     }
 }
 impl Drop for ShaderProgram {
