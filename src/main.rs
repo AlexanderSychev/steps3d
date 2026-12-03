@@ -123,6 +123,16 @@ fn create_scene(
     Ok((scene, camera_node_id, cube_node_id))
 }
 
+// Структура с данными одного объекта для отрисовки (полностью владеет данными, без ссылок!)
+struct RenderItem {
+    mesh_id: graphics::MeshId,
+    texture_id: Option<graphics::TextureId>,
+    model: glam::Mat4,
+    mvp: glam::Mat4,
+    normal_matrix: glam::Mat3,
+    base_color: palette::Srgba<u8>,
+}
+
 fn main() -> SimpleResult<()> {
     use sdl2::event::{Event, WindowEvent};
     use sdl2::keyboard::Keycode;
@@ -199,10 +209,6 @@ fn main() -> SimpleResult<()> {
     context.get_viewport_manager_mut().resize(WIDTH, HEIGHT)?;
     context.get_errors_manager().check_errors()?;
 
-    // Создаем OpenGL-кэш сцены
-    let mut opengl_cache = opengl::OpenGlSceneCache::try_new(&context)?;
-    opengl_cache.sync(&scene, &context)?;
-
     // Создаем шейдерную программу
     let shader_program = {
         let vertex = opengl::Shader::try_new_from_file(
@@ -218,7 +224,14 @@ fn main() -> SimpleResult<()> {
         opengl::ShaderProgram::try_new(context.render_command_producer(), &[vertex, fragment])
     }?;
 
-    // "Дергаем" очередь команд, чтобы шейдеры были загружены
+    // Создаем OpenGL-кэш сцены
+    use std::sync::{Arc, Mutex};
+    let mut opengl_cache = Arc::new(Mutex::new(opengl::OpenGlSceneCache::try_new(
+        context.render_command_producer(),
+    )?));
+    opengl_cache.lock().unwrap().sync(&scene)?;
+
+    // "Дергаем" очередь команд, чтобы шейдеры и сцена были загружены
     context.consume_commands()?;
 
     // Материал по-умолчанию
@@ -359,8 +372,8 @@ fn main() -> SimpleResult<()> {
         let gpu_lights = opengl::GpuLight::collect_from_scene(&scene);
         let unit = opengl::TextureUnit::from_index(0).unwrap();
 
-        // 1. Собираем очередь отрисовки
-        let mut render_queue: Vec<(Option<graphics::MaterialId>, graphics::MeshId, glam::Mat4)> =
+        // 1. Собираем и сортируем очередь отрисовки
+        let mut raw_queue: Vec<(Option<graphics::MaterialId>, graphics::MeshId, glam::Mat4)> =
             scene
                 .iter()
                 .filter_map(|(_, node)| match node.get_content() {
@@ -371,43 +384,67 @@ fn main() -> SimpleResult<()> {
                 })
                 .collect();
 
-        render_queue.sort_by_key(|(mat_id, mesh_id, _)| (*mat_id, *mesh_id));
+        raw_queue.sort_by_key(|(mat_id, mesh_id, _)| (*mat_id, *mesh_id));
+
+        // Разрешаем материалы и матрицы до отправки замыкания в очередь OpenGL
+        let render_items: Vec<RenderItem> = raw_queue
+            .into_iter()
+            .map(|(mat_id, mesh_id, model)| {
+                let material = mat_id
+                    .and_then(|id| scene.get_material(id))
+                    .unwrap_or(&default_material);
+                let mvp = view_projection * model;
+                let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
+
+                RenderItem {
+                    mesh_id,
+                    texture_id: material.diffuse_texture,
+                    model,
+                    mvp,
+                    normal_matrix,
+                    base_color: material.base_color,
+                }
+            })
+            .collect();
+
+        let cache_for_frame = Arc::clone(&opengl_cache);
 
         // 2. Планируем отрисовку сцены
-        {
-            let _bound_shader =
-                shader_program.with_bound(move |shader_guard| -> SimpleResult<()> {
-                    shader_guard.set_uniform("ambient_color", &ambient_color)?;
-                    opengl::GpuLight::upload_all(&gpu_lights, &mut *shader_guard)?;
-                    shader_guard.set_uniform("diffuse_texture", &unit)?;
+        // 2. Планируем отрисовку сцены (замыкание теперь строго 'static + Send!)
+        let render_handle = shader_program.with_bound(move |shader_guard| -> SimpleResult<()> {
+            shader_guard.set_uniform("ambient_color", &ambient_color)?;
+            opengl::GpuLight::upload_all(&gpu_lights, shader_guard)?;
+            shader_guard.set_uniform("diffuse_texture", &unit)?;
 
-                    for (mat_id, mesh_id, model) in render_queue {
-                        let Some(gl_mesh) = opengl_cache.get_mesh(mesh_id) else {
-                            continue;
-                        };
-                        let material = mat_id
-                            .and_then(|id| scene.get_material(id))
-                            .unwrap_or(&default_material);
+            let cache = cache_for_frame
+                .lock()
+                .map_err(|_| simple_error::simple_error!("Scene cache mutex poisoned"))?;
 
-                        let mvp = view_projection * model;
-                        let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
-                        shader_guard.set_uniform("model", &model)?;
-                        shader_guard.set_uniform("model_view_projection", &mvp)?;
-                        shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
-                        shader_guard.set_uniform("object_color", &material.base_color)?;
+            for item in render_items {
+                let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
+                    continue;
+                };
 
-                        let texture =
-                            opengl_cache.get_texture_or_fallback(material.diffuse_texture);
-                        let _bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
-                        gl_mesh.draw(_bound_texture.get_context(), None)?;
-                    }
+                shader_guard.set_uniform("model", &item.model)?;
+                shader_guard.set_uniform("model_view_projection", &item.mvp)?;
+                shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
+                shader_guard.set_uniform("object_color", &item.base_color)?;
 
-                    Ok(())
-                });
-        }
+                let texture = cache.get_texture_or_fallback(item.texture_id);
+                let bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
+                gl_mesh.draw(bound_texture.get_context(), None)?;
+            }
+
+            Ok(())
+        });
 
         // Обрабатываем накопленные команды
         context.consume_commands()?;
+
+        // Проверяем, не упала ли отрисовка кадра с ошибкой OpenGL
+        if let Some(Err(err)) = render_handle.try_get() {
+            return Err(err.clone());
+        }
 
         // Меняем местами буферы окна (это следует делать в самом конце отрисовки)
         window.swap_buffers();

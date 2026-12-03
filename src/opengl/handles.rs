@@ -1,5 +1,6 @@
 //! Дескрипторы объектов OpenGL
 
+use super::buffer_object::{ElementBufferObject, VertexArrayObject, VertexBufferObject};
 use super::shader::UniformMetadata;
 use super::texture::TextureTarget;
 use getset::{CopyGetters, Getters, MutGetters};
@@ -52,19 +53,22 @@ handle_type!(
     TextureId
 );
 
+handle_type!(
+    /// Дескриптор сетки в OpenGl
+    OpenGlMeshId
+);
+
 /// Таблица отображения дескриптора объекта приложения в дескриптор объекта OpenGL
 #[derive(Debug)]
 pub struct HandlersMapper<AppObjectId, Descriptor>
 where
     AppObjectId: Clone + Copy + PartialEq + Eq + PartialOrd + Ord,
-    Descriptor: Clone + PartialEq + Eq,
 {
     mapping: BTreeMap<AppObjectId, Descriptor>,
 }
 impl<AppObjectId, Descriptor> HandlersMapper<AppObjectId, Descriptor>
 where
     AppObjectId: Clone + Copy + PartialEq + Eq + PartialOrd + Ord,
-    Descriptor: Clone + PartialEq + Eq,
 {
     /// Создать новый маппер. Создается только реестром, и существует только в его рамках.
     fn new() -> Self {
@@ -79,7 +83,11 @@ where
     }
 
     /// Получить клон нативного дескриптора OpenGL по дескриптору объекта
-    pub fn get_native_descriptor_cloned(&self, app_id: AppObjectId) -> Option<Descriptor> {
+    /// (метод доступен только если Descriptor: Clone)
+    pub fn get_native_descriptor_cloned(&self, app_id: AppObjectId) -> Option<Descriptor>
+    where
+        Descriptor: Clone,
+    {
         self.mapping.get(&app_id).cloned()
     }
 
@@ -131,6 +139,39 @@ impl TextureDescriptor {
     }
 }
 
+/// Дескриптор сетки в реестре контекста OpenGL
+#[derive(Debug, CopyGetters, Getters)]
+pub struct OpenGlMeshDescriptor {
+    /// Объект состояния вершинных буферов (VAO)
+    #[getset(get = "pub with_prefix")]
+    vao: VertexArrayObject,
+    /// Буфер вершин (VBO)
+    #[getset(get = "pub with_prefix")]
+    vbo: VertexBufferObject,
+    /// Буфер индексов вершин (EBO)
+    #[getset(get = "pub with_prefix")]
+    ebo: ElementBufferObject,
+    /// Размер EBO (количество индексов)
+    #[getset(get_copy = "pub with_prefix")]
+    pub element_buffer_size: i32,
+}
+impl OpenGlMeshDescriptor {
+    /// Создать новый дескриптор сетки
+    pub fn new(
+        vao: VertexArrayObject,
+        vbo: VertexBufferObject,
+        ebo: ElementBufferObject,
+        element_buffer_size: i32,
+    ) -> Self {
+        Self {
+            vao,
+            vbo,
+            ebo,
+            element_buffer_size,
+        }
+    }
+}
+
 /// Реестр дескрипторов. Существует только в рамках одного конкретного контекста OpenGL
 #[derive(Debug, CopyGetters, Getters, MutGetters)]
 pub struct HandlersRegistry {
@@ -145,6 +186,8 @@ pub struct HandlersRegistry {
     shader_programs_mapper: HandlersMapper<ShaderProgramId, ShaderProgramDescriptor>,
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     textures_mapper: HandlersMapper<TextureId, TextureDescriptor>,
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    meshes_mapper: HandlersMapper<OpenGlMeshId, OpenGlMeshDescriptor>,
 }
 impl HandlersRegistry {
     /// Создать реестр для контекста
@@ -154,6 +197,7 @@ impl HandlersRegistry {
             shaders_mapper: HandlersMapper::new(),
             shader_programs_mapper: HandlersMapper::new(),
             textures_mapper: HandlersMapper::new(),
+            meshes_mapper: HandlersMapper::new(),
         }
     }
 }

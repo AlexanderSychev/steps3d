@@ -1,5 +1,5 @@
 use super::buffer_object::OpenGlMesh;
-use super::context::OpenGlContext;
+use super::queue::RenderQueueCommandProducer;
 use super::texture::RegularTexture;
 use crate::graphics::{MeshId, Picture, Scene, TextureId};
 use palette::Srgba;
@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 /// Кэш объектов сцены для OpenGL
 pub struct OpenGlSceneCache {
+    /// Очередь команд OpenGL
+    render_producer: RenderQueueCommandProducer,
     /// Геометрия
     meshes: BTreeMap<MeshId, OpenGlMesh>,
     /// Текстуры
@@ -17,11 +19,12 @@ pub struct OpenGlSceneCache {
 }
 impl OpenGlSceneCache {
     /// Создать кэш
-    pub fn try_new(context: &OpenGlContext) -> SimpleResult<OpenGlSceneCache> {
-        let white_pixel = Picture::try_new(1, 1, Some(Srgba::new(255, 255, 255, 255)))?;
+    pub fn try_new(render_producer: RenderQueueCommandProducer) -> SimpleResult<OpenGlSceneCache> {
+        let white_pixel: Picture = Picture::try_new(1, 1, Some(Srgba::new(255, 255, 255, 255)))?;
         let fallback_white_texture =
-            RegularTexture::try_from_picture(context.render_command_producer(), &white_pixel)?;
+            RegularTexture::try_from_picture(render_producer.clone(), &white_pixel)?;
         Ok(Self {
+            render_producer,
             meshes: BTreeMap::new(),
             textures: BTreeMap::new(),
             fallback_white_texture,
@@ -29,10 +32,11 @@ impl OpenGlSceneCache {
     }
 
     /// Синхронизировать все меши и текстуры сцены с GPU
-    pub fn sync(&mut self, scene: &Scene, context: &OpenGlContext) -> SimpleResult<()> {
+    pub fn sync(&mut self, scene: &Scene) -> SimpleResult<()> {
         for (mesh_id, mesh) in scene.iter_meshes() {
             if !self.meshes.contains_key(&mesh_id) {
-                let gl_mesh = OpenGlMesh::try_new_from_mesh(mesh, context, None, None)?;
+                let gl_mesh =
+                    OpenGlMesh::try_new_from_mesh(mesh, self.render_producer.clone(), None, None)?;
                 self.meshes.insert(mesh_id, gl_mesh);
             }
         }
@@ -41,7 +45,7 @@ impl OpenGlSceneCache {
         for (tex_id, tex) in scene.iter_textures() {
             if !self.textures.contains_key(&tex_id) {
                 let gl_tex =
-                    RegularTexture::try_from_mip_mapped(context.render_command_producer(), tex)?;
+                    RegularTexture::try_from_mip_mapped(self.render_producer.clone(), tex)?;
                 self.textures.insert(tex_id, gl_tex);
             }
         }

@@ -1,4 +1,5 @@
 use super::super::context::OpenGlContext;
+use super::super::handles::{OpenGlMeshDescriptor, OpenGlMeshId};
 use super::super::primitive_mode::PrimitiveMode;
 use super::super::queue::RenderQueueCommandProducer;
 use super::buffer_data_usage::BufferDataUsage;
@@ -11,54 +12,27 @@ use simple_error::{SimpleResult, simple_error};
 /// Геометрический объект в OpenGL
 #[derive(Debug)]
 pub struct OpenGlMesh {
-    /// Отправитель команд OpenGL
+    /// Идентификатор меша
+    id: OpenGlMeshId,
+    /// Очередь команд OpenGL
     render_producer: RenderQueueCommandProducer,
-    /// Объект состояния вершинных буферов (VAO)
-    vertex_array_object: VertexArrayObject,
-    /// Буфер вершин (VBO)
-    vertex_buffer_object: VertexBufferObject,
-    /// Правила использования VBO
-    vertex_buffer_usage: BufferDataUsage,
-    /// Буфер индексов вершин (EBO)
-    element_buffer_object: ElementBufferObject,
-    /// Правила использования EBO
-    element_buffer_usage: BufferDataUsage,
     /// Размер EBO (количество индексов)
     element_buffer_size: i32,
 }
 impl OpenGlMesh {
     /// Создать геометрический объект в OpenGL по геометрическому примитиву из движка.
-    ///
-    /// После создания VAO и VBO останутся привязанными в текущем контексте OpenGL.
-    /// При уничтожении меш ставит VAO и буферы в очередь отложенного удаления, не вызывая OpenGL.
-    /// Очередь нужно очистить при текущем owner-контексте до уничтожения native-контекста;
-    /// `Drop` контекста выполняет такую очистку только как best-effort запасной путь.
     pub fn try_new_from_mesh(
         mesh: &Mesh,
-        context: &OpenGlContext,
+        render_producer: RenderQueueCommandProducer,
         maybe_vertex_buffer_usage: Option<BufferDataUsage>,
         maybe_element_buffer_usage: Option<BufferDataUsage>,
     ) -> SimpleResult<Self> {
-        context.ensure_current()?;
+        let id = OpenGlMeshId::next();
 
-        // -- Предварительная подготовка перед обращением к OpenGL --
-
-        // Правила использования VBO и EBO
         let vertex_buffer_usage = maybe_vertex_buffer_usage.unwrap_or_default();
         let element_buffer_usage = maybe_element_buffer_usage.unwrap_or(vertex_buffer_usage);
 
-        // Подготовка описания вершин
-        let vertex_layout = create_vertex_layout!(Vertex, context, [
-            0 => position: Vec3,
-            1 => texture_coords: Vec2,
-            2 => normal: Vec3,
-            3 => tangent: Vec3,
-            4 => binormal: Vec3,
-        ])?;
-        let vertex_stride = i32::try_from(vertex_layout.get_stride())
-            .map_err(|_| simple_error!("Stride is too large for \"GLsizei\""))?;
-
-        // Подготовка к загрузке индексов вершин
+        // Валидация размеров и индексов на CPU сразу в вызывающем потоке
         let vertices_count = u32::try_from(mesh.vertices.len())
             .map_err(|_| simple_error!("Too many vertices for u32 index"))?;
         let element_buffer_size = i32::try_from(mesh.indices.len())
@@ -69,48 +43,62 @@ impl OpenGlMesh {
             ));
         }
 
-        // Создание объектов OpenGL
-        let mut vertex_array_object = VertexArrayObject::try_new(context)?;
-        let mut vertex_buffer_object = VertexBufferObject::try_new(context)?;
-        let mut element_buffer_object = ElementBufferObject::try_new(context)?;
+        // Копируем данные для отправки в очередь GPU
+        let vertices = mesh.vertices.clone();
+        let indices = mesh.indices.clone();
 
-        // Загрузка данных и настройка атрибутов
-        {
-            let mut vao_guard = vertex_array_object.bind_mut(context)?;
-            let mut vbo_guard = vertex_buffer_object.bind_mut(context)?;
+        let _ = render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+            let vertex_layout = create_vertex_layout!(Vertex, context, [
+                0 => position: Vec3,
+                1 => texture_coords: Vec2,
+                2 => normal: Vec3,
+                3 => tangent: Vec3,
+                4 => binormal: Vec3,
+            ])?;
+            let vertex_stride = i32::try_from(vertex_layout.get_stride())
+                .map_err(|_| simple_error!("Stride is too large for \"GLsizei\""))?;
 
-            vbo_guard.upload_data(context, &mesh.vertices, vertex_buffer_usage)?;
+            let mut vao = VertexArrayObject::try_new(context)?;
+            let mut vbo = VertexBufferObject::try_new(context)?;
+            let mut ebo = ElementBufferObject::try_new(context)?;
 
-            for attribute in vertex_layout.get_attributes() {
-                vao_guard.set_attribute(context, &vbo_guard, attribute, vertex_stride)?;
+            {
+                let mut vao_guard = vao.bind_mut(context)?;
+                let mut vbo_guard = vbo.bind_mut(context)?;
+
+                vbo_guard.upload_data(context, &vertices, vertex_buffer_usage)?;
+
+                for attribute in vertex_layout.get_attributes() {
+                    vao_guard.set_attribute(context, &vbo_guard, attribute, vertex_stride)?;
+                }
+
+                let mut ebo_guard = vao_guard.bind_ebo(context, &mut ebo)?;
+                ebo_guard.upload_data(context, &indices, element_buffer_usage)?;
             }
 
-            let mut ebo_guard = vao_guard.bind_ebo(context, &mut element_buffer_object)?;
-            ebo_guard.upload_data(context, &mesh.indices, element_buffer_usage)?;
-        };
+            #[cfg(debug_assertions)]
+            context.get_errors_manager().check_errors()?;
 
-        // Проверяем на ошибки OpenGL
-        #[cfg(debug_assertions)]
-        {
-            let errors_manager = context.get_errors_manager();
-            errors_manager.check_errors()
-        }?;
+            // Сохраняем готовые буферы в реестр контекста
+            context
+                .get_handlers_registry_mut()
+                .get_meshes_mapper_mut()
+                .set_native_descriptor(
+                    id,
+                    OpenGlMeshDescriptor::new(vao, vbo, ebo, element_buffer_size),
+                );
+
+            Ok(())
+        });
 
         Ok(Self {
-            render_producer: context.render_command_producer(),
-            vertex_array_object,
-            vertex_buffer_object,
-            vertex_buffer_usage,
-            element_buffer_object,
-            element_buffer_usage,
+            id,
+            render_producer,
             element_buffer_size,
         })
     }
 
-    /// Отрисовать геометрический объект.
-    ///
-    /// После отрисовки VAO этого меша останется привязанным в текущем контексте OpenGL.
-    /// `context` должен быть тем же контекстом, в котором был создан меш.
+    /// Синхронная отрисовка внутри замыкания рендера (например, внутри shader_program.with_bound)
     pub fn draw(
         &self,
         context: &OpenGlContext,
@@ -123,16 +111,39 @@ impl OpenGlMesh {
             return Ok(());
         }
 
+        let descriptor = context
+            .get_handlers_registry()
+            .get_meshes_mapper()
+            .get_native_descriptor(self.id)
+            .ok_or_else(|| simple_error!("Mesh #{:?} not initialized yet", self.id))?;
+
         let mode = maybe_mode.unwrap_or_default();
-        let vao_guard = self.vertex_array_object.bind(context)?;
-        vao_guard.draw_elements(context, mode, self.element_buffer_size)?;
+        let vao_guard = descriptor.get_vao().bind(context)?;
+        vao_guard.draw_elements(context, mode, descriptor.element_buffer_size)?;
 
         #[cfg(debug_assertions)]
-        {
-            let errors_manager = context.get_errors_manager();
-            errors_manager.check_errors()
-        }?;
+        context.get_errors_manager().check_errors()?;
 
         Ok(())
+    }
+}
+impl Drop for OpenGlMesh {
+    fn drop(&mut self) {
+        let id = self.id;
+        let _ =
+            self.render_producer
+                .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                    // Просто удаляем NativeMesh из реестра — его поля (vao, vbo, ebo)
+                    // автоматически вызовут gl::Delete* прямо здесь, на главном потоке!
+                    if context
+                        .get_handlers_registry_mut()
+                        .get_meshes_mapper_mut()
+                        .remove_native_descriptor(id)
+                        .is_none()
+                    {
+                        log::error!("Cannot find OpenGL descriptor for mesh #{:?}", id);
+                    }
+                    Ok(())
+                });
     }
 }

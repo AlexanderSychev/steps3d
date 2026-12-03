@@ -2,7 +2,7 @@
 
 use super::super::context::OpenGlContext;
 use super::super::handles::OpenGlContextId;
-use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
+use super::super::queue::RenderQueueCommandProducer;
 use super::super::typings::impl_gl_enum_traits;
 use crate::opengl::ShaderId;
 use simple_error::{SimpleResult, simple_error};
