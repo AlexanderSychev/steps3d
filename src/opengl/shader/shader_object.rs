@@ -1,6 +1,7 @@
 //! Базовые типы для шейдеров
 
-use super::super::context::{OpenGlContext, OpenGlContextHandle, OpenGlContextId, OpenGlGarbage};
+use super::super::context::{OpenGlContext, OpenGlContextId};
+use super::super::queue::RenderQueueCommandProducer;
 use super::super::typings::impl_gl_enum_traits;
 use simple_error::{SimpleResult, simple_error};
 use std::fs::read_to_string;
@@ -31,7 +32,7 @@ impl_gl_enum_traits!(ShaderType);
 #[derive(Debug)]
 pub struct Shader {
     /// Связь с контекстом OpenGL
-    context_handle: OpenGlContextHandle,
+    render_producer: RenderQueueCommandProducer,
     /// Тип шейдера
     shader_type: ShaderType,
     /// Идентификатор шейдера OpenGL
@@ -68,7 +69,7 @@ impl Shader {
         let shader = Self {
             opengl_id,
             shader_type,
-            context_handle: context.get_handle(),
+            render_producer: context.take_render_command_producer(),
         };
 
         // Загружаем исходный код
@@ -123,7 +124,7 @@ impl Shader {
 
     /// Получить идентификатор контекста OpenGL
     pub fn get_context_id(&self) -> OpenGlContextId {
-        self.context_handle.get_context_id()
+        self.render_producer.get_context_id()
     }
 
     /// Получить идентификатор шейдера в OpenGL
@@ -138,10 +139,14 @@ impl Shader {
 }
 impl Drop for Shader {
     fn drop(&mut self) {
-        // Отправляем в очередь; даже если контекст сейчас активен,
-        // централизованное удаление в flush_deletions надежнее,
-        // так как без доступа к `native` мы не знаем, *какой именно* контекст сейчас current.
-        self.context_handle
-            .schedule_delete(OpenGlGarbage::Shader(self.opengl_id));
+        let opengl_id = self.opengl_id.get();
+        self.render_producer.publish(Box::new(
+            move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                unsafe {
+                    gl::DeleteShader(opengl_id);
+                }
+                Ok(())
+            },
+        ));
     }
 }

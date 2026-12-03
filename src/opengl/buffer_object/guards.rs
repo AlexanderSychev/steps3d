@@ -1,7 +1,8 @@
 //! RAII-структуры для буферов
 
-use super::super::context::{OpenGlContext, OpenGlContextHandle, OpenGlContextId, OpenGlGarbage};
+use super::super::context::{OpenGlContext, OpenGlContextId};
 use super::super::primitive_mode::PrimitiveMode;
+use super::super::queue::RenderQueueCommandProducer;
 use super::super::version::Extension;
 use super::buffer_data_usage::BufferDataUsage;
 use super::layout::{VertexAttribute, VertexAttributeInputType};
@@ -39,7 +40,7 @@ pub struct VertexArrayObject {
     /// Идентификатор VAO в OpenGL
     opengl_id: NonZeroU32,
     /// Привязка к контексту OpenGL
-    context_handle: OpenGlContextHandle,
+    render_producer: RenderQueueCommandProducer,
 }
 impl VertexArrayObject {
     pub fn try_new(context: &OpenGlContext) -> SimpleResult<Self> {
@@ -52,7 +53,7 @@ impl VertexArrayObject {
         NonZeroU32::new(id)
             .map(|opengl_id| Self {
                 opengl_id,
-                context_handle: context.get_handle(),
+                render_producer: context.take_render_command_producer(),
             })
             .ok_or_else(|| simple_error!("Failed to create VAO"))
     }
@@ -61,14 +62,14 @@ impl VertexArrayObject {
     ///
     /// При выходе из guard VAO остаётся привязанным; предыдущая привязка не восстанавливается.
     pub fn bind(&self, context: &OpenGlContext) -> SimpleResult<VertexArrayObjectReadGuard<'_>> {
-        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
         unsafe {
             gl::BindVertexArray(self.opengl_id.get());
         }
         Ok(VertexArrayObjectReadGuard {
             opengl_id: self.opengl_id,
-            context_id: self.context_handle.get_context_id(),
+            context_id: self.render_producer.get_context_id(),
             _marker: PhantomData,
         })
     }
@@ -80,22 +81,27 @@ impl VertexArrayObject {
         &mut self,
         context: &OpenGlContext,
     ) -> SimpleResult<VertexArrayObjectWriteGuard<'_>> {
-        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
         unsafe {
             gl::BindVertexArray(self.opengl_id.get());
         }
         Ok(VertexArrayObjectWriteGuard {
             opengl_id: self.opengl_id,
-            context_id: self.context_handle.get_context_id(),
+            context_id: self.render_producer.get_context_id(),
             _marker: PhantomData,
         })
     }
 }
 impl Drop for VertexArrayObject {
     fn drop(&mut self) {
-        self.context_handle
-            .schedule_delete(OpenGlGarbage::VertexArrayObject(self.opengl_id));
+        let opengl_id = self.opengl_id.get();
+        self.render_producer.publish(Box::new(
+            move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                unsafe { gl::DeleteVertexArrays(1, &opengl_id) }
+                Ok(())
+            },
+        ));
     }
 }
 
@@ -104,7 +110,7 @@ impl Drop for VertexArrayObject {
 struct BufferObject {
     opengl_id: NonZeroU32,
     /// Привязка к контексту OpenGL
-    context_handle: OpenGlContextHandle,
+    render_producer: RenderQueueCommandProducer,
 }
 impl BufferObject {
     fn try_new(error_msg: &str, context: &OpenGlContext) -> SimpleResult<Self> {
@@ -118,15 +124,22 @@ impl BufferObject {
         NonZeroU32::new(id)
             .map(|opengl_id| Self {
                 opengl_id,
-                context_handle: context.get_handle(),
+                render_producer: context.take_render_command_producer(),
             })
             .ok_or_else(|| simple_error!("{}", error_msg))
     }
 }
 impl Drop for BufferObject {
     fn drop(&mut self) {
-        self.context_handle
-            .schedule_delete(OpenGlGarbage::BufferObject(self.opengl_id));
+        let opengl_id = self.opengl_id.get();
+        self.render_producer.publish(Box::new(
+            move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                unsafe {
+                    gl::DeleteBuffers(1, &opengl_id);
+                }
+                Ok(())
+            },
+        ));
     }
 }
 
@@ -142,7 +155,7 @@ impl VertexBufferObject {
         &mut self,
         context: &OpenGlContext,
     ) -> SimpleResult<VertexBufferObjectWriteGuard<'_>> {
-        context.ensure_same(self.0.context_handle.get_context_id())?;
+        context.ensure_same(self.0.render_producer.get_context_id())?;
         context.ensure_current()?;
 
         unsafe {
@@ -151,7 +164,7 @@ impl VertexBufferObject {
 
         Ok(VertexBufferObjectWriteGuard {
             opengl_id: (self.0).opengl_id,
-            context_id: self.0.context_handle.get_context_id(),
+            context_id: self.0.render_producer.get_context_id(),
             _marker: PhantomData,
         })
     }
@@ -222,7 +235,7 @@ impl<'vao> VertexArrayObjectWriteGuard<'vao> {
         ebo: &'ebo mut ElementBufferObject,
     ) -> SimpleResult<ElementBufferObjectWriteGuard<'guard, 'vao, 'ebo>> {
         context.ensure_same(self.context_id)?;
-        context.ensure_same(ebo.0.context_handle.get_context_id())?;
+        context.ensure_same(ebo.0.render_producer.get_context_id())?;
         context.ensure_current()?;
 
         unsafe {
@@ -335,7 +348,7 @@ impl ElementBufferObjectWriteGuard<'_, '_, '_> {
         usage: BufferDataUsage,
     ) -> SimpleResult<()> {
         context.ensure_same(self._vao.context_id)?;
-        context.ensure_same(self._ebo.0.context_handle.get_context_id())?;
+        context.ensure_same(self._ebo.0.render_producer.get_context_id())?;
         context.ensure_current()?;
         let (size, ptr) = slice_to_gl_buffer_parts(indices)?;
         unsafe {

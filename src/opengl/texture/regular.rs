@@ -1,6 +1,7 @@
 //! "Обычные" текстуры
 
-use super::super::context::{OpenGlContext, OpenGlContextHandle, OpenGlGarbage};
+use super::super::context::OpenGlContext;
+use super::super::queue::RenderQueueCommandProducer;
 use super::guards::{PixelUnpackAlignmentGuard, TextureBindingGuard};
 use super::parameter::{
     BaseTextureMinFilter, BaseTextureParametersWizard, MipmappedTextureMinFilter,
@@ -23,15 +24,22 @@ pub struct RegularTexture {
     target: MipmappedTextureTarget,
     /// Идентификатор текстуры в OpenGL
     opengl_id: NonZeroU32,
-    /// Привязка к контексту OpenGL
-    context_handle: OpenGlContextHandle,
+    /// Отправитель команд OpenGL
+    render_producer: RenderQueueCommandProducer,
 }
 
 impl Drop for RegularTexture {
-    // Уничтожать текстуру нужно, пока текущим является создавший её контекст OpenGL.
+    // Текстура будет уничтожена, когда связанный контекст станет текущим и обработает команду на уничтожение
     fn drop(&mut self) {
-        self.context_handle
-            .schedule_delete(OpenGlGarbage::Texture(self.opengl_id));
+        let opengl_id = self.opengl_id.get();
+        self.render_producer.publish(Box::new(
+            move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                unsafe {
+                    gl::DeleteTextures(1, &opengl_id);
+                }
+                Ok(())
+            },
+        ));
     }
 }
 impl RegularTexture {
@@ -122,7 +130,7 @@ impl RegularTexture {
             height,
             opengl_id,
             target,
-            context_handle: context.get_handle(),
+            render_producer: context.take_render_command_producer(),
         };
 
         // Делаем текстуру текущей (на время выполнения метода)
@@ -258,7 +266,7 @@ impl RegularTexture {
             height,
             opengl_id,
             target,
-            context_handle: context.get_handle(),
+            render_producer: context.take_render_command_producer(),
         };
 
         // Делаем текстуру текущей (на время выполнения метода)
@@ -307,7 +315,7 @@ impl RegularTexture {
         context: &'guard OpenGlContext<'native>,
         unit: TextureUnit,
     ) -> SimpleResult<TextureBindingGuard<'guard, 'native>> {
-        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
 
         TextureBindingGuard::try_new(context, self.target.into(), self.opengl_id, unit)
@@ -324,7 +332,7 @@ impl RegularTexture {
         F: FnOnce(&Self, &OpenGlContext) -> SimpleResult<R>,
     {
         // let mut guard = self.bind(context)?;
-        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
 
         let _binding_guard =

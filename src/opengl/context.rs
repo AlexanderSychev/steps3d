@@ -4,9 +4,7 @@
 use getset::{CopyGetters, Getters, MutGetters};
 use log::debug;
 use simple_error::{SimpleResult, simple_error};
-use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
 
 // Импортируем объекты
 use super::blend::BlendColorsManager;
@@ -19,6 +17,7 @@ use super::frame_buffer::{
 use super::limits::Limits;
 use super::log::{DebugLogger, attach_log};
 use super::provoking_vertex::ProvokingVertexManager;
+use super::queue::{RenderQueue, RenderQueueCommandProducer};
 use super::shader::ProgramManager;
 use super::stencil_and_depth::{DepthStateManager, StencilStateManager};
 use super::version::OpenGlVersion;
@@ -37,41 +36,6 @@ impl OpenGlContextId {
     }
 }
 
-/// Типы объектов для отложенного удаления
-pub enum OpenGlGarbage {
-    /// Шейдер
-    Shader(NonZeroU32),
-    /// Шейдерная программа
-    Program(NonZeroU32),
-    /// Объект состояния вершинных буферов (VAO)
-    VertexArrayObject(NonZeroU32),
-    /// Буфер (VBO/EBO)
-    BufferObject(NonZeroU32),
-    /// Текстура
-    Texture(NonZeroU32),
-}
-
-/// Общий хендл для связи ресурса с контекстом
-#[derive(Clone, Debug)]
-pub struct OpenGlContextHandle {
-    /// Идентификатор контекста
-    context_id: OpenGlContextId,
-    /// Канал для отложенного удаления объектов OpenGL: отправитель
-    garbage_producer: Sender<OpenGlGarbage>,
-}
-impl OpenGlContextHandle {
-    /// Получить идентификатор контекста
-    pub fn get_context_id(&self) -> OpenGlContextId {
-        self.context_id
-    }
-
-    /// Запланировать удаление
-    pub fn schedule_delete(&self, item: OpenGlGarbage) {
-        // Игнорируем ошибку, если контекст уже уничтожен вместе с Receiver
-        let _ = self.garbage_producer.send(item);
-    }
-}
-
 /// Провайдер контекста "OpenGL"
 pub trait OpenGlContextProvider {
     /// Является ли этот контекст текущим
@@ -86,12 +50,9 @@ pub struct OpenGlContext<'native> {
     /// Уникальный идентификатор контекста
     #[getset(get_copy = "pub with_prefix")]
     id: OpenGlContextId,
-    /// Канал для отложенного удаления объектов OpenGL: отправитель
+    /// Очередь команд для OpenGL
     #[getset(skip)]
-    garbage_producer: Sender<OpenGlGarbage>,
-    /// Канал для отложенного удаления объектов OpenGL: получатель
-    #[getset(skip)]
-    garbage_consumer: Receiver<OpenGlGarbage>,
+    render_queue: RenderQueue,
     /// Провайдер нативного контекста OpenGL
     #[getset(skip)]
     native: &'native dyn OpenGlContextProvider,
@@ -159,7 +120,10 @@ impl<'native> OpenGlContext<'native> {
         debug!("OpenGL loaded.");
 
         let id = OpenGlContextId::next();
-        let (garbage_producer, garbage_consumer) = std::sync::mpsc::channel();
+
+        debug!("Initalize render queue...");
+        let render_queue = RenderQueue::new(id);
+        debug!("Render queue is ready");
 
         debug!("Get OpenGL version data...");
         let version = OpenGlVersion::try_from_current_context()?;
@@ -229,8 +193,7 @@ impl<'native> OpenGlContext<'native> {
 
         Ok(OpenGlContext {
             id,
-            garbage_producer,
-            garbage_consumer,
+            render_queue,
             native,
             version,
             program_manager,
@@ -251,28 +214,22 @@ impl<'native> OpenGlContext<'native> {
         })
     }
 
-    /// Получить хендл контекста для связи с ресурсами
-    pub fn get_handle(&self) -> OpenGlContextHandle {
-        OpenGlContextHandle {
-            context_id: self.id,
-            garbage_producer: self.garbage_producer.clone(),
-        }
+    /// Создать и вернуть отправителя команд для этог контекста
+    pub fn take_render_command_producer(&self) -> RenderQueueCommandProducer {
+        self.render_queue.take_producer()
     }
 
-    /// Очистить очередь отложенного удаления (вызывать, когда контекст активен)
-    pub fn flush_deletions(&mut self) -> SimpleResult<()> {
+    /// Выполнить все накопленные команды рендерера (вызывать, когда контекст активен)
+    pub fn consume_commands(&mut self) -> SimpleResult<()> {
+        self.render_queue.ensure_context(self.id)?;
         self.ensure_current()?;
-        while let Ok(item) = self.garbage_consumer.try_recv() {
-            unsafe {
-                match item {
-                    OpenGlGarbage::Shader(id) => gl::DeleteShader(id.get()),
-                    OpenGlGarbage::Program(id) => gl::DeleteProgram(id.get()),
-                    OpenGlGarbage::VertexArrayObject(id) => gl::DeleteVertexArrays(1, &id.get()),
-                    OpenGlGarbage::BufferObject(id) => gl::DeleteBuffers(1, &id.get()),
-                    OpenGlGarbage::Texture(id) => gl::DeleteTextures(1, &id.get()),
-                }
-            }
+
+        // Извлекаем команды по одной, чтобы не удерживать заимствование очереди
+        // во время передачи изменяемого контекста команде.
+        while let Some(command) = self.render_queue.try_recv_command() {
+            command.execute(self)?;
         }
+
         Ok(())
     }
 
@@ -347,9 +304,12 @@ impl<'native> OpenGlContext<'native> {
 impl Drop for OpenGlContext<'_> {
     fn drop(&mut self) {
         if self.native.is_current() {
-            let flush = self.flush_deletions();
+            let flush = self.consume_commands();
             if let Err(err) = flush {
-                log::error!("Failed to flush OpenGL deletions on context drop: {}", err);
+                log::error!(
+                    "Failed to consume last OpenGL commands on context drop: {}",
+                    err
+                );
             }
         } else {
             log::error!("OpenGL context is not current on drop; skipping garbage collection");

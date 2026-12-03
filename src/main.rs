@@ -219,7 +219,7 @@ fn main() -> SimpleResult<()> {
     }?;
 
     // Чистим накопившийся "мусор"
-    context.flush_deletions()?;
+    context.consume_commands()?;
 
     // Материал по-умолчанию
     let default_material = graphics::Material::default();
@@ -240,7 +240,7 @@ fn main() -> SimpleResult<()> {
     let mut event_pump = window.event_pump()?;
     'running: loop {
         // Удаляем накопившийся "мусор" из контекста OpenGL
-        context.flush_deletions()?;
+        context.consume_commands()?;
 
         // Выход по "Escape"
         if input_state.is_key_pressed(Keycode::ESCAPE) {
@@ -265,9 +265,11 @@ fn main() -> SimpleResult<()> {
                     .clamp(-MAX_PITCH, MAX_PITCH);
 
                 if let Some(camera_node) = scene.get_node_mut(camera_node_id) {
-                    camera_node
-                        .local_transform
-                        .rotate(Vec3::new(-camera_pitch, -camera_yaw, 0.0))?;
+                    camera_node.local_transform.rotate(Vec3::new(
+                        -camera_pitch,
+                        -camera_yaw,
+                        0.0,
+                    ))?;
                     camera_moved = true;
                 }
             }
@@ -316,14 +318,14 @@ fn main() -> SimpleResult<()> {
                 } => {
                     mouse_captured = !mouse_captured;
                     window.set_relative_mouse_mode(mouse_captured);
-                },
+                }
                 Event::MouseButtonDown {
                     mouse_btn: sdl2::mouse::MouseButton::Left,
                     ..
                 } if !mouse_captured => {
                     mouse_captured = true;
                     window.set_relative_mouse_mode(true);
-                },
+                }
                 Event::Window {
                     win_event: WindowEvent::SizeChanged(width, height),
                     ..
@@ -414,7 +416,7 @@ fn main() -> SimpleResult<()> {
 
         frame_delta.tick();
     }
-    context.flush_deletions()?;
+    context.consume_commands()?;
 
     Ok(())
 }

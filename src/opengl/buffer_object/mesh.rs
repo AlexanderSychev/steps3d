@@ -1,5 +1,6 @@
-use super::super::context::{OpenGlContext, OpenGlContextHandle};
+use super::super::context::OpenGlContext;
 use super::super::primitive_mode::PrimitiveMode;
+use super::super::queue::RenderQueueCommandProducer;
 use super::buffer_data_usage::BufferDataUsage;
 use super::guards::{ElementBufferObject, VertexArrayObject, VertexBufferObject};
 use super::layout::create_vertex_layout;
@@ -10,8 +11,8 @@ use simple_error::{SimpleResult, simple_error};
 /// Геометрический объект в OpenGL
 #[derive(Debug)]
 pub struct OpenGlMesh {
-    /// Связка с контекстом OpenGL
-    context_handle: OpenGlContextHandle,
+    /// Отправитель команд OpenGL
+    render_producer: RenderQueueCommandProducer,
     /// Объект состояния вершинных буферов (VAO)
     vertex_array_object: VertexArrayObject,
     /// Буфер вершин (VBO)
@@ -96,7 +97,7 @@ impl OpenGlMesh {
         }?;
 
         Ok(Self {
-            context_handle: context.get_handle(),
+            render_producer: context.take_render_command_producer(),
             vertex_array_object,
             vertex_buffer_object,
             vertex_buffer_usage,
@@ -115,7 +116,7 @@ impl OpenGlMesh {
         context: &OpenGlContext,
         maybe_mode: Option<PrimitiveMode>,
     ) -> SimpleResult<()> {
-        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
 
         if self.element_buffer_size == 0 {

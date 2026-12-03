@@ -1,7 +1,8 @@
 //! Параметры текстуры для OpenGL
 
-use super::super::context::{OpenGlContext, OpenGlContextHandle};
+use super::super::context::OpenGlContext;
 use super::super::limits::Limits;
+use super::super::queue::RenderQueueCommandProducer;
 use super::super::typings::{gl_enum_to_i32, impl_gl_enum_traits};
 use super::target::{SupportsMipmaps, SupportsTextureParameters, TextureTarget};
 use palette::{LinSrgba, Srgba};
@@ -589,7 +590,7 @@ pub struct BaseTextureParametersWizard<T: SupportsTextureParameters> {
     /// Идентификатор текстуры в OpenGL
     opengl_id: NonZeroU32,
     /// Привязка к контексту OpenGL
-    context_handle: OpenGlContextHandle,
+    render_producer: RenderQueueCommandProducer,
 }
 impl<T: SupportsTextureParameters> BaseTextureParametersWizard<T> {
     /// Создать новый мастер настройки текстуры
@@ -597,7 +598,7 @@ impl<T: SupportsTextureParameters> BaseTextureParametersWizard<T> {
         Self {
             target,
             opengl_id,
-            context_handle: context.get_handle(),
+            render_producer: context.take_render_command_producer(),
         }
     }
 
@@ -607,7 +608,7 @@ impl<T: SupportsTextureParameters> BaseTextureParametersWizard<T> {
         context: &OpenGlContext,
         parameter: P,
     ) -> SimpleResult<()> {
-        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
 
         parameter.apply(self.target);
@@ -624,7 +625,7 @@ pub struct MipmappedTextureParametersWizard<T: SupportsMipmaps> {
     /// Идентификатор текстуры в OpenGL
     opengl_id: NonZeroU32,
     /// Привязка к контексту OpenGL
-    context_handle: OpenGlContextHandle,
+    render_producer: RenderQueueCommandProducer,
 }
 impl<T: SupportsMipmaps> MipmappedTextureParametersWizard<T> {
     /// Создать новый мастер настройки текстуры
@@ -632,7 +633,7 @@ impl<T: SupportsMipmaps> MipmappedTextureParametersWizard<T> {
         Self {
             target,
             opengl_id,
-            context_handle: context.get_handle(),
+            render_producer: context.take_render_command_producer(),
         }
     }
 
@@ -642,7 +643,7 @@ impl<T: SupportsMipmaps> MipmappedTextureParametersWizard<T> {
         context: &OpenGlContext,
         parameter: P,
     ) -> SimpleResult<()> {
-        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
 
         parameter.apply(self.target);

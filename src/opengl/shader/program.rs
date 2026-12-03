@@ -1,6 +1,7 @@
 //! Шейдерная программа
 
-use super::super::context::{OpenGlContext, OpenGlContextHandle, OpenGlGarbage};
+use super::super::context::OpenGlContext;
+use super::super::queue::RenderQueueCommandProducer;
 use super::shader_object::Shader;
 use super::uniform::{UniformData, UniformMetadata};
 use simple_error::{SimpleResult, simple_error};
@@ -57,7 +58,7 @@ impl ProgramManager {
 /// вернут ошибку, а `Drop` не сможет восстановить стек привязок.
 pub struct ProgramBindGuard<'guard, 'native, 'program> {
     /// Связь с контекстом OpenGL
-    context_handle: OpenGlContextHandle,
+    render_producer: RenderQueueCommandProducer,
     /// Ссылка на контекст OpenGL
     context: &'guard mut OpenGlContext<'native>,
     /// Ссылка на шейдерную программу
@@ -152,7 +153,7 @@ impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
         program: &'next_prog ShaderProgram,
     ) -> SimpleResult<ProgramBindGuard<'next_guard, 'native, 'next_prog>> {
         self.context
-            .ensure_same(program.context_handle.get_context_id())?;
+            .ensure_same(program.render_producer.get_context_id())?;
         self.context.ensure_current()?;
         self.context
             .get_program_manager_mut()
@@ -160,7 +161,7 @@ impl<'guard, 'native, 'program> ProgramBindGuard<'guard, 'native, 'program> {
 
         Ok(ProgramBindGuard {
             context: &mut *self.context,
-            context_handle: self.context_handle.clone(),
+            render_producer: self.render_producer.clone(),
             program,
         })
     }
@@ -180,7 +181,7 @@ impl Drop for ProgramBindGuard<'_, '_, '_> {
 #[derive(Debug)]
 pub struct ShaderProgram {
     /// Связь с контекстом OpenGL
-    context_handle: OpenGlContextHandle,
+    render_producer: RenderQueueCommandProducer,
     /// Идентификатор программы в OpenGL
     opengl_id: NonZeroU32,
     /// Кэшированные метаданные uniform-переменных
@@ -209,7 +210,7 @@ impl ShaderProgram {
         // Создаем объект шейдерной программы (автоматически удалит ее при ошибке)
         let mut result = Self {
             opengl_id,
-            context_handle: context.get_handle(),
+            render_producer: context.take_render_command_producer(),
             uniform_metadata: HashMap::new(),
         };
 
@@ -281,7 +282,7 @@ impl ShaderProgram {
         &'program self,
         context: &'guard mut OpenGlContext<'native>,
     ) -> SimpleResult<ProgramBindGuard<'guard, 'native, 'program>> {
-        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
         context
             .get_program_manager_mut()
@@ -289,7 +290,7 @@ impl ShaderProgram {
 
         Ok(ProgramBindGuard {
             context,
-            context_handle: self.context_handle.clone(),
+            render_producer: self.render_producer.clone(),
             program: self,
         })
     }
@@ -326,7 +327,7 @@ impl ShaderProgram {
         F: FnOnce(&Self, &mut OpenGlContext) -> SimpleResult<R>,
     {
         // let mut guard = self.bind(context)?;
-        context.ensure_same(self.context_handle.get_context_id())?;
+        context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
         context
             .get_program_manager_mut()
@@ -336,10 +337,14 @@ impl ShaderProgram {
 }
 impl Drop for ShaderProgram {
     fn drop(&mut self) {
-        // Отправляем в очередь; даже если контекст сейчас активен,
-        // централизованное удаление в flush_deletions надежнее,
-        // так как без доступа к `native` мы не знаем, *какой именно* контекст сейчас current.
-        self.context_handle
-            .schedule_delete(OpenGlGarbage::Program(self.opengl_id));
+        let opengl_id = self.opengl_id.get();
+        self.render_producer.publish(Box::new(
+            move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                unsafe {
+                    gl::DeleteProgram(opengl_id);
+                }
+                Ok(())
+            },
+        ));
     }
 }
