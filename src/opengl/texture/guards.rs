@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 /// Защитник для выравнивания данных пикселя при распаковке
 pub struct PixelUnpackAlignmentGuard<'guard, 'native> {
     /// Связанный контекст OpenGL
-    context: &'guard OpenGlContext<'native>,
+    context: &'guard mut OpenGlContext<'native>,
     /// Предыдущее выравнивание данных пикселя
     previous: i32,
     /// Следующее выравнивание данных пикселя
@@ -19,7 +19,7 @@ pub struct PixelUnpackAlignmentGuard<'guard, 'native> {
 }
 impl<'guard, 'native> PixelUnpackAlignmentGuard<'guard, 'native> {
     pub(super) fn try_new(
-        context: &'guard OpenGlContext<'native>,
+        context: &'guard mut OpenGlContext<'native>,
         next: i32,
     ) -> SimpleResult<Self> {
         context.ensure_current()?;
@@ -43,6 +43,14 @@ impl<'guard, 'native> PixelUnpackAlignmentGuard<'guard, 'native> {
             context,
         })
     }
+
+    pub fn get_context(&self) -> &OpenGlContext<'native> {
+        self.context
+    }
+
+    pub fn get_context_mut(&mut self) -> &mut OpenGlContext<'native> {
+        self.context
+    }
 }
 impl Drop for PixelUnpackAlignmentGuard<'_, '_> {
     fn drop(&mut self) {
@@ -62,7 +70,7 @@ impl Drop for PixelUnpackAlignmentGuard<'_, '_> {
 /// Защитник для привязки текстуры
 pub struct TextureBindingGuard<'guard, 'native> {
     /// Связанный контекст OpenGL
-    context: &'guard OpenGlContext<'native>,
+    context: &'guard mut OpenGlContext<'native>,
     /// Назначение текстуры
     target: TextureTarget,
     /// Предыдущий идентификатор привязанной текстуры (может быть 0)
@@ -77,7 +85,7 @@ pub struct TextureBindingGuard<'guard, 'native> {
 
 impl<'guard, 'native> TextureBindingGuard<'guard, 'native> {
     pub(super) fn try_new(
-        context: &'guard OpenGlContext<'native>,
+        context: &'guard mut OpenGlContext<'native>,
         target: TextureTarget,
         next_id: NonZeroU32,
         next_unit: TextureUnit,
@@ -117,6 +125,14 @@ impl<'guard, 'native> TextureBindingGuard<'guard, 'native> {
             next_id: next_id_raw,
             binding_unit: next_unit_raw,
         })
+    }
+
+    pub fn get_context(&self) -> &OpenGlContext<'native> {
+        self.context
+    }
+
+    pub fn get_context_mut(&mut self) -> &mut OpenGlContext<'native> {
+        self.context
     }
 }
 impl Drop for TextureBindingGuard<'_, '_> {

@@ -19,7 +19,8 @@ impl OpenGlSceneCache {
     /// Создать кэш
     pub fn try_new(context: &OpenGlContext) -> SimpleResult<OpenGlSceneCache> {
         let white_pixel = Picture::try_new(1, 1, Some(Srgba::new(255, 255, 255, 255)))?;
-        let fallback_white_texture = RegularTexture::try_from_picture(context, &white_pixel)?;
+        let fallback_white_texture =
+            RegularTexture::try_from_picture(context.render_command_producer(), &white_pixel)?;
         Ok(Self {
             meshes: BTreeMap::new(),
             textures: BTreeMap::new(),
@@ -39,7 +40,8 @@ impl OpenGlSceneCache {
 
         for (tex_id, tex) in scene.iter_textures() {
             if !self.textures.contains_key(&tex_id) {
-                let gl_tex = RegularTexture::try_from_mip_mapped(context, tex)?;
+                let gl_tex =
+                    RegularTexture::try_from_mip_mapped(context.render_command_producer(), tex)?;
                 self.textures.insert(tex_id, gl_tex);
             }
         }

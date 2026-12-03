@@ -1,7 +1,8 @@
 //! Дескрипторы объектов OpenGL
 
 use super::shader::UniformMetadata;
-use getset::{CloneGetters, CopyGetters, Getters, MutGetters};
+use super::texture::TextureTarget;
+use getset::{CopyGetters, Getters, MutGetters};
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -44,6 +45,11 @@ handle_type!(
 handle_type!(
     /// Дескриптор шейдерной программы OpenGL
     ShaderProgramId
+);
+
+handle_type!(
+    /// Дескриптор текстуры OpenGL
+    TextureId
 );
 
 /// Таблица отображения дескриптора объекта приложения в дескриптор объекта OpenGL
@@ -99,11 +105,29 @@ pub struct ShaderProgramDescriptor {
     uniform_metadata: Arc<HashMap<String, UniformMetadata>>,
 }
 impl ShaderProgramDescriptor {
+    /// Создать новый дескриптор шейдерной программы
     pub fn new(opengl_id: NonZeroU32, uniform_metadata: HashMap<String, UniformMetadata>) -> Self {
         Self {
             opengl_id,
             uniform_metadata: Arc::new(uniform_metadata),
         }
+    }
+}
+
+/// Дескриптор текстуры в реестре контекста OpenGL
+#[derive(Debug, Clone, Copy, CopyGetters, PartialEq, Eq)]
+pub struct TextureDescriptor {
+    /// Идентификатор текстуры в OpenGL
+    #[getset(get_copy = "pub with_prefix")]
+    opengl_id: NonZeroU32,
+    /// Назначение текстуры (Texture2d, TextureCubeMap и т.д.)
+    #[getset(get_copy = "pub with_prefix")]
+    target: TextureTarget,
+}
+impl TextureDescriptor {
+    /// Создать новый дескриптор текстуры
+    pub fn new(opengl_id: NonZeroU32, target: TextureTarget) -> Self {
+        Self { opengl_id, target }
     }
 }
 
@@ -119,6 +143,8 @@ pub struct HandlersRegistry {
     /// Соответствие между дескрипторами шейдерных программ в приложении и в OpenGL
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     shader_programs_mapper: HandlersMapper<ShaderProgramId, ShaderProgramDescriptor>,
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    textures_mapper: HandlersMapper<TextureId, TextureDescriptor>,
 }
 impl HandlersRegistry {
     /// Создать реестр для контекста
@@ -127,6 +153,7 @@ impl HandlersRegistry {
             context_id,
             shaders_mapper: HandlersMapper::new(),
             shader_programs_mapper: HandlersMapper::new(),
+            textures_mapper: HandlersMapper::new(),
         }
     }
 }

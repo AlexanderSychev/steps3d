@@ -583,71 +583,43 @@ impl_gl_enum_traits!(
 );
 
 /// "Мастер" базовых настроек текстуры. Работает только для привязанной текстуры.
-#[derive(Debug)]
-pub struct BaseTextureParametersWizard<T: SupportsTextureParameters> {
+pub struct BaseTextureParametersWizard<'context, T: SupportsTextureParameters> {
     /// Назначение текстуры
     target: T,
-    /// Идентификатор текстуры в OpenGL
-    opengl_id: NonZeroU32,
-    /// Привязка к контексту OpenGL
-    render_producer: RenderQueueCommandProducer,
+    /// Контекст OpenGL
+    context: &'context OpenGlContext<'context>,
 }
-impl<T: SupportsTextureParameters> BaseTextureParametersWizard<T> {
+impl<'context, T: SupportsTextureParameters> BaseTextureParametersWizard<'context, T> {
     /// Создать новый мастер настройки текстуры
-    pub(super) fn new(context: &OpenGlContext, target: T, opengl_id: NonZeroU32) -> Self {
-        Self {
-            target,
-            opengl_id,
-            render_producer: context.render_command_producer(),
-        }
+    pub(super) fn new(context: &'context OpenGlContext, target: T) -> Self {
+        Self { target, context }
     }
 
     /// Применить параметр к текстуре
-    pub fn apply<P: ApplyTextureParameter<T>>(
-        &self,
-        context: &OpenGlContext,
-        parameter: P,
-    ) -> SimpleResult<()> {
-        context.ensure_same(self.render_producer.get_context_id())?;
-        context.ensure_current()?;
-
+    pub fn apply<P: ApplyTextureParameter<T>>(&self, parameter: P) -> SimpleResult<()> {
+        self.context.ensure_current()?;
         parameter.apply(self.target);
-
         Ok(())
     }
 }
 
 /// "Мастер" настроек текстуры с MIP-уровнями. Работает только для привязанной текстуры.
-#[derive(Debug)]
-pub struct MipmappedTextureParametersWizard<T: SupportsMipmaps> {
+pub struct MipmappedTextureParametersWizard<'context, T: SupportsMipmaps> {
     /// Назначение текстуры
     target: T,
-    /// Идентификатор текстуры в OpenGL
-    opengl_id: NonZeroU32,
-    /// Привязка к контексту OpenGL
-    render_producer: RenderQueueCommandProducer,
+    /// Контекст OpenGL
+    context: &'context OpenGlContext<'context>,
 }
-impl<T: SupportsMipmaps> MipmappedTextureParametersWizard<T> {
+impl<'context, T: SupportsMipmaps> MipmappedTextureParametersWizard<'context, T> {
     /// Создать новый мастер настройки текстуры
-    pub(super) fn new(context: &OpenGlContext, target: T, opengl_id: NonZeroU32) -> Self {
-        Self {
-            target,
-            opengl_id,
-            render_producer: context.render_command_producer(),
-        }
+    pub(super) fn new(context: &'context OpenGlContext, target: T) -> Self {
+        Self { target, context }
     }
 
     /// Применить параметр к текстуре
-    pub fn apply<P: ApplyTextureParameter<T>>(
-        &self,
-        context: &OpenGlContext,
-        parameter: P,
-    ) -> SimpleResult<()> {
-        context.ensure_same(self.render_producer.get_context_id())?;
-        context.ensure_current()?;
-
+    pub fn apply<P: ApplyTextureParameter<T>>(&self, parameter: P) -> SimpleResult<()> {
+        self.context.ensure_current()?;
         parameter.apply(self.target);
-
         Ok(())
     }
 }

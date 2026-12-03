@@ -218,7 +218,7 @@ fn main() -> SimpleResult<()> {
         opengl::ShaderProgram::try_new(context.render_command_producer(), &[vertex, fragment])
     }?;
 
-    // Чистим накопившийся "мусор"
+    // "Дергаем" очередь команд, чтобы шейдеры были загружены
     context.consume_commands()?;
 
     // Материал по-умолчанию
@@ -239,9 +239,6 @@ fn main() -> SimpleResult<()> {
     let mut frame_delta = app::FrameDelta::default();
     let mut event_pump = window.event_pump()?;
     'running: loop {
-        // Удаляем накопившийся "мусор" из контекста OpenGL
-        context.consume_commands()?;
-
         // Выход по "Escape"
         if input_state.is_key_pressed(Keycode::ESCAPE) {
             break 'running;
@@ -376,37 +373,41 @@ fn main() -> SimpleResult<()> {
 
         render_queue.sort_by_key(|(mat_id, mesh_id, _)| (*mat_id, *mesh_id));
 
-        // 2. Рисуем всю сцену за одну привязку шейдера и света
+        // 2. Планируем отрисовку сцены
         {
-            shader_program.with_bound(move |shader_guard| -> SimpleResult<()> {
-                shader_guard.set_uniform("ambient_color", &ambient_color)?;
-                opengl::GpuLight::upload_all(&gpu_lights, &mut *shader_guard)?;
-                shader_guard.set_uniform("diffuse_texture", &unit)?;
+            let _bound_shader =
+                shader_program.with_bound(move |shader_guard| -> SimpleResult<()> {
+                    shader_guard.set_uniform("ambient_color", &ambient_color)?;
+                    opengl::GpuLight::upload_all(&gpu_lights, &mut *shader_guard)?;
+                    shader_guard.set_uniform("diffuse_texture", &unit)?;
 
-                for (mat_id, mesh_id, model) in render_queue {
-                    let Some(gl_mesh) = opengl_cache.get_mesh(mesh_id) else {
-                        continue;
-                    };
-                    let material = mat_id
-                        .and_then(|id| scene.get_material(id))
-                        .unwrap_or(&default_material);
+                    for (mat_id, mesh_id, model) in render_queue {
+                        let Some(gl_mesh) = opengl_cache.get_mesh(mesh_id) else {
+                            continue;
+                        };
+                        let material = mat_id
+                            .and_then(|id| scene.get_material(id))
+                            .unwrap_or(&default_material);
 
-                    let mvp = view_projection * model;
-                    let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
-                    shader_guard.set_uniform("model", &model)?;
-                    shader_guard.set_uniform("model_view_projection", &mvp)?;
-                    shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
-                    shader_guard.set_uniform("object_color", &material.base_color)?;
+                        let mvp = view_projection * model;
+                        let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
+                        shader_guard.set_uniform("model", &model)?;
+                        shader_guard.set_uniform("model_view_projection", &mvp)?;
+                        shader_guard.set_uniform("normal_matrix", &normal_matrix)?;
+                        shader_guard.set_uniform("object_color", &material.base_color)?;
 
-                    let texture = opengl_cache.get_texture_or_fallback(material.diffuse_texture);
-                    let _tex_guard = texture.bind(shader_guard.get_context(), unit)?;
+                        let texture =
+                            opengl_cache.get_texture_or_fallback(material.diffuse_texture);
+                        let _bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
+                        gl_mesh.draw(_bound_texture.get_context(), None)?;
+                    }
 
-                    gl_mesh.draw(shader_guard.get_context(), None)?;
-                }
-
-                Ok(())
-            });
+                    Ok(())
+                });
         }
+
+        // Обрабатываем накопленные команды
+        context.consume_commands()?;
 
         // Меняем местами буферы окна (это следует делать в самом конце отрисовки)
         window.swap_buffers();
