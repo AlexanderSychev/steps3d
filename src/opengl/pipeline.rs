@@ -14,7 +14,7 @@ use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeCont
 use glam::{Mat3, Mat4, Vec3};
 use palette::{LinSrgba, Srgba};
 use simple_error::{SimpleResult, simple_error};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// Снимок данных одной сетки для отрисовки в кадре
 struct RenderItemSnapshot {
@@ -32,6 +32,21 @@ struct RenderItemSnapshot {
     base_color: Srgba<u8>,
 }
 
+/// Настройки рендеринга
+#[derive(Debug, Clone, Copy)]
+struct RenderSettings {
+    /// Цвет фонового (рассеянного) освещения
+    ambient_color: Vec3,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            ambient_color: Vec3::new(0.05, 0.05, 0.08),
+        }
+    }
+}
+
 /// Главный конвеер рендеринга
 pub struct RenderPipeline {
     /// Состояние инициализации
@@ -42,8 +57,8 @@ pub struct RenderPipeline {
     shader_program: ShaderProgram,
     /// Кэш сцены
     scene_cache: Arc<Mutex<OpenGlSceneCache>>,
-    /// Цвет фонового (рассеянного) освещения
-    ambient_color: Vec3,
+    /// Потокобезопасные настройки рендера
+    settings: RwLock<RenderSettings>,
     /// Материал по умолчанию (для узлов без назначенного материала)
     default_material: Material,
 }
@@ -129,7 +144,7 @@ impl RenderPipeline {
             render_producer,
             shader_program,
             scene_cache,
-            ambient_color: Vec3::new(0.05, 0.05, 0.08),
+            settings: RwLock::new(RenderSettings::default()),
             default_material: Material::default(),
         })
     }
@@ -151,9 +166,35 @@ impl RenderPipeline {
             })
     }
 
-    /// Изменить цвет фонового (рассеянного) освещения
-    pub fn set_ambient_color(&mut self, color: Vec3) {
-        self.ambient_color = color;
+    /// Изменить цвет фонового (рассеянного) освещения из любого потока
+    pub fn set_ambient_color(&self, color: Vec3) -> SimpleResult<()> {
+        let mut settings = self
+            .settings
+            .write()
+            .map_err(|_| simple_error!("Render settings lock poisoned"))?;
+        settings.ambient_color = color;
+        Ok(())
+    }
+
+    /// Получить текущий цвет фонового (рассеянного) освещения
+    pub fn get_ambient_color(&self) -> SimpleResult<Vec3> {
+        let settings = self
+            .settings
+            .read()
+            .map_err(|_| simple_error!("Render settings lock poisoned"))?;
+        Ok(settings.ambient_color)
+    }
+
+    /// Изменить цвет очистки экрана (фона) из любого потока
+    pub fn set_background_color(
+        &self,
+        color: LinSrgba<f32>,
+    ) -> RenderTaskHandle<SimpleResult<()>> {
+        self.render_producer
+            .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                context.get_color_frame_buffer_mut().set_clear_value(color);
+                Ok(())
+            })
     }
 
     /// Поставить в очередь полную отрисовку кадра сцены
@@ -208,7 +249,7 @@ impl RenderPipeline {
             })
             .collect();
 
-        let ambient_color = self.ambient_color;
+        let ambient_color = self.get_ambient_color()?;
         let cache_for_frame = Arc::clone(&self.scene_cache);
 
         // Ставим весь проход кадра в очередь как единую команду
