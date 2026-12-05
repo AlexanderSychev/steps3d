@@ -1,15 +1,9 @@
 use glam::Vec3;
-use simple_error::SimpleResult;
+use simple_error::{simple_error, SimpleResult};
 
 mod app;
-mod canvas;
-mod color;
-mod geometry;
 mod graphics;
-mod light;
-mod logger;
 mod opengl;
-mod ray_tracing;
 mod scripting;
 mod sdl;
 
@@ -124,6 +118,19 @@ fn create_scene(
     Ok((scene, camera_node_id, cube_node_id))
 }
 
+/// Инициализация логгера
+pub fn init_logger() -> SimpleResult<()> {
+    use simplelog::{ColorChoice, ConfigBuilder, LevelFilter, TermLogger, TerminalMode};
+    let config = ConfigBuilder::new().set_time_format_rfc3339().build();
+    TermLogger::init(
+        LevelFilter::Trace,
+        config,
+        TerminalMode::Mixed,
+        ColorChoice::Auto,
+    )
+    .map_err(|err| simple_error!(err.to_string()))
+}
+
 fn main() -> SimpleResult<()> {
     use sdl2::event::{Event, WindowEvent};
     use sdl2::keyboard::Keycode;
@@ -131,7 +138,7 @@ fn main() -> SimpleResult<()> {
     use std::sync::{Arc, RwLock};
     use std::time::{Duration, Instant};
 
-    logger::init_logger()?;
+    init_logger()?;
 
     const WIDTH: u32 = 1024;
     const HEIGHT: u32 = 768;
