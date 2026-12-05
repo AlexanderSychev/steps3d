@@ -230,9 +230,14 @@ impl Scene {
         self.textures.iter()
     }
 
-    /// Получить текстуру по дескриптору
+    /// Получить текстуру по дескриптору для чтения
     pub fn get_texture(&self, texture_id: TextureId) -> Option<&MipMappedTexture> {
         self.textures.get(texture_id)
+    }
+
+    /// Получить текстуру по дескриптору для записи
+    pub fn get_texture_mut(&mut self, texture_id: TextureId) -> Option<&mut MipMappedTexture> {
+        self.textures.get_mut(texture_id)
     }
 
     // -- Материалы --

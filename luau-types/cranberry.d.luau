@@ -1,8 +1,5 @@
 -- types/cranberry.d.luau
 
-declare extern type TextureId with
-end
-
 --[[ Трехмерный вектор ]]
 export type Vector3D = {
   --[[ Координата по оси X ]]
@@ -12,6 +9,32 @@ export type Vector3D = {
   --[[ Координата по оси Z ]]
   z: number,
 }
+
+--[[ Цвет ]]
+declare extern type Color with
+  --[[ Красная компонента (целое число от 0 до 255) ]]
+  red: number
+  --[[ Зеленая компонента (целое число от 0 до 255) ]]
+  green: number
+  --[[ Синяя компонента (целое число от 0 до 255) ]]
+  blue: number
+  --[[ Альфа-компонента (целое число от 0 до 255) ]]
+  alpha: number
+end
+
+--[[ Текстура (с MIP-уровнями) ]]
+declare extern type Texture with
+  --[[ Ширина текстуры в пикселях. Только для чтения. ]]
+  width: number
+  --[[ Высота текстуры в пикселях. Только для чтения. ]]
+  height: number
+  --[[ Количество пикселей. Только для чтения. ]]
+  pixels_count: number
+  --[[ Количество MIP-уровней. Только для чтения. ]]
+  mip_levels_count: number
+  --[[ Перекрасить пиксель текстуры. Вызовет перерасчет MIP-уровней. ]]--
+  function set_pixel(self, x: number, y: number, color: Color): ()
+end
 
 --[[ Узел сцены ]]
 declare extern type SceneNode with
@@ -87,25 +110,32 @@ export type Cranberry = {
 	wait: (seconds: number) -> (),
   --[[
     Задать фоновое освещение
-    @param r Красная компонента (целое число от 0 до 255)
-    @param g Зеленая компонента (целое число от 0 до 255)
-    @param b Синяя компонента (целое число от 0 до 255)
+    @param color Цвет
   ]]
-	set_ambient_color: (r: number, g: number, b: number) -> (),
+	set_ambient_color: (color: Color) -> (),
   --[[
     Загрузить текстуру из файла
     @param path Путь до файла текстуры
     @return Идентификатор загруженной текстуры
   ]]
-	load_texture: (path: string) -> TextureId,
+	load_texture: (path: string) -> Texture,
   --[[
     Создать куб в сцене
-    @param [text] Идентификатор текстуры
-    @param r Красная компонента цвета куба (целое число от 0 до 255)
-    @param g Зеленая компонента цвета куба (целое число от 0 до 255)
-    @param b Синяя компонента цвета куба (целое число от 0 до 255)
+    @param text Идентификатор текстуры (необязательный)
+    @param color Цвет куба (необязательный)
   ]]
-	spawn_cube: (texture: TextureId?, r: number?, g: number?, b: number?) -> SceneNode,
+	spawn_cube: (texture: Texture?, color: Color?) -> SceneNode,
+  --[[ Статические методы "Color" ]]
+  Color: {
+    --[[
+      Статический метод-конструктор
+      @param red Красная компонента (целое число от 0 до 255)
+      @param green Зеленая компонента (целое число от 0 до 255)
+      @param blue Синяя компонента (целое число от 0 до 255)
+      @param alpha Альфа-компонента (целое число от 0 до 255). Необязательно, по умолчанию 255.
+    ]]
+    create: (red: number, green: number, blue: number, alpha: number?) -> Color
+  }
 }
 
 --[[ API движка ]]

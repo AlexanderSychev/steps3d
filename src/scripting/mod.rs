@@ -1,14 +1,19 @@
 //! Интеграция LuaU-скриптов
 
-mod lua_node;
+mod lua_color;
 mod lua_input_state;
+mod lua_node;
 mod lua_texture;
+
+use lua_color::LuaColor;
 use lua_node::*;
+use lua_texture::LuaTexture;
 
 use crate::graphics::{MipMappedTexture, Scene};
 use crate::opengl::RenderPipeline;
 use glam::Vec3;
 use mlua::{Lua, Result as LuaResult};
+use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -87,7 +92,7 @@ async fn run_luau_vm(
     renderer: Arc<RenderPipeline>,
     script_source: &str,
 ) -> LuaResult<()> {
-    use crate::graphics::{Material, Mesh, TextureId};
+    use crate::graphics::{Material, Mesh};
     use palette::Srgba;
 
     let lua = Lua::new();
@@ -106,9 +111,10 @@ async fn run_luau_vm(
     let renderer_ambient = Arc::clone(&renderer);
     cranberry.set(
         "set_ambient_color",
-        lua.create_function(move |_, (r, g, b): (f32, f32, f32)| {
+        lua.create_function(move |_, color: LuaColor| {
+            let color: LinSrgba<f32> = Srgba::<u8>::from(color).into_linear();
             renderer_ambient
-                .set_ambient_color(Vec3::new(r, g, b))
+                .set_ambient_color(Vec3::new(color.red, color.green, color.blue))
                 .map_err(|e| mlua::Error::external(e.to_string()))
         })?,
     )?;
@@ -139,7 +145,7 @@ async fn run_luau_vm(
                         .map_err(|e| mlua::Error::external(e.to_string()))?;
                     id
                 };
-                Ok(tex_id)
+                Ok(LuaTexture::new(tex_id, Arc::clone(&scene)))
             }
         })?,
     )?;
@@ -150,25 +156,18 @@ async fn run_luau_vm(
     cranberry.set(
         "spawn_cube",
         lua.create_function(
-            move |_,
-                  (texture_id, r, g, b): (
-                Option<TextureId>,
-                Option<u8>,
-                Option<u8>,
-                Option<u8>,
-            )| {
+            move |_, (texture, color): (Option<LuaTexture>, Option<LuaColor>)| {
                 let mut scene_guard = scene_cube
                     .write()
                     .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
 
+                let base_color = color
+                    .map(|color| Srgba::<u8>::from(color))
+                    .unwrap_or(Srgba::new(255, 255, 255, 255));
+
                 let material = Material {
-                    diffuse_texture: texture_id,
-                    base_color: Srgba::new(
-                        r.unwrap_or(255),
-                        g.unwrap_or(255),
-                        b.unwrap_or(255),
-                        255,
-                    ),
+                    diffuse_texture: texture.map(|t| t.get_id()),
+                    base_color,
                     ..Default::default()
                 };
                 let mat_id = scene_guard.register_material(material);
@@ -187,6 +186,17 @@ async fn run_luau_vm(
             },
         )?,
     )?;
+
+    let color_subtable = lua.create_table()?;
+    color_subtable.set(
+        "create",
+        lua.create_function(
+            |_, (red, gren, blue, maybe_alpha): (u8, u8, u8, Option<u8>)| {
+                Ok(LuaColor::new(red, gren, blue, maybe_alpha))
+            },
+        )?,
+    )?;
+    cranberry.set("Color", color_subtable)?;
 
     // Регистрируем модуль и в globals, и в package.loaded (для работы require("cranberry"))
     // Регистрируем модуль в глобальной области видимости Luau

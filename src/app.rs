@@ -1,7 +1,7 @@
-use std::time::Instant;
-use crate::graphics::{Scene, NodeId};
+use crate::graphics::{NodeId, Scene};
+use getset::{CopyGetters, Getters, MutGetters};
 use std::sync::{Arc, RwLock};
-use getset::{Getters, MutGetters, CopyGetters};
+use std::time::Instant;
 
 /// Общее состояние приложения
 #[derive(Getters, MutGetters, CopyGetters)]

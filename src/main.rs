@@ -1,5 +1,5 @@
 use glam::Vec3;
-use simple_error::{simple_error, SimpleResult};
+use simple_error::{SimpleResult, simple_error};
 
 mod app;
 mod graphics;
@@ -180,11 +180,8 @@ fn main() -> SimpleResult<()> {
     // Запускаем фоновый поток с Luau + Tokio
     let script_source = std::fs::read_to_string("./resources/scripts/mail.luau")
         .map_err(|err| simple_error!("Failed to load main.luau: {err}"))?;
-    let script_worker = scripting::spawn_script_engine(
-        Arc::clone(&scene),
-        Arc::clone(&renderer),
-        script_source,
-    )?;
+    let script_worker =
+        scripting::spawn_script_engine(Arc::clone(&scene), Arc::clone(&renderer), script_source)?;
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
     let mut frame_delta = app::FrameDelta::default();

@@ -6,7 +6,7 @@ use glam::Vec3;
 use mlua::{Error, UserData, UserDataMethods};
 use std::sync::{Arc, RwLock};
 
-/// Обёртка над узлом сцены для использования в Lua-скриптах
+/// Luau-обёртка над узлом сцены
 #[derive(Debug, Clone)]
 pub struct LuaNode {
     /// Идентификатор узла
