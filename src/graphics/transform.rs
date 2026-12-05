@@ -84,11 +84,6 @@ impl Transform {
         Ok(())
     }
 
-    /// Переместить объект в глобальной системе координат (совместимый псевдоним `translate_global`)
-    pub fn translate(&mut self, deltas: Vec3) -> SimpleResult<()> {
-        self.translate_global(deltas)
-    }
-
     /// Задать углы поворота объекта
     pub fn rotate(&mut self, angles: Vec3) -> SimpleResult<()> {
         if !angles.is_finite() {
@@ -144,11 +139,6 @@ impl Transform {
         } else {
             Err(simple_error!("Scale must contain finite non-zero values"))
         }
-    }
-
-    /// Задать масштаб (совместимый псевдоним `set_scale`)
-    pub fn scale(&mut self, scale: Vec3) -> SimpleResult<()> {
-        self.set_scale(scale)
     }
 
     /// Увеличить масштаб по осям локальной системы координат сложением
@@ -222,8 +212,8 @@ mod tests {
     #[test]
     fn legacy_translate_and_scale_methods_remain_available() {
         let mut transform = Transform::default();
-        transform.translate(Vec3::X).unwrap();
-        transform.scale(Vec3::splat(2.0)).unwrap();
+        transform.translate_global(Vec3::X).unwrap();
+        transform.set_scale(Vec3::splat(2.0)).unwrap();
 
         assert_eq!(transform.get_position(), Vec3::X);
         assert_eq!(

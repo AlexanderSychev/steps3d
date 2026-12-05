@@ -186,10 +186,7 @@ impl RenderPipeline {
     }
 
     /// Изменить цвет очистки экрана (фона) из любого потока
-    pub fn set_background_color(
-        &self,
-        color: LinSrgba<f32>,
-    ) -> RenderTaskHandle<SimpleResult<()>> {
+    pub fn set_background_color(&self, color: LinSrgba<f32>) -> RenderTaskHandle<SimpleResult<()>> {
         self.render_producer
             .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
                 context.get_color_frame_buffer_mut().set_clear_value(color);

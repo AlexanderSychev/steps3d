@@ -10,6 +10,7 @@ mod light;
 mod logger;
 mod opengl;
 mod ray_tracing;
+mod scripting;
 mod sdl;
 
 /// Создать демонстрационную сцену
@@ -126,6 +127,8 @@ fn create_scene(
 fn main() -> SimpleResult<()> {
     use sdl2::event::{Event, WindowEvent};
     use sdl2::keyboard::Keycode;
+    use simple_error::simple_error;
+    use std::sync::{Arc, RwLock};
     use std::time::{Duration, Instant};
 
     logger::init_logger()?;
@@ -135,7 +138,8 @@ fn main() -> SimpleResult<()> {
     let background_color: palette::LinSrgba<f32> =
         palette::Srgba::<u8>::new(77, 50, 140, 255).into_linear();
 
-    let (mut scene, camera_node_id, cube_node_id) = create_scene(WIDTH, HEIGHT)?;
+    let (scene, camera_node_id, cube_node_id) = create_scene(WIDTH, HEIGHT)?;
+    let scene = Arc::new(RwLock::new(scene));
 
     // Начальная инициализация
     let window = sdl::SdlGlWindow::try_new("Steps 3D - OpenGL", WIDTH, HEIGHT)?;
@@ -152,18 +156,33 @@ fn main() -> SimpleResult<()> {
     let mut context = opengl::OpenGlContext::try_new(&window)?;
 
     // Инициализация рендерера и первичной сцены
-    let renderer = opengl::RenderPipeline::try_new(
+    let renderer = Arc::new(opengl::RenderPipeline::try_new(
         context.render_command_producer(),
         WIDTH,
         HEIGHT,
         background_color,
-    )?;
-    renderer.sync_scene(&scene)?;
+    )?);
+    {
+        let scene_guard = scene
+            .read()
+            .map_err(|_| simple_error!("Scene lock poisoned"))?;
+        renderer.sync_scene(&scene_guard)?;
+    }
     context.consume_commands()?;
+
+    // Запускаем фоновый поток с Luau + Tokio
+    let script_source = std::fs::read_to_string("./resources/scripts/mail.luau")
+        .map_err(|err| simple_error!("Failed to load main.luau: {err}"))?;
+    let script_worker = scripting::spawn_script_engine(
+        Arc::clone(&scene),
+        Arc::clone(&renderer),
+        script_source,
+    )?;
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
     let mut frame_delta = app::FrameDelta::default();
     let mut event_pump = window.event_pump()?;
+
     'running: loop {
         // Выход по "Escape"
         if input_state.is_key_pressed(Keycode::ESCAPE) {
@@ -173,55 +192,66 @@ fn main() -> SimpleResult<()> {
         let frame_start = Instant::now();
         let dt = frame_delta.get_delta();
 
-        if let Some(cube_node) = scene.get_node_mut(cube_node_id) {
-            cube_node
-                .local_transform
-                .turn(glam::Vec3::new(0.5 * dt, 0.8 * dt, 0.0))?;
-        }
+        // 1. Обновление трансформаций сцены из главного потока (короткая блокировка write)
+        {
+            let mut scene_guard = scene
+                .write()
+                .map_err(|_| simple_error!("Scene lock poisoned"))?;
 
-        if mouse_captured {
-            let mouse_delta = input_state.get_mouse_position_relative();
-            if mouse_delta != glam::IVec2::ZERO {
-                camera_yaw += (mouse_delta.x as f32) * MOUSE_SENSITIVITY;
-                camera_pitch = (camera_pitch + (mouse_delta.y as f32) * MOUSE_SENSITIVITY)
-                    .clamp(-MAX_PITCH, MAX_PITCH);
+            if let Some(cube_node) = scene_guard.get_node_mut(cube_node_id) {
+                cube_node
+                    .local_transform
+                    .turn(glam::Vec3::new(0.5 * dt, 0.8 * dt, 0.0))?;
+            }
 
-                if let Some(camera_node) = scene.get_node_mut(camera_node_id) {
-                    camera_node.local_transform.rotate(Vec3::new(
-                        -camera_pitch,
-                        -camera_yaw,
-                        0.0,
-                    ))?;
+            if mouse_captured {
+                let mouse_delta = input_state.get_mouse_position_relative();
+                if mouse_delta != glam::IVec2::ZERO {
+                    camera_yaw += (mouse_delta.x as f32) * MOUSE_SENSITIVITY;
+                    camera_pitch = (camera_pitch + (mouse_delta.y as f32) * MOUSE_SENSITIVITY)
+                        .clamp(-MAX_PITCH, MAX_PITCH);
+
+                    if let Some(camera_node) = scene_guard.get_node_mut(camera_node_id) {
+                        camera_node.local_transform.rotate(Vec3::new(
+                            -camera_pitch,
+                            -camera_yaw,
+                            0.0,
+                        ))?;
+                    }
                 }
             }
-        }
-        if let Some(camera) = scene.get_node_mut(camera_node_id) {
-            let mut camera_move_deltas = Vec3::ZERO;
-            let move_factor = 5.0 * dt;
-            if input_state.is_key_pressed(Keycode::W) {
-                camera_move_deltas.z += move_factor;
-            }
-            if input_state.is_key_pressed(Keycode::S) {
-                camera_move_deltas.z -= move_factor;
-            }
-            if input_state.is_key_pressed(Keycode::A) {
-                camera_move_deltas.x -= move_factor;
-            }
-            if input_state.is_key_pressed(Keycode::D) {
-                camera_move_deltas.x += move_factor;
-            }
-            if input_state.is_key_pressed(Keycode::SPACE) {
-                camera_move_deltas.y += move_factor;
-            }
-            if input_state.is_key_pressed(Keycode::LSHIFT) {
-                camera_move_deltas.y -= move_factor;
-            }
-            if camera_move_deltas != Vec3::ZERO {
-                camera.local_transform.translate_local(camera_move_deltas)?;
-            }
-        }
-        scene.update_world_matrices();
 
+            if let Some(camera) = scene_guard.get_node_mut(camera_node_id) {
+                let mut camera_move_deltas = Vec3::ZERO;
+                let move_factor = 5.0 * dt;
+                if input_state.is_key_pressed(Keycode::W) {
+                    camera_move_deltas.z += move_factor;
+                }
+                if input_state.is_key_pressed(Keycode::S) {
+                    camera_move_deltas.z -= move_factor;
+                }
+                if input_state.is_key_pressed(Keycode::A) {
+                    camera_move_deltas.x -= move_factor;
+                }
+                if input_state.is_key_pressed(Keycode::D) {
+                    camera_move_deltas.x += move_factor;
+                }
+                if input_state.is_key_pressed(Keycode::SPACE) {
+                    camera_move_deltas.y += move_factor;
+                }
+                if input_state.is_key_pressed(Keycode::LSHIFT) {
+                    camera_move_deltas.y -= move_factor;
+                }
+                if camera_move_deltas != Vec3::ZERO {
+                    camera.local_transform.translate_local(camera_move_deltas)?;
+                }
+            }
+
+            // Пересчитываем мировые матрицы (включая изменения, внесённые Luau-скриптами)
+            scene_guard.update_world_matrices();
+        }
+
+        // 2. Обработка событий окна
         input_state.begin_frame();
         for event in event_pump.poll_iter() {
             input_state.refresh_by(&event);
@@ -251,13 +281,16 @@ fn main() -> SimpleResult<()> {
                         && height > 0
                     {
                         renderer.resize(width, height);
-                        if let Some(camera) = scene.get_camera_mut(camera_node_id) {
+                        let mut scene_guard = scene
+                            .write()
+                            .map_err(|_| simple_error!("Scene lock poisoned"))?;
+                        if let Some(camera) = scene_guard.get_camera_mut(camera_node_id) {
                             use graphics::{FieldOfViewKeepAxis, Viewport};
                             let viewport = Viewport::try_new(width, height, None, None)?;
                             camera
                                 .get_field_of_view_mut()
                                 .set_viewport(viewport, Some(FieldOfViewKeepAxis::KeepY))?;
-                            scene.update_world_matrices();
+                            scene_guard.update_world_matrices();
                         }
                     }
                 }
@@ -265,8 +298,15 @@ fn main() -> SimpleResult<()> {
             }
         }
 
-        // Отрисовка кадра:
-        let frame_handle = renderer.render(&scene, camera_node_id)?;
+        // 3. Постановка кадра в очередь (короткая блокировка read)
+        let frame_handle = {
+            let scene_guard = scene
+                .read()
+                .map_err(|_| simple_error!("Scene lock poisoned"))?;
+            renderer.render(&scene_guard, camera_node_id)?
+        };
+
+        // 4. Исполнение очереди OpenGL и показ кадра (без удержания блокировок!)
         context.consume_commands()?;
         if let Some(Err(err)) = frame_handle.try_get() {
             return Err(err.clone());
@@ -281,6 +321,16 @@ fn main() -> SimpleResult<()> {
 
         frame_delta.tick();
     }
+
+    // Корректное завершение (Graceful Shutdown):
+    // 1. Останавливаем Luau + Tokio и ждём освобождения их ссылок на renderer и scene
+    script_worker.shutdown();
+
+    // 2. Удаляем renderer и scene, чтобы их Drop отправил команды очистки в RenderQueue
+    drop(renderer);
+    drop(scene);
+
+    // 3. Выполняем финальную очистку всех нативных ресурсов в активном контексте OpenGL
     context.consume_commands()?;
 
     Ok(())
