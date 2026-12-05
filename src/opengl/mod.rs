@@ -20,6 +20,7 @@ mod texture;
 mod typings;
 mod version;
 mod viewport;
+mod pipeline;
 
 pub use blend::*;
 pub use buffer_object::*;
@@ -38,3 +39,4 @@ pub use stencil_and_depth::*;
 pub use texture::*;
 pub use version::*;
 pub use viewport::*;
+pub use pipeline::*;

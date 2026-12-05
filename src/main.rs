@@ -123,16 +123,6 @@ fn create_scene(
     Ok((scene, camera_node_id, cube_node_id))
 }
 
-// Структура с данными одного объекта для отрисовки (полностью владеет данными, без ссылок!)
-struct RenderItem {
-    mesh_id: graphics::MeshId,
-    texture_id: Option<graphics::TextureId>,
-    model: glam::Mat4,
-    mvp: glam::Mat4,
-    normal_matrix: glam::Mat3,
-    base_color: palette::Srgba<u8>,
-}
-
 fn main() -> SimpleResult<()> {
     use sdl2::event::{Event, WindowEvent};
     use sdl2::keyboard::Keycode;
@@ -180,73 +170,15 @@ fn main() -> SimpleResult<()> {
         log::warn!("OpenGL debug output is not supported by this context");
     }
 
-    // Отдельно включить отсечение и задать параметры лицевых граней.
-    {
-        let faces_manager = context.get_faces_manager_mut();
-        faces_manager.set_direction(opengl::FrontFaceDirection::Clockwise);
-        faces_manager.set_mode(opengl::CullFaceMode::Back);
-    }
-
-    context
-        .get_capability_manager_mut()
-        .enable(opengl::Capability::DepthTest);
-    context
-        .get_capability_manager_mut()
-        .enable(opengl::Capability::CullFace);
-    context
-        .get_capability_manager_mut()
-        .enable(opengl::Capability::Multisample);
-
-    // Инициализировать настройки буферов кадра.
-    context
-        .get_color_frame_buffer_mut()
-        .set_clear_value(background_color);
-
-    context
-        .get_frame_buffer_cleaner()
-        .clean(&context, Some(&[opengl::FrameBufferType::ColorBuffer]))?;
-
-    context.get_viewport_manager_mut().resize(WIDTH, HEIGHT)?;
-    context.get_errors_manager().check_errors()?;
-
-    // Создаем шейдерную программу
-    let shader_program = {
-        let vertex = opengl::Shader::try_new_from_file(
-            context.render_command_producer(),
-            opengl::ShaderType::VertexShader,
-            "./resources/shaders/lambert/vertex.glsl",
-        )?;
-        let fragment = opengl::Shader::try_new_from_file(
-            context.render_command_producer(),
-            opengl::ShaderType::FragmentShader,
-            "./resources/shaders/lambert/fragment.glsl",
-        )?;
-        opengl::ShaderProgram::try_new(context.render_command_producer(), &[vertex, fragment])
-    }?;
-
-    // Создаем OpenGL-кэш сцены
-    use std::sync::{Arc, Mutex};
-    let mut opengl_cache = Arc::new(Mutex::new(opengl::OpenGlSceneCache::try_new(
+    // Инициализация рендерера и первичной сцены
+    let renderer = opengl::RenderPipeline::try_new(
         context.render_command_producer(),
-    )?));
-    opengl_cache.lock().unwrap().sync(&scene)?;
-
-    // "Дергаем" очередь команд, чтобы шейдеры и сцена были загружены
+        WIDTH,
+        HEIGHT,
+        background_color,
+    )?;
+    renderer.sync_scene(&scene)?;
     context.consume_commands()?;
-
-    // Материал по-умолчанию
-    let default_material = graphics::Material::default();
-
-    // Фоновой цвет
-    let ambient_color = glam::Vec3::new(0.05, 0.05, 0.08);
-
-    // Вычисление матрицы "вид-проекция"
-    let compute_view_projection = |scene: &graphics::Scene| -> SimpleResult<glam::Mat4> {
-        let view = scene.get_camera_view_matrix(camera_node_id)?;
-        let projection = scene.get_camera_projection_matrix(camera_node_id)?;
-        Ok(projection * view)
-    };
-    let mut view_projection = compute_view_projection(&scene)?;
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
     let mut frame_delta = app::FrameDelta::default();
@@ -266,7 +198,6 @@ fn main() -> SimpleResult<()> {
                 .turn(glam::Vec3::new(0.5 * dt, 0.8 * dt, 0.0))?;
         }
 
-        let mut camera_moved = false;
         if mouse_captured {
             let mouse_delta = input_state.get_mouse_position_relative();
             if mouse_delta != glam::IVec2::ZERO {
@@ -280,7 +211,6 @@ fn main() -> SimpleResult<()> {
                         -camera_yaw,
                         0.0,
                     ))?;
-                    camera_moved = true;
                 }
             }
         }
@@ -307,14 +237,9 @@ fn main() -> SimpleResult<()> {
             }
             if camera_move_deltas != Vec3::ZERO {
                 camera.local_transform.translate_local(camera_move_deltas)?;
-                camera_moved = true;
             }
         }
-
         scene.update_world_matrices();
-        if camera_moved {
-            view_projection = compute_view_projection(&scene)?;
-        }
 
         input_state.begin_frame();
         for event in event_pump.poll_iter() {
@@ -344,7 +269,7 @@ fn main() -> SimpleResult<()> {
                         && width > 0
                         && height > 0
                     {
-                        context.get_viewport_manager_mut().resize(width, height)?;
+                        renderer.resize(width, height);
                         if let Some(camera) = scene.get_camera_mut(camera_node_id) {
                             use graphics::{FieldOfViewKeepAxis, Viewport};
                             let viewport = Viewport::try_new(width, height, None, None)?;
@@ -352,7 +277,6 @@ fn main() -> SimpleResult<()> {
                                 .get_field_of_view_mut()
                                 .set_viewport(viewport, Some(FieldOfViewKeepAxis::KeepY))?;
                             scene.update_world_matrices();
-                            view_projection = compute_view_projection(&scene)?;
                         }
                     }
                 }
@@ -360,93 +284,12 @@ fn main() -> SimpleResult<()> {
             }
         }
 
-        // Очищаем экран
-        context.get_frame_buffer_cleaner().clean(
-            &context,
-            Some(&[
-                opengl::FrameBufferType::ColorBuffer,
-                opengl::FrameBufferType::DepthBuffer,
-            ]),
-        )?;
-
-        let gpu_lights = opengl::GpuLight::collect_from_scene(&scene);
-        let unit = opengl::TextureUnit::from_index(0).unwrap();
-
-        // 1. Собираем и сортируем очередь отрисовки
-        let mut raw_queue: Vec<(Option<graphics::MaterialId>, graphics::MeshId, glam::Mat4)> =
-            scene
-                .iter()
-                .filter_map(|(_, node)| match node.get_content() {
-                    graphics::SceneNodeContent::Mesh(mesh_id, mat_id) => {
-                        Some((mat_id, mesh_id, node.get_world_matrix()))
-                    }
-                    _ => None,
-                })
-                .collect();
-
-        raw_queue.sort_by_key(|(mat_id, mesh_id, _)| (*mat_id, *mesh_id));
-
-        // Разрешаем материалы и матрицы до отправки замыкания в очередь OpenGL
-        let render_items: Vec<RenderItem> = raw_queue
-            .into_iter()
-            .map(|(mat_id, mesh_id, model)| {
-                let material = mat_id
-                    .and_then(|id| scene.get_material(id))
-                    .unwrap_or(&default_material);
-                let mvp = view_projection * model;
-                let normal_matrix = glam::Mat3::from_mat4(model).inverse().transpose();
-
-                RenderItem {
-                    mesh_id,
-                    texture_id: material.diffuse_texture,
-                    model,
-                    mvp,
-                    normal_matrix,
-                    base_color: material.base_color,
-                }
-            })
-            .collect();
-
-        let cache_for_frame = Arc::clone(&opengl_cache);
-
-        // 2. Планируем отрисовку сцены
-        // 2. Планируем отрисовку сцены (замыкание теперь строго 'static + Send!)
-        let render_handle = shader_program.with_bound(move |shader_guard| -> SimpleResult<()> {
-            shader_guard.set_uniform("ambient_color", &ambient_color)?;
-            opengl::GpuLight::upload_all(&gpu_lights, shader_guard)?;
-            shader_guard.set_uniform("diffuse_texture", &unit)?;
-
-            let cache = cache_for_frame
-                .lock()
-                .map_err(|_| simple_error::simple_error!("Scene cache mutex poisoned"))?;
-
-            for item in render_items {
-                let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
-                    continue;
-                };
-
-                shader_guard.set_uniform("model", &item.model)?;
-                shader_guard.set_uniform("model_view_projection", &item.mvp)?;
-                shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
-                shader_guard.set_uniform("object_color", &item.base_color)?;
-
-                let texture = cache.get_texture_or_fallback(item.texture_id);
-                let bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
-                gl_mesh.draw(bound_texture.get_context(), None)?;
-            }
-
-            Ok(())
-        });
-
-        // Обрабатываем накопленные команды
+        // Отрисовка кадра:
+        let frame_handle = renderer.render(&scene, camera_node_id)?;
         context.consume_commands()?;
-
-        // Проверяем, не упала ли отрисовка кадра с ошибкой OpenGL
-        if let Some(Err(err)) = render_handle.try_get() {
+        if let Some(Err(err)) = frame_handle.try_get() {
             return Err(err.clone());
         }
-
-        // Меняем местами буферы окна (это следует делать в самом конце отрисовки)
         window.swap_buffers();
 
         // Удерживаем частоту 60 кадров в секунду

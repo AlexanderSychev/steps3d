@@ -1,0 +1,228 @@
+//! Конвейер отрисовки: набор шейдеров, привязка буферов и состояние OpenGL
+
+use super::shader::{ShaderProgram, Shader, ShaderType};
+use super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
+use super::scene_cache::OpenGlSceneCache;
+use glam::{Vec3, Mat4, Mat3};
+use simple_error::{simple_error, SimpleResult};
+use super::context::OpenGlContext;
+use palette::{LinSrgba, Srgba};
+use super::capability::Capability;
+use super::faces::{FrontFaceDirection, CullFaceMode};
+use super::frame_buffer::FrameBufferType;
+use std::sync::{Arc, Mutex};
+use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
+use super::shader::GpuLight;
+use super::texture::TextureUnit;
+
+/// Снимок данных одной сетки для отрисовки в кадре
+struct RenderItemSnapshot {
+    /// Дескриптор сетки
+    mesh_id: MeshId,
+    /// Дескриптор текстуры (если есть)
+    texture_id: Option<TextureId>,
+    /// Модельная матрица
+    model: Mat4,
+    /// Матрица "модель-вид-проекция"
+    model_view_projection: Mat4,
+    /// Нормальная матрица (для преобразования нормалей)
+    normal_matrix: Mat3,
+    /// Цвет материала (базовый цвет)
+    base_color: Srgba<u8>,
+}
+
+/// Главный конвеер рендеринга
+pub struct RenderPipeline {
+    /// Состояние инициализации
+    init_handle: RenderTaskHandle<SimpleResult<()>>,
+    /// Отправитель команд в OpenGL
+    render_producer: RenderQueueCommandProducer,
+    /// Главная шейдерная программа
+    shader_program: ShaderProgram,
+    /// Кэш сцены
+    scene_cache: Arc<Mutex<OpenGlSceneCache>>,
+    /// Цвет фонового (рассеянного) освещения
+    ambient_color: Vec3,
+    /// Материал по умолчанию (для узлов без назначенного материала)
+    default_material: Material,
+}
+impl RenderPipeline {
+    pub fn try_new(
+        render_producer: RenderQueueCommandProducer,
+        width: u32,
+        height: u32,
+        background_color: LinSrgba<f32>,
+    ) -> SimpleResult<Self> {
+        // 1. Ставим в очередь начальную конфигурацию состояний OpenGL
+        let init_handle = render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+            {
+                let faces_manager = context.get_faces_manager_mut();
+                faces_manager.set_direction(FrontFaceDirection::Clockwise);
+                faces_manager.set_mode(CullFaceMode::Back);
+            }
+
+            {
+                let capability_manager = context.get_capability_manager_mut();
+                capability_manager.enable(Capability::DepthTest);
+                capability_manager.enable(Capability::CullFace);
+                capability_manager.enable(Capability::Multisample);
+            }
+
+            context
+                .get_color_frame_buffer_mut()
+                .set_clear_value(background_color);
+
+            context
+                .get_frame_buffer_cleaner()
+                .clean(context, Some(&[FrameBufferType::ColorBuffer]))?;
+
+            context.get_viewport_manager_mut().resize(width, height)?;
+            context.get_errors_manager().check_errors()?;
+            Ok(())
+        });
+
+        // 2. Компилируем и линкуем шейдерную программу
+        let shader_program = {
+            let vertex = Shader::try_new_from_file(
+                render_producer.clone(),
+                ShaderType::VertexShader,
+                "./resources/shaders/lambert/vertex.glsl",
+            )?;
+            let fragment = Shader::try_new_from_file(
+                render_producer.clone(),
+                ShaderType::FragmentShader,
+                "./resources/shaders/lambert/fragment.glsl",
+            )?;
+            ShaderProgram::try_new(render_producer.clone(), &[vertex, fragment])?
+        };
+
+        // 3. Создаём кэш ресурсов сцены
+        let scene_cache = Arc::new(Mutex::new(OpenGlSceneCache::try_new(
+            render_producer.clone(),
+        )?));
+
+        Ok(Self {
+            init_handle,
+            render_producer,
+            shader_program,
+            scene_cache,
+            ambient_color: Vec3::new(0.05, 0.05, 0.08),
+            default_material: Material::default(),
+        })
+    }
+
+    /// Синхронизировать новые и удалённые меши/текстуры сцены с GPU
+    pub fn sync_scene(&self, scene: &Scene) -> SimpleResult<()> {
+        let mut cache = self
+            .scene_cache
+            .lock()
+            .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
+        cache.sync(scene)
+    }
+
+    /// Обновить размер области вывода (Viewport)
+    pub fn resize(&self, width: u32, height: u32) -> RenderTaskHandle<SimpleResult<()>> {
+        self.render_producer
+            .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                context.get_viewport_manager_mut().resize(width, height)
+            })
+    }
+
+    /// Изменить цвет фонового (рассеянного) освещения
+    pub fn set_ambient_color(&mut self, color: Vec3) {
+        self.ambient_color = color;
+    }
+
+    /// Поставить в очередь полную отрисовку кадра сцены
+    pub fn render(
+        &self,
+        scene: &Scene,
+        camera_node_id: NodeId,
+    ) -> SimpleResult<RenderTaskHandle<SimpleResult<()>>> {
+        // Вычисляем матрицы камеры
+        let view = scene.get_camera_view_matrix(camera_node_id)?;
+        let projection = scene.get_camera_projection_matrix(camera_node_id)?;
+        let view_projection = projection * view;
+
+        // Собираем источники света
+        let gpu_lights = GpuLight::collect_from_scene(scene);
+        let unit = TextureUnit::from_index(0)
+            .ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+
+        // Собираем и сортируем видимые меши по материалу и геометрии
+        let mut raw_queue: Vec<(Option<MaterialId>, MeshId, Mat4)> = scene
+            .iter()
+            .filter_map(|(_, node)| match node.get_content() {
+                SceneNodeContent::Mesh(mesh_id, mat_id) => {
+                    Some((mat_id, mesh_id, node.get_world_matrix()))
+                }
+                _ => None,
+            })
+            .collect();
+        raw_queue.sort_by_key(|(mat_id, mesh_id, _)| (*mat_id, *mesh_id));
+
+        // Формируем независимый от ссылок на сцену снимок объектов кадра
+        let render_items: Vec<RenderItemSnapshot> = raw_queue
+            .into_iter()
+            .map(|(mat_id, mesh_id, model)| {
+                let material = mat_id
+                    .and_then(|id| scene.get_material(id))
+                    .unwrap_or(&self.default_material);
+                let mvp = view_projection * model;
+                let normal_matrix = Mat3::from_mat4(model).inverse().transpose();
+
+                RenderItemSnapshot {
+                    mesh_id,
+                    texture_id: material.diffuse_texture,
+                    model,
+                    model_view_projection: mvp,
+                    normal_matrix,
+                    base_color: material.base_color,
+                }
+            })
+            .collect();
+
+        let ambient_color = self.ambient_color;
+        let cache_for_frame = Arc::clone(&self.scene_cache);
+
+        // Ставим весь проход кадра в очередь как единую команду
+        let handle = self
+            .shader_program
+            .with_bound(move |shader_guard| -> SimpleResult<()> {
+                // 1. Очищаем буферы цвета и глубины перед отрисовкой
+                shader_guard.get_context().get_frame_buffer_cleaner().clean(
+                    shader_guard.get_context(),
+                    Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
+                )?;
+
+                // 2. Загружаем общие для всего кадра uniform-переменные (свет, текстурный слот)
+                shader_guard.set_uniform("ambient_color", &ambient_color)?;
+                GpuLight::upload_all(&gpu_lights, shader_guard)?;
+                shader_guard.set_uniform("diffuse_texture", &unit)?;
+
+                // 3. Отрисовываем все объекты сцены
+                let cache = cache_for_frame
+                    .lock()
+                    .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
+
+                for item in render_items {
+                    let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
+                        continue;
+                    };
+
+                    shader_guard.set_uniform("model", &item.model)?;
+                    shader_guard.set_uniform("model_view_projection", &item.model_view_projection)?;
+                    shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
+                    shader_guard.set_uniform("object_color", &item.base_color)?;
+
+                    let texture = cache.get_texture_or_fallback(item.texture_id);
+                    let bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
+                    gl_mesh.draw(bound_texture.get_context(), None)?;
+                }
+
+                Ok(())
+            });
+
+        Ok(handle)
+    }
+}
