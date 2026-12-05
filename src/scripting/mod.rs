@@ -1,6 +1,7 @@
 //! Интеграция LuaU-скриптов
 
 mod lua_node;
+mod lua_input_state;
 mod lua_texture;
 use lua_node::*;
 
