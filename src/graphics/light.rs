@@ -5,13 +5,13 @@ use simple_error::{SimpleResult, simple_error};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// Яркость по-умолчанию
-pub const DEFAULT_INTENSITY: f32 = 1.0;
+pub const DEFAULT_LIGHT_INTENSITY: f32 = 1.0;
 
 /// Радиус затухания по-умолчанию
-pub const DEFAULT_RANGE: f32 = 10.0;
+pub const DEFAULT_LIGHT_RANGE: f32 = 10.0;
 
 /// Цвет по-умолчанию
-pub const DEFAULT_COLOR: Srgb<u8> = Srgb::new(255, 255, 255);
+pub const DEFAULT_LIGHT_COLOR: Srgb<u8> = Srgb::new(255, 255, 255);
 
 /// Точечный источник света
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -26,9 +26,9 @@ pub struct PointLight {
 impl Default for PointLight {
     fn default() -> Self {
         Self {
-            intensity: DEFAULT_INTENSITY,
-            range: DEFAULT_RANGE,
-            color: DEFAULT_COLOR,
+            intensity: DEFAULT_LIGHT_INTENSITY,
+            range: DEFAULT_LIGHT_RANGE,
+            color: DEFAULT_LIGHT_COLOR,
         }
     }
 }
@@ -46,11 +46,6 @@ impl PointLight {
             range,
             color,
         })
-    }
-
-    /// Получить яркость источника
-    pub fn get_intensity(&self) -> f32 {
-        self.intensity
     }
 
     /// Изменить яркость источника
@@ -105,8 +100,8 @@ pub struct DirectionalLight {
 impl Default for DirectionalLight {
     fn default() -> Self {
         Self {
-            intensity: DEFAULT_INTENSITY,
-            color: DEFAULT_COLOR,
+            intensity: DEFAULT_LIGHT_INTENSITY,
+            color: DEFAULT_LIGHT_COLOR,
         }
     }
 }
@@ -167,8 +162,8 @@ pub struct SpotLight {
 impl Default for SpotLight {
     fn default() -> Self {
         Self {
-            intensity: DEFAULT_INTENSITY,
-            range: DEFAULT_RANGE,
+            intensity: DEFAULT_LIGHT_INTENSITY,
+            range: DEFAULT_LIGHT_RANGE,
             inner_angle: FRAC_PI_4,
             outer_angle: FRAC_PI_2,
             color: Srgb::new(255, 255, 255),
@@ -339,12 +334,82 @@ impl LightSource {
         }
     }
 
+    /// Задать цвет источника (есть у всех типов)
+    pub fn set_color(&mut self, color: Srgb<u8>) {
+        match self {
+            LightSource::Point(point_light) => point_light.set_color(color),
+            LightSource::Directional(directional_light) => directional_light.set_color(color),
+            LightSource::Spot(spot_light) => spot_light.set_color(color),
+        }
+    }
+
     /// Получить яркость источника (есть у всех типов)
     pub fn get_intensity(&self) -> f32 {
         match self {
             LightSource::Point(point_light) => point_light.intensity,
             LightSource::Directional(directional_light) => directional_light.intensity,
             LightSource::Spot(spot_light) => spot_light.intensity,
+        }
+    }
+
+    /// Изменить яркость источника (есть у всех типов)
+    pub fn set_intensity(&mut self, intensity: f32) -> SimpleResult<()> {
+        match self {
+            LightSource::Point(point_light) => point_light.set_intensity(intensity),
+            LightSource::Directional(directional_light) => {
+                directional_light.set_intensity(intensity)
+            }
+            LightSource::Spot(spot_light) => spot_light.set_intensity(intensity),
+        }
+    }
+
+    /// Получить радиус затухания (есть у точечного источника и прожектора)
+    pub fn get_range(&self) -> f32 {
+        match self {
+            LightSource::Point(point_light) => point_light.get_range(),
+            LightSource::Spot(spot_light) => spot_light.get_range(),
+            LightSource::Directional(_) => 0.0,
+        }
+    }
+
+    /// Изменить радиус затухания (есть у точечного источника и прожектора)
+    pub fn set_range(&mut self, range: f32) -> SimpleResult<()> {
+        match self {
+            LightSource::Point(point_light) => point_light.set_range(range),
+            LightSource::Spot(spot_light) => spot_light.set_range(range),
+            LightSource::Directional(_) => Err(simple_error!("Directional light has no range")),
+        }
+    }
+
+    /// Получить внутренний угол (есть только у прожектора)
+    pub fn get_inner_angle(&self) -> f32 {
+        match self {
+            LightSource::Spot(spot_light) => spot_light.get_inner_angle(),
+            _ => 0.0,
+        }
+    }
+
+    /// Задать внутренний угол (есть только у прожектора)
+    pub fn set_inner_angle(&mut self, inner_angle: f32) -> SimpleResult<()> {
+        match self {
+            LightSource::Spot(spot_light) => spot_light.set_inner_angle(inner_angle),
+            _ => Err(simple_error!("Only spot light has inner angle")),
+        }
+    }
+
+    /// Получить внешний угол (есть только у прожектора)
+    pub fn get_outer_angle(&self) -> f32 {
+        match self {
+            LightSource::Spot(spot_light) => spot_light.get_outer_angle(),
+            _ => 0.0,
+        }
+    }
+
+    /// Задать внешний угол (есть только у прожектора)
+    pub fn set_outer_angle(&mut self, outer_angle: f32) -> SimpleResult<()> {
+        match self {
+            LightSource::Spot(spot_light) => spot_light.set_outer_angle(outer_angle),
+            _ => Err(simple_error!("Only spot light has outer angle")),
         }
     }
 }

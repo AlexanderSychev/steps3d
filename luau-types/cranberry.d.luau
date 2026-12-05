@@ -36,6 +36,55 @@ declare extern type Texture with
   function set_pixel(self, x: number, y: number, color: Color): ()
 end
 
+--[[ Параметры направленного источника света ]]
+export type DirectionalLightParams = {
+  --[[ Тип источника света ]]
+  type: "directional",
+  --[[ Интенсивность ]]
+  intensity: number?,
+  --[[ Интенсивность ]]
+  color: Color?,
+}
+
+--[[ Параметры точечного источника света ]]
+export type PointLightParams = {
+  --[[ Тип источника света ]]
+  type: "point",
+  --[[ Интенсивность ]]
+  intensity: number?,
+  --[[ Радиус затухания ]]
+  range: number?,
+  --[[ Интенсивность ]]
+  color: Color?,
+}
+
+--[[ Параметры прожектора ]]
+export type SpotLightParams = {
+  --[[ Тип источника света ]]
+  type: "spot",
+  --[[ Интенсивность ]]
+  intensity: number?,
+  --[[ Радиус затухания ]]
+  range: number?,
+  --[[ **Полный** угол внутреннего "конуса" (в радианах) ]]
+  inner_angle: number?,
+  --[[ **Полный** угол внешнего "конуса" (в радианах) ]]
+  outer_angle: number?,
+  --[[ Цвет ]]
+  color: Color?,
+}
+
+--[[ Параметры источника света ]]
+export type LightParams = DirectionalLightParams | PointLightParams | SpotLightParams
+
+--[[ Материал ]]
+declare extern type Material with
+  --[[ Базовый цвет ]]
+  base_color: Color
+  --[[ Текстура ]]
+  diffuse_texture: Texture?
+end
+
 --[[ Узел сцены ]]
 declare extern type SceneNode with
   --[[
@@ -101,6 +150,62 @@ declare extern type SceneNode with
   function grow(self, x: number, y: number, z: number): ()
 end
 
+--[[ Источник света ]]
+declare extern type Light with
+  --[[ Тип источника света. Только для чтения. ]]
+  type: "directional" | "point" | "spot"
+  --[[ Интенсивность ]]
+  intensity: number
+  --[[ Цвет ]]
+  color: Color
+  --[[ Радиус затухания. Только для прожектора и точечного источника. ]]
+  range: number
+  --[[ **Полный** угол внутреннего "конуса" (в радианах). Только для прожектора. ]]
+  inner_angle: number
+  --[[ **Полный** угол внешнего "конуса" (в радианах). Только для прожектора ]]
+  outer_angle: number
+  --[[
+    Получить позицию в глобальной системе координат
+    @return Позицию узла сцены (объект типа `Vector3D`)
+  ]]
+  function get_position(self): Vector3D
+  --[[
+    Задать позицию в глобальной системе координат
+    @param x Позиция по оси X
+    @param y Позиция по оси Y
+    @param z Позиция по оси Z
+  ]]
+  function set_position(self, x: number, y: number, z: number): ()
+  --[[
+    Переместить объект на заданный вектор в локальной системе координат (т.е. с учетом ориентации)
+    @param x Смещение по оси X
+    @param y Смещение по оси Y
+    @param z Смещение по оси Z
+  ]]
+  function translate_local(self, x: number, y: number, z: number): ()
+  --[[
+    Переместить объект на заданный вектор в глобальной системе координат (т.е. без учета ориентации)
+    @param x Смещение по оси X
+    @param y Смещение по оси Y
+    @param z Смещение по оси Z
+  ]]
+  function translate_global(self, x: number, y: number, z: number): ()
+  --[[
+    Задать углы поворота объекта (все углы задаются в радианах)
+    @param x Поворот по оси X (он же тангаж, он же "pitch")
+    @param y Поворот по оси Y (он же рыскание, он же "yaw")
+    @param z Поворот по оси Z (он же крен, он же "roll")
+  ]]
+  function rotate(self, x: number, y: number, z: number): ()
+  --[[
+    Повернуть объект на заданные углы относительно текущей ориентации
+    @param x Поворот по оси X (он же тангаж, он же "pitch")
+    @param y Поворот по оси Y (он же рыскание, он же "yaw")
+    @param z Поворот по оси Z (он же крен, он же "roll")
+  ]]
+  function turn(self, x: number, y: number, z: number): ()
+end
+
 --[[ Интерфейс API движка ]]
 export type Cranberry = {
   --[[
@@ -121,11 +226,14 @@ export type Cranberry = {
 	load_texture: (path: string) -> Texture,
   --[[
     Создать куб в сцене
-    @param text Идентификатор текстуры (необязательный)
-    @param color Цвет куба (необязательный)
+    @param material Материал текстуры
   ]]
-	spawn_cube: (texture: Texture?, color: Color?) -> SceneNode,
-  --[[ Статические методы "Color" ]]
+	spawn_cube: (material: Material?) -> SceneNode,
+  --[[ Статические методы для объектов тип `Light` ]]
+  Light: {
+    new: (params: LightParams) -> Light,
+  },
+  --[[ Статические методы для объектов тип `Color` ]]
   Color: {
     --[[
       Статический метод-конструктор
@@ -134,7 +242,16 @@ export type Cranberry = {
       @param blue Синяя компонента (целое число от 0 до 255)
       @param alpha Альфа-компонента (целое число от 0 до 255). Необязательно, по умолчанию 255.
     ]]
-    create: (red: number, green: number, blue: number, alpha: number?) -> Color
+    new: (red: number, green: number, blue: number, alpha: number?) -> Color
+  },
+  --[[ Статические методы для объектов тип `Texture` ]]
+  Texture: {
+    --[[ Загрузить текстуру из файла ]]
+    new_from_file: (path: string) -> Texture
+  },
+  --[[ Статические методы для объектов тип `Material` ]]
+  Material: {
+    new: (color: Color?, texture: Texture?) -> Material
   }
 }
 

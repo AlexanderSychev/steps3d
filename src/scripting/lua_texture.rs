@@ -1,13 +1,15 @@
 //! Интеграция текстур в в Luau-скрипты
 
 use super::lua_color::LuaColor;
-use crate::graphics::Scene;
+use super::lua_engine::StaticMethods;
 use crate::graphics::TextureId;
+use crate::graphics::{MipMappedTexture, Scene};
+use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
-use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, UserData, Value};
+use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, Value};
 use std::sync::{Arc, RwLock};
 
-///
+/// Обертка над текстурой для Luau-скриптов
 #[derive(Debug, Clone, CopyGetters)]
 pub struct LuaTexture {
     /// Дескриптор текстуры
@@ -21,6 +23,43 @@ impl LuaTexture {
     /// Создать обертку
     pub fn new(id: TextureId, scene: Arc<RwLock<Scene>>) -> Self {
         Self { id, scene }
+    }
+}
+impl StaticMethods for LuaTexture {
+    fn create_static_methods(
+        lua: &Lua,
+        scene: Arc<RwLock<Scene>>,
+        renderer: Arc<RenderPipeline>,
+    ) -> LuaResult<Table> {
+        let texture_subtable = lua.create_table()?;
+        texture_subtable.set(
+            "new_from_file",
+            lua.create_async_function(move |_, path: String| {
+                let scene = Arc::clone(&scene);
+                let renderer = Arc::clone(&renderer);
+                async move {
+                    let mip_tex = tokio::task::spawn_blocking(move || {
+                        MipMappedTexture::try_from_file(&path, None)
+                    })
+                    .await
+                    .map_err(mlua::Error::external)?
+                    .map_err(|e| mlua::Error::external(e.to_string()))?;
+
+                    let tex_id = {
+                        let mut scene_guard = scene
+                            .write()
+                            .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
+                        let id = scene_guard.register_texture(mip_tex);
+                        renderer
+                            .sync_scene(&scene_guard)
+                            .map_err(|e| mlua::Error::external(e.to_string()))?;
+                        id
+                    };
+                    Ok(LuaTexture::new(tex_id, Arc::clone(&scene)))
+                }
+            })?,
+        )?;
+        Ok(texture_subtable)
     }
 }
 impl UserData for LuaTexture {

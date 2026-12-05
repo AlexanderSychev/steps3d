@@ -1,7 +1,11 @@
 //! Интеграция цвета в Luau-скрипты
 
-use mlua::{FromLua, UserData, Value};
+use super::lua_engine::StaticMethods;
+use crate::graphics::Scene;
+use crate::opengl::RenderPipeline;
+use mlua::{FromLua, Lua, Result as LuaResult, Table, UserData, Value};
 use palette::Srgba;
+use std::sync::{Arc, RwLock};
 
 /// Luau-обёртка над цветом
 #[derive(Debug, Clone, Copy)]
@@ -21,6 +25,25 @@ impl From<Srgba<u8>> for LuaColor {
 impl From<LuaColor> for Srgba<u8> {
     fn from(value: LuaColor) -> Self {
         value.0
+    }
+}
+// Интеграция с Luau
+impl StaticMethods for LuaColor {
+    fn create_static_methods(
+        lua: &Lua,
+        _scene: Arc<RwLock<Scene>>,
+        _renderer: Arc<RenderPipeline>,
+    ) -> LuaResult<Table> {
+        let color_subtable = lua.create_table()?;
+        color_subtable.set(
+            "new",
+            lua.create_function(
+                |_, (red, gren, blue, maybe_alpha): (u8, u8, u8, Option<u8>)| {
+                    Ok(LuaColor::new(red, gren, blue, maybe_alpha))
+                },
+            )?,
+        )?;
+        Ok(color_subtable)
     }
 }
 impl UserData for LuaColor {

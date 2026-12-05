@@ -230,6 +230,11 @@ impl Scene {
         self.textures.iter()
     }
 
+    /// Проверить наличие текстуры в сцене
+    pub fn has_texture(&self, texture_id: TextureId) -> bool {
+        self.textures.contains_key(texture_id)
+    }
+
     /// Получить текстуру по дескриптору для чтения
     pub fn get_texture(&self, texture_id: TextureId) -> Option<&MipMappedTexture> {
         self.textures.get(texture_id)
@@ -247,9 +252,14 @@ impl Scene {
         self.materials.insert(material)
     }
 
-    /// Получить материал по дескриптору
+    /// Получить материал по дескриптору для чтения
     pub fn get_material(&self, material_id: MaterialId) -> Option<&Material> {
         self.materials.get(material_id)
+    }
+
+    /// Получить материал по дескриптору для записи
+    pub fn get_material_mut(&mut self, material_id: MaterialId) -> Option<&mut Material> {
+        self.materials.get_mut(material_id)
     }
 
     // -- Камеры --
