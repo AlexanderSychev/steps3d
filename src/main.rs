@@ -151,25 +151,6 @@ fn main() -> SimpleResult<()> {
 
     let mut context = opengl::OpenGlContext::try_new(&window)?;
 
-    // "Опрос" устройства и привязка GL debug logger к этому контексту.
-    let debug_logger_attached =
-        context.attach_debug_logger(|source, message_type, id, severity, message| {
-            use log::{debug, info, trace, warn};
-            let text = format!(
-                "[OPENGL][#{}][SOURCE: {:?}][TYPE: {:?}]: {}",
-                id, source, message_type, message
-            );
-            match severity {
-                opengl::DebugLogSeverity::DebugSeverityHigh => warn!("{}", text),
-                opengl::DebugLogSeverity::DebugSeverityMedium => info!("{}", text),
-                opengl::DebugLogSeverity::DebugSeverityLow => debug!("{}", text),
-                opengl::DebugLogSeverity::DebugSeverityNotification => trace!("{}", text),
-            }
-        })?;
-    if !debug_logger_attached {
-        log::warn!("OpenGL debug output is not supported by this context");
-    }
-
     // Инициализация рендерера и первичной сцены
     let renderer = opengl::RenderPipeline::try_new(
         context.render_command_producer(),

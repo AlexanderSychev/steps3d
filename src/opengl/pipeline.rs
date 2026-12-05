@@ -1,19 +1,20 @@
 //! Конвейер отрисовки: набор шейдеров, привязка буферов и состояние OpenGL
 
-use super::shader::{ShaderProgram, Shader, ShaderType};
+use super::capability::Capability;
+use super::context::OpenGlContext;
+use super::faces::{CullFaceMode, FrontFaceDirection};
+use super::frame_buffer::FrameBufferType;
+use super::log::DebugLogSeverity;
 use super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::scene_cache::OpenGlSceneCache;
-use glam::{Vec3, Mat4, Mat3};
-use simple_error::{simple_error, SimpleResult};
-use super::context::OpenGlContext;
-use palette::{LinSrgba, Srgba};
-use super::capability::Capability;
-use super::faces::{FrontFaceDirection, CullFaceMode};
-use super::frame_buffer::FrameBufferType;
-use std::sync::{Arc, Mutex};
-use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
 use super::shader::GpuLight;
+use super::shader::{Shader, ShaderProgram, ShaderType};
 use super::texture::TextureUnit;
+use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
+use glam::{Mat3, Mat4, Vec3};
+use palette::{LinSrgba, Srgba};
+use simple_error::{SimpleResult, simple_error};
+use std::sync::{Arc, Mutex};
 
 /// Снимок данных одной сетки для отрисовки в кадре
 struct RenderItemSnapshot {
@@ -47,6 +48,7 @@ pub struct RenderPipeline {
     default_material: Material,
 }
 impl RenderPipeline {
+    /// Создать конвейер отрисовки
     pub fn try_new(
         render_producer: RenderQueueCommandProducer,
         width: u32,
@@ -54,32 +56,53 @@ impl RenderPipeline {
         background_color: LinSrgba<f32>,
     ) -> SimpleResult<Self> {
         // 1. Ставим в очередь начальную конфигурацию состояний OpenGL
-        let init_handle = render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-            {
-                let faces_manager = context.get_faces_manager_mut();
-                faces_manager.set_direction(FrontFaceDirection::Clockwise);
-                faces_manager.set_mode(CullFaceMode::Back);
-            }
+        let init_handle =
+            render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                // Настраиваем логи
+                let debug_logger_attached = context.attach_debug_logger(
+                    |source, message_type, id, severity, message| {
+                        use log::{debug, info, trace, warn};
+                        let text = format!(
+                            "[OPENGL][#{}][SOURCE: {:?}][TYPE: {:?}]: {}",
+                            id, source, message_type, message
+                        );
+                        match severity {
+                            DebugLogSeverity::DebugSeverityHigh => warn!("{}", text),
+                            DebugLogSeverity::DebugSeverityMedium => info!("{}", text),
+                            DebugLogSeverity::DebugSeverityLow => debug!("{}", text),
+                            DebugLogSeverity::DebugSeverityNotification => trace!("{}", text),
+                        }
+                    },
+                )?;
+                if !debug_logger_attached {
+                    log::warn!("OpenGL debug output is not supported by this context");
+                }
 
-            {
-                let capability_manager = context.get_capability_manager_mut();
-                capability_manager.enable(Capability::DepthTest);
-                capability_manager.enable(Capability::CullFace);
-                capability_manager.enable(Capability::Multisample);
-            }
+                {
+                    let faces_manager = context.get_faces_manager_mut();
+                    faces_manager.set_direction(FrontFaceDirection::Clockwise);
+                    faces_manager.set_mode(CullFaceMode::Back);
+                }
 
-            context
-                .get_color_frame_buffer_mut()
-                .set_clear_value(background_color);
+                {
+                    let capability_manager = context.get_capability_manager_mut();
+                    capability_manager.enable(Capability::DepthTest);
+                    capability_manager.enable(Capability::CullFace);
+                    capability_manager.enable(Capability::Multisample);
+                }
 
-            context
-                .get_frame_buffer_cleaner()
-                .clean(context, Some(&[FrameBufferType::ColorBuffer]))?;
+                context
+                    .get_color_frame_buffer_mut()
+                    .set_clear_value(background_color);
 
-            context.get_viewport_manager_mut().resize(width, height)?;
-            context.get_errors_manager().check_errors()?;
-            Ok(())
-        });
+                context
+                    .get_frame_buffer_cleaner()
+                    .clean(context, Some(&[FrameBufferType::ColorBuffer]))?;
+
+                context.get_viewport_manager_mut().resize(width, height)?;
+                context.get_errors_manager().check_errors()?;
+                Ok(())
+            });
 
         // 2. Компилируем и линкуем шейдерную программу
         let shader_program = {
@@ -139,6 +162,9 @@ impl RenderPipeline {
         scene: &Scene,
         camera_node_id: NodeId,
     ) -> SimpleResult<RenderTaskHandle<SimpleResult<()>>> {
+        // Проверяем, что начальная настройка OpenGL завершилась без ошибок
+        self.try_ensure_initialized()?;
+
         // Вычисляем матрицы камеры
         let view = scene.get_camera_view_matrix(camera_node_id)?;
         let projection = scene.get_camera_projection_matrix(camera_node_id)?;
@@ -190,10 +216,13 @@ impl RenderPipeline {
             .shader_program
             .with_bound(move |shader_guard| -> SimpleResult<()> {
                 // 1. Очищаем буферы цвета и глубины перед отрисовкой
-                shader_guard.get_context().get_frame_buffer_cleaner().clean(
-                    shader_guard.get_context(),
-                    Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
-                )?;
+                shader_guard
+                    .get_context()
+                    .get_frame_buffer_cleaner()
+                    .clean(
+                        shader_guard.get_context(),
+                        Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
+                    )?;
 
                 // 2. Загружаем общие для всего кадра uniform-переменные (свет, текстурный слот)
                 shader_guard.set_uniform("ambient_color", &ambient_color)?;
@@ -211,7 +240,8 @@ impl RenderPipeline {
                     };
 
                     shader_guard.set_uniform("model", &item.model)?;
-                    shader_guard.set_uniform("model_view_projection", &item.model_view_projection)?;
+                    shader_guard
+                        .set_uniform("model_view_projection", &item.model_view_projection)?;
                     shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
                     shader_guard.set_uniform("object_color", &item.base_color)?;
 
@@ -224,5 +254,21 @@ impl RenderPipeline {
             });
 
         Ok(handle)
+    }
+
+    /// Проверить, что сам конвейер и его шейдерная программа успешно инициализированы
+    pub fn try_ensure_initialized(&self) -> SimpleResult<()> {
+        let result = self
+            .init_handle
+            .try_get()
+            .ok_or_else(|| simple_error!("RenderPipeline is not initialized yet"))?;
+
+        result
+            .as_ref()
+            .map_err(|err| simple_error!("RenderPipeline initialization task failed: {err}"))?
+            .as_ref()
+            .map_err(|err| simple_error!("RenderPipeline initialization failed: {err}"))?;
+
+        Ok(())
     }
 }
