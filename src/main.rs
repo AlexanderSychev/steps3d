@@ -180,8 +180,11 @@ fn main() -> SimpleResult<()> {
     // Запускаем фоновый поток с Luau + Tokio
     let script_source = std::fs::read_to_string("./resources/scripts/mail.luau")
         .map_err(|err| simple_error!("Failed to load main.luau: {err}"))?;
+    let state = Arc::new(RwLock::new(scripting::LuaApplicationState::new(
+        WIDTH, HEIGHT,
+    )));
     let script_worker =
-        scripting::spawn_script_engine(Arc::clone(&scene), Arc::clone(&renderer), script_source)?;
+        scripting::spawn_script_engine(Arc::clone(&state), Arc::clone(&renderer), script_source)?;
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
     let mut frame_delta = app::FrameDelta::default();
@@ -304,15 +307,22 @@ fn main() -> SimpleResult<()> {
 
         // 3. Постановка кадра в очередь (короткая блокировка read)
         let frame_handle = {
-            let scene_guard = scene
+            let state_guard = state
                 .read()
-                .map_err(|_| simple_error!("Scene lock poisoned"))?;
-            renderer.render(&scene_guard, camera_node_id)?
+                .map_err(|_| simple_error!("State lock poisoned"))?;
+
+            if let Some(camera_id) = state_guard.get_active_camera() {
+                Some(renderer.render(state_guard.get_scene(), camera_id)?)
+            } else {
+                None // Ждём, пока Luau-скрипт создаст камеру
+            }
         };
 
         // 4. Исполнение очереди OpenGL и показ кадра (без удержания блокировок!)
         context.consume_commands()?;
-        if let Some(Err(err)) = frame_handle.try_get() {
+        if let Some(handle) = frame_handle
+            && let Some(Err(err)) = handle.try_get()
+        {
             return Err(err.clone());
         }
         window.swap_buffers();

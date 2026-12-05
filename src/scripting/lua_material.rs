@@ -1,14 +1,14 @@
 //! Интеграция материалов в Luau-скрипты
 
 use super::lua_color::LuaColor;
-use super::lua_engine::StaticMethods;
+use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_texture::LuaTexture;
-use crate::graphics::{Material, MaterialId, Scene};
+use crate::graphics::{Material, MaterialId};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
 use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, Value};
 use palette::Srgba;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// Обертка над материалом для Luau-скриптов
 #[derive(Debug, Clone, CopyGetters)]
@@ -16,42 +16,43 @@ pub struct LuaMaterial {
     /// Идентификатор материала
     #[getset(get_copy = "pub with_prefix")]
     id: MaterialId,
-    /// Ссылка на сцену
+    /// Ссылка на состояние Luau-приложения
     #[getset(skip)]
-    scene: Arc<RwLock<Scene>>,
+    state: SharedLuaApplicationState,
 }
 impl LuaMaterial {
     /// Создать обертку
-    pub fn new(id: MaterialId, scene: Arc<RwLock<Scene>>) -> Self {
-        Self { id, scene }
+    pub fn new(id: MaterialId, state: SharedLuaApplicationState) -> Self {
+        Self { id, state }
     }
 }
-impl StaticMethods for LuaMaterial {
+impl LuaStaticMethods for LuaMaterial {
     fn create_static_methods(
         lua: &Lua,
-        scene: Arc<RwLock<Scene>>,
+        state: SharedLuaApplicationState,
         _renderer: Arc<RenderPipeline>,
     ) -> LuaResult<Table> {
         let material_subtable = lua.create_table()?;
+        let state_for_new = Arc::clone(&state);
         material_subtable.set(
             "new",
             lua.create_function(
                 move |_, (maybe_color, maybe_texture): (Option<LuaColor>, Option<LuaTexture>)| {
-                    let mut scene_guard = scene
-                        .write()
-                        .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
-
                     let base_color: Srgba<u8> = maybe_color
                         .map(|color| Srgba::<u8>::from(color))
                         .unwrap_or(Srgba::new(255, 255, 255, 255));
                     let diffuse_texture = maybe_texture.map(|texture| texture.get_id());
 
-                    let material_id = scene_guard.register_material(Material {
+                    let mut app_state = state_for_new
+                        .write()
+                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+
+                    let material_id = app_state.get_scene_mut().register_material(Material {
                         base_color,
                         diffuse_texture,
                     });
 
-                    Ok(LuaMaterial::new(material_id, Arc::clone(&scene)))
+                    Ok(LuaMaterial::new(material_id, Arc::clone(&state)))
                 },
             )?,
         )?;
@@ -63,21 +64,23 @@ impl UserData for LuaMaterial {
         // Пробрасываем свойства оригинального материала
 
         fields.add_field_method_get("base_color", |_, this| {
-            let scene = this
-                .scene
+            let state = this
+                .state
                 .read()
                 .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = scene
+            let material = state
+                .get_scene()
                 .get_material(this.id)
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
             Ok(LuaColor::from(material.base_color))
         });
         fields.add_field_method_set("base_color", |_, this, color: LuaColor| {
-            let mut scene = this
-                .scene
+            let mut state = this
+                .state
                 .write()
-                .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
-            let material = scene
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = state
+                .get_scene_mut()
                 .get_material_mut(this.id)
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
 
@@ -87,16 +90,17 @@ impl UserData for LuaMaterial {
         });
 
         fields.add_field_method_get("diffuse_texture", |_, this| {
-            let scene = this
-                .scene
+            let state = this
+                .state
                 .read()
                 .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = scene
+            let material = state
+                .get_scene()
                 .get_material(this.id)
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
             if let Some(texture_id) = material.diffuse_texture {
-                return if scene.has_texture(texture_id) {
-                    Ok(Some(LuaTexture::new(texture_id, Arc::clone(&this.scene))))
+                return if state.get_scene().has_texture(texture_id) {
+                    Ok(Some(LuaTexture::new(texture_id, Arc::clone(&this.state))))
                 } else {
                     Err(LuaError::RuntimeError(String::from("Texture not found")))
                 };
@@ -105,11 +109,12 @@ impl UserData for LuaMaterial {
             }
         });
         fields.add_field_method_set("diffuse_texture", |_, this, texture: Option<LuaTexture>| {
-            let mut scene = this
-                .scene
+            let mut state = this
+                .state
                 .write()
-                .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
-            let material = scene
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = state
+                .get_scene_mut()
                 .get_material_mut(this.id)
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
             material.diffuse_texture = texture.map(|t| t.get_id());

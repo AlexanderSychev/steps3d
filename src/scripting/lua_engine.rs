@@ -1,30 +1,73 @@
 //! Скриптовый движок на основе Luau с асинхронным рантаймом Tokio
 
+use super::lua_camera::LuaCamera;
 use super::lua_color::LuaColor;
 use super::lua_light::LuaLight;
 use super::lua_material::LuaMaterial;
 use super::lua_node::LuaNode;
 use super::lua_texture::LuaTexture;
-use crate::graphics::Scene;
+use crate::graphics::{NodeId, Scene};
 use crate::opengl::RenderPipeline;
+use getset::{CopyGetters, Getters, MutGetters};
 use glam::Vec3;
 use mlua::{Lua, Result as LuaResult, Table};
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
 use std::sync::{Arc, RwLock};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use tokio::runtime::Builder;
+use tokio::sync::watch;
 use tokio::task::LocalSet;
 
-use std::thread::JoinHandle;
-use tokio::sync::watch;
+/// Общее состояние приложения
+#[derive(Debug, Getters, MutGetters, CopyGetters)]
+pub struct LuaApplicationState {
+    /// Сцена, к которой обращается приложение
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    scene: Scene,
+    /// Активная камера, если она установлена
+    #[getset(get_copy = "pub with_prefix")]
+    active_camera: Option<NodeId>,
+    /// Ширина области просмотра в пикселях
+    #[getset(get_copy = "pub with_prefix")]
+    viewport_width: u32,
+    /// Высота области просмотра в пикселях
+    #[getset(get_copy = "pub with_prefix")]
+    viewport_height: u32,
+}
+impl LuaApplicationState {
+    /// Создает новое состояние приложения с заданными размерами области просмотра
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            scene: Scene::default(),
+            active_camera: None,
+            viewport_width: width,
+            viewport_height: height,
+        }
+    }
 
-/// Трейт для регистрации статических методов в глобальной таблице Luau
-pub trait StaticMethods {
+    /// Установить активную камеру
+    pub fn set_active_camera(&mut self, camera_id: Option<NodeId>) {
+        self.active_camera = camera_id;
+    }
+
+    /// Изменить размер облатси просмотра
+    pub fn set_viewport_size(&mut self, width: u32, height: u32) {
+        self.viewport_width = width;
+        self.viewport_height = height;
+    }
+}
+
+/// Общий тип для совместного доступа к состоянию приложения
+pub type SharedLuaApplicationState = Arc<RwLock<LuaApplicationState>>;
+
+/// Типаж для регистрации статических методов в глобальной таблице Luau
+pub trait LuaStaticMethods {
     /// Создание таблицы статических методов
     fn create_static_methods(
         lua: &Lua,
-        scene: Arc<RwLock<Scene>>,
+        state: SharedLuaApplicationState,
         renderer: Arc<RenderPipeline>,
     ) -> LuaResult<Table>;
 }
@@ -54,7 +97,7 @@ impl Drop for ScriptEngineHandle {
 
 /// Запустить фоновый поток со скриптовым движком Luau и рантаймом Tokio
 pub fn spawn_script_engine(
-    scene: Arc<RwLock<Scene>>,
+    state: SharedLuaApplicationState,
     renderer: Arc<RenderPipeline>,
     script_source: String,
 ) -> SimpleResult<ScriptEngineHandle> {
@@ -74,7 +117,7 @@ pub fn spawn_script_engine(
             let local = LocalSet::new();
             local.block_on(&rt, async move {
                 tokio::select! {
-                    res = run_luau_vm(scene, renderer, &script_source) => {
+                    res = run_luau_vm(state, renderer, &script_source) => {
                         if let Err(err) = res {
                             log::error!("Luau script error: {err}");
                         }
@@ -95,7 +138,7 @@ pub fn spawn_script_engine(
 
 /// Запускает Luau VM и выполняет скрипт с доступом к сцене и рендереру
 async fn run_luau_vm(
-    scene: Arc<RwLock<Scene>>,
+    state: SharedLuaApplicationState,
     renderer: Arc<RenderPipeline>,
     script_source: &str,
 ) -> LuaResult<()> {
@@ -127,49 +170,51 @@ async fn run_luau_vm(
     )?;
 
     // 4. Создание куба на сцене из Luau
-    let scene_cube = Arc::clone(&scene);
+    let state_cube = Arc::clone(&state);
     let renderer_cube = Arc::clone(&renderer);
     cranberry.set(
         "spawn_cube",
         lua.create_function(move |_, material: Option<LuaMaterial>| {
-            let mut scene_guard = scene_cube
+            let mut state = state_cube
                 .write()
-                .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
+                .map_err(|_| mlua::Error::RuntimeError("State lock poisoned".to_string()))?;
 
             let material_id = material.map(|item| item.get_id());
             let mesh =
                 Mesh::try_new_cube(None).map_err(|e| mlua::Error::external(e.to_string()))?;
-            let mesh_id = scene_guard.register_mesh(mesh);
-            let node_id = scene_guard
+            let mesh_id = state.get_scene_mut().register_mesh(mesh);
+            let node_id = state
+                .get_scene_mut()
                 .create_mesh_node(mesh_id, material_id)
                 .map_err(|e| mlua::Error::external(e.to_string()))?;
 
             renderer_cube
-                .sync_scene(&scene_guard)
+                .sync_scene(state.get_scene())
                 .map_err(|e| mlua::Error::external(e.to_string()))?;
 
-            Ok(LuaNode::new(node_id, Arc::clone(&scene_cube)))
+            Ok(LuaNode::new(node_id, Arc::clone(&state_cube)))
         })?,
     )?;
 
     cranberry.set(
         "Light",
-        LuaLight::create_static_methods(&lua, Arc::clone(&scene), Arc::clone(&renderer))?,
+        LuaLight::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
-
     cranberry.set(
         "Texture",
-        LuaTexture::create_static_methods(&lua, Arc::clone(&scene), Arc::clone(&renderer))?,
+        LuaTexture::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
-
     cranberry.set(
         "Material",
-        LuaMaterial::create_static_methods(&lua, Arc::clone(&scene), Arc::clone(&renderer))?,
+        LuaMaterial::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
-
     cranberry.set(
         "Color",
-        LuaColor::create_static_methods(&lua, Arc::clone(&scene), Arc::clone(&renderer))?,
+        LuaColor::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
+    )?;
+    cranberry.set(
+        "Camera",
+        LuaCamera::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
 
     // Регистрируем модуль и в globals, и в package.loaded (для работы require("cranberry"))

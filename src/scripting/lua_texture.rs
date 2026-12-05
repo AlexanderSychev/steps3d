@@ -1,13 +1,13 @@
 //! Интеграция текстур в в Luau-скрипты
 
 use super::lua_color::LuaColor;
-use super::lua_engine::StaticMethods;
+use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
+use crate::graphics::MipMappedTexture;
 use crate::graphics::TextureId;
-use crate::graphics::{MipMappedTexture, Scene};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
 use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, Value};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// Обертка над текстурой для Luau-скриптов
 #[derive(Debug, Clone, CopyGetters)]
@@ -15,28 +15,29 @@ pub struct LuaTexture {
     /// Дескриптор текстуры
     #[getset(get_copy = "pub with_prefix")]
     id: TextureId,
-    /// Ссылка на сцену
+    /// Ссылка на состояние Luau-приложения
     #[getset(skip)]
-    scene: Arc<RwLock<Scene>>,
+    state: SharedLuaApplicationState,
 }
 impl LuaTexture {
     /// Создать обертку
-    pub fn new(id: TextureId, scene: Arc<RwLock<Scene>>) -> Self {
-        Self { id, scene }
+    pub fn new(id: TextureId, state: SharedLuaApplicationState) -> Self {
+        Self { id, state }
     }
 }
-impl StaticMethods for LuaTexture {
+impl LuaStaticMethods for LuaTexture {
     fn create_static_methods(
         lua: &Lua,
-        scene: Arc<RwLock<Scene>>,
+        state: SharedLuaApplicationState,
         renderer: Arc<RenderPipeline>,
     ) -> LuaResult<Table> {
         let texture_subtable = lua.create_table()?;
+        let state_for_new = Arc::clone(&state);
         texture_subtable.set(
             "new_from_file",
             lua.create_async_function(move |_, path: String| {
-                let scene = Arc::clone(&scene);
                 let renderer = Arc::clone(&renderer);
+                let state_for_new = Arc::clone(&state_for_new);
                 async move {
                     let mip_tex = tokio::task::spawn_blocking(move || {
                         MipMappedTexture::try_from_file(&path, None)
@@ -45,17 +46,17 @@ impl StaticMethods for LuaTexture {
                     .map_err(mlua::Error::external)?
                     .map_err(|e| mlua::Error::external(e.to_string()))?;
 
-                    let tex_id = {
-                        let mut scene_guard = scene
-                            .write()
-                            .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
-                        let id = scene_guard.register_texture(mip_tex);
+                    let tex_id: TextureId = {
+                        let mut app_state = state_for_new.write().map_err(|_| {
+                            LuaError::RuntimeError("State lock poisoned".to_string())
+                        })?;
+                        let id = app_state.get_scene_mut().register_texture(mip_tex);
                         renderer
-                            .sync_scene(&scene_guard)
+                            .sync_scene(app_state.get_scene())
                             .map_err(|e| mlua::Error::external(e.to_string()))?;
                         id
                     };
-                    Ok(LuaTexture::new(tex_id, Arc::clone(&scene)))
+                    Ok(LuaTexture::new(tex_id, Arc::clone(&state_for_new)))
                 }
             })?,
         )?;
@@ -68,11 +69,11 @@ impl UserData for LuaTexture {
 
         // Ширина (базового MIP-уровня)
         fields.add_field_method_get("width", |_, this| {
-            let scene = this
-                .scene
+            let state = this
+                .state
                 .read()
                 .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let maybe_texture = scene.get_texture(this.id);
+            let maybe_texture = state.get_scene().get_texture(this.id);
             let texture = maybe_texture
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
 
@@ -81,11 +82,11 @@ impl UserData for LuaTexture {
 
         // Высота (базового MIP-уровня)
         fields.add_field_method_get("height", |_, this| {
-            let scene = this
-                .scene
+            let state = this
+                .state
                 .read()
                 .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let maybe_texture = scene.get_texture(this.id);
+            let maybe_texture = state.get_scene().get_texture(this.id);
             let texture = maybe_texture
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
 
@@ -94,11 +95,11 @@ impl UserData for LuaTexture {
 
         // Число пикселей (в базовом MIP-уровне)
         fields.add_field_method_get("pixels_count", |_, this| {
-            let scene = this
-                .scene
+            let state = this
+                .state
                 .read()
                 .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let maybe_texture = scene.get_texture(this.id);
+            let maybe_texture = state.get_scene().get_texture(this.id);
             let texture = maybe_texture
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
 
@@ -107,11 +108,11 @@ impl UserData for LuaTexture {
 
         // Число MIP-уровней
         fields.add_field_method_get("mip_levels_count", |_, this| {
-            let scene = this
-                .scene
+            let state = this
+                .state
                 .read()
                 .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let maybe_texture = scene.get_texture(this.id);
+            let maybe_texture = state.get_scene().get_texture(this.id);
             let texture = maybe_texture
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
 
@@ -123,11 +124,11 @@ impl UserData for LuaTexture {
         methods.add_method(
             "set_pixel",
             |_, this, (x, y, color): (usize, usize, LuaColor)| {
-                let mut scene = this
-                    .scene
+                let mut state = this
+                    .state
                     .write()
-                    .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
-                let maybe_texture = scene.get_texture_mut(this.id);
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                let maybe_texture = state.get_scene_mut().get_texture_mut(this.id);
                 let texture = maybe_texture
                     .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
 

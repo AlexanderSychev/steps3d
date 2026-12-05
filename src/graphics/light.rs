@@ -48,6 +48,10 @@ impl PointLight {
         })
     }
 
+    pub fn get_intensity(&self) -> f32 {
+        self.intensity
+    }
+
     /// Изменить яркость источника
     pub fn set_intensity(&mut self, intensity: f32) -> SimpleResult<()> {
         if intensity.is_finite() && intensity > 0.0 {
@@ -328,9 +332,18 @@ impl LightSource {
     /// Получить цвет источника (есть у всех типов)
     pub fn get_color(&self) -> Srgb<u8> {
         match self {
-            LightSource::Point(point_light) => point_light.color,
-            LightSource::Directional(directional_light) => directional_light.color,
-            LightSource::Spot(spot_light) => spot_light.color,
+            LightSource::Point(point_light) => point_light.get_color(),
+            LightSource::Directional(directional_light) => directional_light.get_color(),
+            LightSource::Spot(spot_light) => spot_light.get_color(),
+        }
+    }
+
+    /// Получить цвет источника для записи
+    pub fn get_color_mut(&mut self) -> &mut Srgb<u8> {
+        match self {
+            LightSource::Point(point_light) => point_light.get_color_mut(),
+            LightSource::Directional(directional_light) => directional_light.get_color_mut(),
+            LightSource::Spot(spot_light) => spot_light.get_color_mut(),
         }
     }
 
@@ -346,9 +359,9 @@ impl LightSource {
     /// Получить яркость источника (есть у всех типов)
     pub fn get_intensity(&self) -> f32 {
         match self {
-            LightSource::Point(point_light) => point_light.intensity,
-            LightSource::Directional(directional_light) => directional_light.intensity,
-            LightSource::Spot(spot_light) => spot_light.intensity,
+            LightSource::Point(point_light) => point_light.get_intensity(),
+            LightSource::Directional(directional_light) => directional_light.get_intensity(),
+            LightSource::Spot(spot_light) => spot_light.get_intensity(),
         }
     }
 
