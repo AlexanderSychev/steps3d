@@ -7,6 +7,7 @@ use crate::graphics::{ClippingPlanes, FieldOfView, NodeId, Viewport};
 use crate::opengl::RenderPipeline;
 use mlua::{
     Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, UserDataMethods, Value,
+    UserDataFields
 };
 use std::sync::Arc;
 
@@ -44,14 +45,14 @@ impl LuaStaticMethods for LuaCamera {
         camera_subtable.set(
             "new",
             lua.create_function(move |_, params: Option<Table>| {
-                let mut fov_deg: f32 = 60.0;
+                let mut field_of_view = 60.0_f32.to_radians();
                 let mut maybe_near: Option<f32> = None;
                 let mut maybe_far: Option<f32> = None;
                 let mut set_active: Option<bool> = None;
 
                 if let Some(t) = params {
-                    if let Some(v) = t.get::<Option<f32>>("fov")? {
-                        fov_deg = v;
+                    if let Some(v) = t.get::<Option<f32>>("field_of_view")? {
+                        field_of_view = v;
                     }
                     maybe_near = t.get::<Option<f32>>("near")?;
                     maybe_far = t.get::<Option<f32>>("far")?;
@@ -70,7 +71,7 @@ impl LuaStaticMethods for LuaCamera {
                 )
                 .map_err(simple_error_to_lua_error)?;
 
-                let fov = FieldOfView::try_new_from_y_angle(fov_deg.to_radians(), viewport)
+                let fov = FieldOfView::try_new_from_y_angle(field_of_view, viewport)
                     .map_err(simple_error_to_lua_error)?;
 
                 let clipping = match (maybe_near, maybe_far) {
@@ -94,6 +95,86 @@ impl LuaStaticMethods for LuaCamera {
     }
 }
 impl UserData for LuaCamera {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("field_of_view", |_, this| {
+            let state = this
+                .state
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let camera = state
+                .get_scene()
+                .get_camera(this.node_id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Camera not found")))?;
+            Ok(camera.get_field_of_view().get_y_angle())
+        });
+        fields.add_field_method_set("field_of_view", |_, this, value: f32| {
+            let mut state = this
+                .state
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let camera = state
+                .get_scene_mut()
+                .get_camera_mut(this.node_id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Camera not found")))?;
+            camera
+                .get_field_of_view_mut()
+                .set_y_angle(value)
+                .map_err(simple_error_to_lua_error)
+        });
+
+        fields.add_field_method_get("near", |_, this| {
+            let state = this
+                .state
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let camera = state
+                .get_scene()
+                .get_camera(this.node_id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Camera not found")))?;
+            Ok(camera.get_clipping().get_near())
+        });
+        fields.add_field_method_set("near", |_, this, value: f32| {
+            let mut state = this
+                .state
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let camera = state
+                .get_scene_mut()
+                .get_camera_mut(this.node_id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Camera not found")))?;
+            camera
+                .get_clipping_mut()
+                .set_near(value)
+                .map_err(simple_error_to_lua_error)
+        });
+
+        fields.add_field_method_get("far", |_, this| {
+            let state = this
+                .state
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let camera = state
+                .get_scene()
+                .get_camera(this.node_id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Camera not found")))?;
+            Ok(camera.get_clipping().get_far())
+        });
+        fields.add_field_method_set("far", |_, this, value: f32| {
+            let mut state = this
+                .state
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let camera = state
+                .get_scene_mut()
+                .get_camera_mut(this.node_id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Camera not found")))?;
+            camera
+                .get_clipping_mut()
+                .set_far(value)
+                .map_err(simple_error_to_lua_error)
+        });
+    }
+
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         register_transform_methods(methods);
     }

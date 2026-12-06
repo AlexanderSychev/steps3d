@@ -6,7 +6,7 @@ print("Cranberry Engine (Luau + Tokio) запущен!")
 cranberry.wait(1.5)
 local tex = cranberry.Texture.new_from_file("./resources/textures/sides.png")
 local mat = cranberry.Material.new(cranberry.Color.new(255, 255, 180), tex)
-local hero_cube = cranberry.spawn_cube(mat)
+local hero_cube = cranberry.Mesh.new_cube(mat)
 hero_cube:set_position(0.0, 1.3, 4.5)
 
 --[[ Посчитать красную компоненту цвета от времени ]]

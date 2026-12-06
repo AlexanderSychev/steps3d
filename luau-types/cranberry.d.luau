@@ -85,8 +85,8 @@ declare extern type Material with
   diffuse_texture: Texture?
 end
 
---[[ Узел сцены ]]
-declare extern type SceneNode with
+--[[ Сетка полигонов ]]
+declare extern type Mesh with
   --[[
     Получить позицию в глобальной системе координат
     @return Позицию узла сцены (объект типа `Vector3D`)
@@ -206,6 +206,73 @@ declare extern type Light with
   function turn(self, x: number, y: number, z: number): ()
 end
 
+--[[ Параметры функции-конструктора камеры ]]
+export type CameraCreateParams = {
+  --[[ Угол обзора в радианах ]]
+  field_of_view: number?,
+  --[[ Ближняя плоскость отсечения ]]
+  near: number?,
+  --[[ Дальняя плоскость отсечения ]]
+  far: number?,
+  --[[ Сделать камеру активной ]]
+  active: boolean?,
+}
+
+--[[ Камера ]]
+declare extern type Camera with
+  --[[ Угол обзора в радианах ]]
+  field_of_view: number
+  --[[ Ближняя плоскость отсечения ]]
+  near: number
+  --[[ Дальняя плоскость отсечения ]]
+  far: number
+  --[[
+    Получить позицию в глобальной системе координат
+    @return Позицию узла сцены (объект типа `Vector3D`)
+  ]]
+  function get_position(self): Vector3D
+  --[[
+    Задать позицию в глобальной системе координат
+    @param x Позиция по оси X
+    @param y Позиция по оси Y
+    @param z Позиция по оси Z
+  ]]
+  function set_position(self, x: number, y: number, z: number): ()
+  --[[
+    Переместить объект на заданный вектор в локальной системе координат (т.е. с учетом ориентации)
+    @param x Смещение по оси X
+    @param y Смещение по оси Y
+    @param z Смещение по оси Z
+  ]]
+  function translate_local(self, x: number, y: number, z: number): ()
+  --[[
+    Переместить объект на заданный вектор в глобальной системе координат (т.е. без учета ориентации)
+    @param x Смещение по оси X
+    @param y Смещение по оси Y
+    @param z Смещение по оси Z
+  ]]
+  function translate_global(self, x: number, y: number, z: number): ()
+  --[[
+    Задать углы поворота объекта (все углы задаются в радианах)
+    @param x Поворот по оси X (он же тангаж, он же "pitch")
+    @param y Поворот по оси Y (он же рыскание, он же "yaw")
+    @param z Поворот по оси Z (он же крен, он же "roll")
+  ]]
+  function rotate(self, x: number, y: number, z: number): ()
+  --[[
+    Повернуть объект на заданные углы относительно текущей ориентации
+    @param x Поворот по оси X (он же тангаж, он же "pitch")
+    @param y Поворот по оси Y (он же рыскание, он же "yaw")
+    @param z Поворот по оси Z (он же крен, он же "roll")
+  ]]
+  function turn(self, x: number, y: number, z: number): ()
+  --[[
+    Создать узел сцены, использующий эту же сетку полигонов.
+    Позволяет дублировать одинаковые сетки без выделения лишней памяти.
+  ]]
+  function fork(self, material: Material?): Mesh
+end
+
 --[[ Интерфейс API движка ]]
 export type Cranberry = {
   --[[
@@ -218,22 +285,39 @@ export type Cranberry = {
     @param color Цвет
   ]]
 	set_ambient_color: (color: Color) -> (),
-  --[[
-    Загрузить текстуру из файла
-    @param path Путь до файла текстуры
-    @return Идентификатор загруженной текстуры
-  ]]
-	load_texture: (path: string) -> Texture,
-  --[[
-    Создать куб в сцене
-    @param material Материал текстуры
-  ]]
-	spawn_cube: (material: Material?) -> SceneNode,
-  --[[ Статические методы для объектов тип `Light` ]]
+  --[[ Дополнительные утилиты ]]
+  utils: {
+    --[[
+      Перевести градусы в радианы
+      @param degrees Значение угла в градусах
+    ]]
+    degrees_to_radians: (degrees: number) -> number,
+    --[[
+      Перевести радианы в градусы
+      @param radians Значение угла в радианах
+    ]]
+    radians_to_degrees: (radians: number) -> number,
+  },
+  Mesh: {
+    --[[
+      Создать куб
+      @param material Материал куба
+    ]]
+    new_cube: (material: Material?) -> Mesh,
+  },
+  --[[ Статические методы для объектов типа `Camera` ]]
+  Camera: {
+    --[[
+      Создать камеру
+      @param params Параметры камеры
+    ]]
+    new: (params: CameraCreateParams?) -> Camera,
+  },
+  --[[ Статические методы для объектов типа `Light` ]]
   Light: {
     new: (params: LightParams) -> Light,
   },
-  --[[ Статические методы для объектов тип `Color` ]]
+  --[[ Статические методы для объектов типа `Color` ]]
   Color: {
     --[[
       Статический метод-конструктор
@@ -244,13 +328,21 @@ export type Cranberry = {
     ]]
     new: (red: number, green: number, blue: number, alpha: number?) -> Color
   },
-  --[[ Статические методы для объектов тип `Texture` ]]
+  --[[ Статические методы для объектов типа `Texture` ]]
   Texture: {
-    --[[ Загрузить текстуру из файла ]]
+    --[[
+      Загрузить текстуру из файла
+      @param path Путь до файла текстуры
+    ]]
     new_from_file: (path: string) -> Texture
   },
-  --[[ Статические методы для объектов тип `Material` ]]
+  --[[ Статические методы для объектов типа `Material` ]]
   Material: {
+    --[[
+      Создать новый материал
+      @param color Цвет
+      @param texture Текстура
+    ]]
     new: (color: Color?, texture: Texture?) -> Material
   }
 }

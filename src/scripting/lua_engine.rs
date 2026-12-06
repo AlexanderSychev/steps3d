@@ -4,8 +4,8 @@ use super::lua_camera::LuaCamera;
 use super::lua_color::LuaColor;
 use super::lua_light::LuaLight;
 use super::lua_material::LuaMaterial;
-use super::lua_node::LuaNode;
 use super::lua_texture::LuaTexture;
+use super::lua_mesh::LuaMesh;
 use crate::graphics::{NodeId, Scene};
 use crate::opengl::RenderPipeline;
 use getset::{CopyGetters, Getters, MutGetters};
@@ -142,7 +142,6 @@ async fn run_luau_vm(
     renderer: Arc<RenderPipeline>,
     script_source: &str,
 ) -> LuaResult<()> {
-    use crate::graphics::Mesh;
     use palette::Srgba;
 
     let lua = Lua::new();
@@ -169,33 +168,22 @@ async fn run_luau_vm(
         })?,
     )?;
 
-    // 4. Создание куба на сцене из Luau
-    let state_cube = Arc::clone(&state);
-    let renderer_cube = Arc::clone(&renderer);
-    cranberry.set(
-        "spawn_cube",
-        lua.create_function(move |_, material: Option<LuaMaterial>| {
-            let mut state = state_cube
-                .write()
-                .map_err(|_| mlua::Error::RuntimeError("State lock poisoned".to_string()))?;
-
-            let material_id = material.map(|item| item.get_id());
-            let mesh =
-                Mesh::try_new_cube(None).map_err(|e| mlua::Error::external(e.to_string()))?;
-            let mesh_id = state.get_scene_mut().register_mesh(mesh);
-            let node_id = state
-                .get_scene_mut()
-                .create_mesh_node(mesh_id, material_id)
-                .map_err(|e| mlua::Error::external(e.to_string()))?;
-
-            renderer_cube
-                .sync_scene(state.get_scene())
-                .map_err(|e| mlua::Error::external(e.to_string()))?;
-
-            Ok(LuaNode::new(node_id, Arc::clone(&state_cube)))
-        })?,
+    // Утилитарные функции
+    let utils_subtable = lua.create_table()?;
+    utils_subtable.set(
+        "degrees_to_radians",
+        lua.create_function(|_, degrees: f64| Ok(degrees.to_radians()))?,
     )?;
+    utils_subtable.set(
+        "radians_to_degrees",
+        lua.create_function(|_, radians: f64| Ok(radians.to_degrees()))?,
+    )?;
+    cranberry.set("utils", utils_subtable)?;
 
+    cranberry.set(
+        "Mesh",
+        LuaMesh::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
+    )?;
     cranberry.set(
         "Light",
         LuaLight::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,

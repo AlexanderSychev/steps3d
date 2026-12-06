@@ -10,5 +10,6 @@ mod lua_material;
 mod lua_node;
 mod lua_scene;
 mod lua_texture;
+mod lua_mesh;
 
 pub use lua_engine::{LuaApplicationState, spawn_script_engine};
