@@ -1,4 +1,5 @@
-
+--[[ Любой объект сцены ]]
+export type SceneNode = Pivot | Mesh | Camera | Light
 
 --[[ Интерфейс API движка ]]
 export type Cranberry = {

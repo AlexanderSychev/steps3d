@@ -88,6 +88,10 @@ local elapsed = 0.0
 local hero_cube: Mesh? = nil
 local pulse_color = cranberry.Color.new(get_pulse_red(0.0), 13, 38)
 
+-- 6. Точка, вокруг которой будет крутиться куб
+local orbit_pivot = cranberry.Pivot.new()
+orbit_pivot:set_position(0.0, 1.3, 4.5)
+
 -- 6. Ждем готовности GPU
 wait_for_gpu()
 
@@ -134,10 +138,15 @@ while true do
 	-- Через 1.5 секунды клонируем куб через fork() без повторной загрузки геометрии!
 	if elapsed >= 1.5 and hero_cube == nil then
 		hero_cube = cube:fork(hero_mat)
+    -- Так-то проверка не особо нужна, но Luau требует
     if hero_cube ~= nil then
-      hero_cube:set_position(0.0, 1.3, 4.5)
+      hero_cube:set_parent(orbit_pivot)
+      hero_cube:set_position(1.2, 0.0, 0.0)
     end
 	end
+
+  -- Вращаем только пивот — куб автоматически летит по орбите вокруг него
+  orbit_pivot:turn(0.0, 1.5 * dt, 0.0)
 
 	if hero_cube ~= nil then
 		local y = 1.3 + math.sin(elapsed * 2.5) * 0.35
