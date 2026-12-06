@@ -8,7 +8,7 @@ pub fn simple_error_to_lua_error(value: SimpleError) -> LuaError {
     LuaError::RuntimeError(value.to_string())
 }
 
-/// Преобразование `LuaError` в `SimpleError`
-pub fn lua_error_to_simple_error(value: LuaError) -> SimpleError {
-    SimpleError::new(value.to_string())
-}
+// /// Преобразование `LuaError` в `SimpleError`
+// pub fn lua_error_to_simple_error(value: LuaError) -> SimpleError {
+//     SimpleError::new(value.to_string())
+// }
