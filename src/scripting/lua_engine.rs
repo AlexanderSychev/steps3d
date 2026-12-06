@@ -295,7 +295,7 @@ async fn run_luau_vm(
                     result.set("errors", lua.create_table()?)?;
                 }
                 GpuInitStatus::Failed(errors) => {
-                    result.set("failed", "failed")?;
+                    result.set("state", "failed")?;
                     result.set("errors", errors)?;
                 }
             }
