@@ -177,6 +177,15 @@ impl UserData for LuaCamera {
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         register_transform_methods(methods);
+
+        methods.add_method("activate", |_, this, ()| {
+            let mut state = this
+                .state
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            state.set_active_camera(Some(this.node_id));
+            Ok(())
+        });
     }
 }
 impl FromLua for LuaCamera {

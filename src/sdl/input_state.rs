@@ -6,7 +6,7 @@ use sdl2::mouse::MouseButton;
 use std::collections::HashSet;
 
 /// Состояние ввода
-#[derive(Debug, CopyGetters)]
+#[derive(Debug, Clone, CopyGetters)]
 pub struct SdlInputState {
     /// Нажатые клавиши
     #[getset(skip)]
@@ -78,5 +78,20 @@ impl SdlInputState {
             }
             _ => (),
         }
+    }
+
+    /// Слить состояние кадра в общее состояние для Luau, накапливая дельту мыши
+    pub fn sync_into(&self, target: &mut Self) {
+        target.pressed_keys.clone_from(&self.pressed_keys);
+        target.pressed_mouse_buttons.clone_from(&self.pressed_mouse_buttons);
+        target.mouse_position_absolute = self.mouse_position_absolute;
+        target.mouse_position_relative += self.mouse_position_relative;
+    }
+
+    /// Забрать накопленную дельту мыши и обнулить её (вызывается из Luau)
+    pub fn consume_mouse_relative(&mut self) -> IVec2 {
+        let delta = self.mouse_position_relative;
+        self.mouse_position_relative = IVec2::ZERO;
+        delta
     }
 }

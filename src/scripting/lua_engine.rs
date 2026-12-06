@@ -6,8 +6,10 @@ use super::lua_light::LuaLight;
 use super::lua_material::LuaMaterial;
 use super::lua_mesh::LuaMesh;
 use super::lua_texture::LuaTexture;
+use super::lua_input_state::LuaInput;
 use crate::graphics::{NodeId, Scene};
 use crate::opengl::RenderPipeline;
+use crate::sdl::SdlInputState;
 use getset::{CopyGetters, Getters, MutGetters};
 use glam::Vec3;
 use mlua::{Lua, Result as LuaResult, Table};
@@ -35,6 +37,12 @@ pub struct LuaApplicationState {
     /// Высота области просмотра в пикселях
     #[getset(get_copy = "pub with_prefix")]
     viewport_height: u32,
+    /// Снимок состояния ввода с SDL
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    input: SdlInputState,
+    /// Флаг выхода
+    #[getset(get_copy = "pub with_prefix")]
+    should_quit: bool,
 }
 impl LuaApplicationState {
     /// Создает новое состояние приложения с заданными размерами области просмотра
@@ -44,6 +52,8 @@ impl LuaApplicationState {
             active_camera: None,
             viewport_width: width,
             viewport_height: height,
+            input: SdlInputState::new(),
+            should_quit: false,
         }
     }
 
@@ -56,6 +66,11 @@ impl LuaApplicationState {
     pub fn set_viewport_size(&mut self, width: u32, height: u32) {
         self.viewport_width = width;
         self.viewport_height = height;
+    }
+
+    /// Запросить завершение приложения
+    pub fn request_quit(&mut self) {
+        self.should_quit = true;
     }
 }
 
@@ -205,7 +220,23 @@ async fn run_luau_vm(
         LuaCamera::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
 
-    // Регистрируем модуль и в globals, и в package.loaded (для работы require("cranberry"))
+    cranberry.set(
+        "input",
+        LuaInput::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
+    )?;
+
+    let state_quit = Arc::clone(&state);
+    cranberry.set(
+        "quit",
+        lua.create_function(move |_, ()| {
+            let mut app_state = state_quit
+                .write()
+                .map_err(|_| mlua::Error::RuntimeError("State lock poisoned".to_string()))?;
+            app_state.request_quit();
+            Ok(())
+        })?,
+    )?;
+
     // Регистрируем модуль в глобальной области видимости Luau
     lua.globals().set("cranberry", cranberry)?;
 
