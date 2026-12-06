@@ -1,5 +1,8 @@
 -- resources/scripts/main.luau
 
+local BLACK = cranberry.Color.new(0, 0, 0);
+local WHITE = cranberry.Color.new(0, 0, 0);
+
 local Key = cranberry.input.KeyboardButton
 local deg2rad = cranberry.utils.degrees_to_radians
 
@@ -17,14 +20,68 @@ local function wait_for_gpu()
   end
 end
 
-print("Cranberry Engine: инициализация сцены из Luau...")
+cranberry.utils.Logger.debug("Cranberry Engine: инициализация сцены из Luau...")
 
 -- 1. Загружаем текстуры и создаём материалы
-local crate_tex = cranberry.Texture.new_from_file("./resources/textures/sides.png")
+local crate_tex = cranberry.Texture.new_from_file("./resources/textures/crate.png")
 local crate_mat = cranberry.Material.new(nil, crate_tex)
-local floor_mat = cranberry.Material.new(cranberry.Color.new(180, 175, 165), nil)
+
+local floor_text = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall.png")
+local floor_mat = cranberry.Material.new(cranberry.Color.new(180, 175, 165), floor_text)
+
 local sphere_mat = cranberry.Material.new(cranberry.Color.new(140, 210, 255), nil)
+
 local hero_mat = cranberry.Material.new(cranberry.Color.new(255, 255, 180), crate_tex)
+
+-- "Моргающая" шахматная текстура
+local checkerboard_texure = cranberry.Texture.new(2, 2, cranberry.Color.new(255, 255, 255))
+local checkerboard_material = cranberry.Material.new(nil, checkerboard_texure)
+
+-- Функция перерисовки моргающей текстуры
+local function redraw_checkerboard_texure(mirror: boolean)
+  checkerboard_texure:bulk_set_pixel({
+    {
+      x = 0,
+      y = 0,
+      color = if mirror then WHITE else BLACK,
+    },
+    {
+      x = 1,
+      y = 0,
+      color = if mirror then BLACK else WHITE,
+    },
+    {
+      x = 0,
+      y = 1,
+      color = if mirror then WHITE else BLACK,
+    },
+    {
+      x = 1,
+      y = 1,
+      color = if mirror then BLACK else WHITE,
+    },
+  })
+end
+redraw_checkerboard_texure(false)
+
+-- Счетчик и функция обновления моргающей текстуры
+local checkboard_counter = cranberry.utils.RingCounter.new(600);
+local function switch_checkerboard_texture()
+  checkboard_counter:increment()
+  if checkboard_counter.current == 300 then
+    cranberry.utils.Logger.debug("Frame #300, redraw texture")
+    redraw_checkerboard_texure(false)
+    wait_for_gpu()
+  elseif checkboard_counter.current == 600 then
+    cranberry.utils.Logger.debug("Frame #600, redraw texture")
+    redraw_checkerboard_texure(true)
+    wait_for_gpu()
+  end
+end
+
+-- Создаем куб с "моргающей" текстурой
+local checkboard_cube = cranberry.Mesh.new_cube(checkerboard_material)
+checkboard_cube:set_position(0.0, 0.0, 10.0)
 
 -- 2. Создаём геометрию сцены
 local cube = cranberry.Mesh.new_cube(crate_mat)
@@ -98,7 +155,9 @@ wait_for_gpu()
 local last_time = cranberry.utils.time()
 
 while true do
-	local now = cranberry.utils.time()
+  switch_checkerboard_texture()
+
+  local now = cranberry.utils.time()
 	local dt = math.min(now - last_time, 0.1) -- защита от скачков dt
 	last_time = now
 	elapsed += dt

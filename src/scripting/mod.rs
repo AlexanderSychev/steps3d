@@ -11,5 +11,6 @@ mod lua_mesh;
 mod lua_pivot;
 mod lua_scene;
 mod lua_texture;
+mod lua_utils;
 
 pub use lua_engine::{LuaApplicationState, ScriptExit, spawn_script_engine};

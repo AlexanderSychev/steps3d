@@ -381,6 +381,83 @@ impl RegularTexture {
         })
     }
 
+    /// Обновить содержимое текстуры в GPU
+    pub fn refresh(
+        &self,
+        mipmapped: &MipMappedTexture,
+    ) -> SimpleResult<RenderTaskHandle<SimpleResult<()>>> {
+        // Преобразование и валидация размеров текстуры
+        let width = mipmapped.get_width();
+        let height = mipmapped.get_height();
+        if width != self.width || height != self.height {
+            return Err(simple_error!(
+                "Texture sizes are not equal: expexted {}x{}, got {}x{}",
+                self.width,
+                self.height,
+                width,
+                height
+            ));
+        }
+        let gl_width = i32::try_from(width).map_err(|err| simple_error!(err.to_string()))?;
+        let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
+
+        // Форматы текстуры
+        let gl_app_format = gl::RGBA;
+
+        // Назначение текстуры
+        let target = MipmappedTextureTarget::Texture2d;
+
+        let mut flipped_levels: Vec<Vec<palette::Srgba<u8>>> =
+            Vec::with_capacity(mipmapped.get_mip_levels_count());
+        let mut level_width = width;
+        for i in 0..mipmapped.get_mip_levels_count() {
+            let pixels = mipmapped.get_pixels(i)?;
+            flipped_levels.push(Self::flip_rows_vertically(pixels, level_width));
+            level_width = (level_width / 2).max(1);
+        }
+
+        Ok(self.with_bound(
+            TextureUnit::UNITS[0],
+            move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                let mut raw_levels: Vec<&[u8]> = Vec::with_capacity(flipped_levels.len());
+                for level_pixels in &flipped_levels {
+                    let level: &[u8] = bytemuck::try_cast_slice(level_pixels)
+                        .map_err(|err| simple_error!(err.to_string()))?;
+                    raw_levels.push(level);
+                }
+
+                // Включаем выравнивание данных пикселя (на время выполнения метода)
+                let unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
+
+                // Загружаем пиксели в текстуру
+                let (mut level_width, mut level_height) = (gl_width, gl_height);
+                for (level, pixels) in raw_levels.iter().enumerate() {
+                    unsafe {
+                        gl::TexSubImage2D(
+                            target as u32,
+                            level as i32,
+                            0,
+                            0,
+                            level_width,
+                            level_height,
+                            gl_app_format,
+                            gl::UNSIGNED_BYTE,
+                            pixels.as_ptr().cast(),
+                        );
+                    }
+
+                    level_width = (level_width / 2).max(1);
+                    level_height = (level_height / 2).max(1);
+                }
+
+                {
+                    let errors_manager = unpack_alignment_guard.get_context().get_errors_manager();
+                    errors_manager.check_errors()
+                }
+            },
+        ))
+    }
+
     /// Сделать текстуру текущей
     pub fn bind<'guard, 'native>(
         &self,
@@ -440,14 +517,9 @@ impl RegularTexture {
             })
     }
 
-    /// Получить ширину текстуры
-    pub fn get_width(&self) -> usize {
-        self.width
-    }
-
-    /// Получить высоту текстуры
-    pub fn get_height(&self) -> usize {
-        self.height
+    /// Получить дескриптор инициализации текстуры
+    pub(in crate::opengl) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
+        self.init_handle.clone()
     }
 
     /// Получить статус инициализации текстуры

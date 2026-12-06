@@ -6,6 +6,25 @@ export type GpuInitStatus = {
   errors: { string },
 }
 
+--[[ Кольцевой счётчик (обычно нужен для подсчёта кадров) ]]
+declare extern type RingCounter with
+  --[[ Текущее значение ]]
+  current: number
+  --[[ Максимальное значение ]]
+  max: number
+  --[[ Увеличить счётчик на 1, сбрасывая его при достижении максимума ]]
+  function increment(self): ()
+end
+
+--[[ Логгер. В отличие от встроенного "print" пишет в лог движка и нормально работает с русским алфавитом. ]]
+export type LoggerModule = {
+  debug: (message: string) -> (),
+  error: (message: string) -> (),
+  info: (message: string) -> (),
+  trace: (message: string) -> (),
+  warn: (message: string) -> (),
+};
+
 --[[ Дополнительные утилиты ]]
 export type UtilsModule = {
   --[[ Получить статус инициализации GPU ]]
@@ -22,4 +41,11 @@ export type UtilsModule = {
     @param radians Значение угла в радианах
   ]]
   radians_to_degrees: (radians: number) -> number,
+  --[[ Логгер ]]
+  Logger: LoggerModule,
+  --[[ Статические методы кольцевого счетчика ]]
+  RingCounter: {
+    --[[ Создать новый кольцевой счетчик ]]
+    new: (max: number?) -> RingCounter
+  },
 }

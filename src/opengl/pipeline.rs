@@ -203,6 +203,9 @@ impl RenderPipeline {
         // Проверяем, что начальная настройка OpenGL завершилась без ошибок
         self.try_ensure_initialized()?;
 
+        // Синхронизируем изменения сцены до постановки команды отрисовки в очередь.
+        self.sync_scene(scene)?;
+
         // Вычисляем матрицы камеры
         let view = scene.get_camera_view_matrix(camera_node_id)?;
         let projection = scene.get_camera_projection_matrix(camera_node_id)?;
