@@ -18,6 +18,8 @@ export type Cranberry = {
   quit: () -> (),
   --[[ Утилиты для устроств ввода ]]
   input: InputModule,
+  --[[ Опорная точка ]]
+  Pivot: PivotModule,
   --[[ Полигональная сетка ]]
   Mesh: MeshModule,
   --[[ Статические методы для объектов типа `Camera` ]]

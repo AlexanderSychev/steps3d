@@ -7,6 +7,7 @@ use super::lua_light::LuaLight;
 use super::lua_material::LuaMaterial;
 use super::lua_mesh::LuaMesh;
 use super::lua_texture::LuaTexture;
+use super::lua_pivot::LuaPivot;
 use crate::graphics::{NodeId, Scene};
 use crate::opengl::RenderPipeline;
 use crate::sdl::SdlInputState;
@@ -288,11 +289,11 @@ async fn run_luau_vm(
                 GpuInitStatus::Pending => {
                     result.set("state", "pending")?;
                     result.set("errors", lua.create_table()?)?;
-                },
+                }
                 GpuInitStatus::Ready => {
                     result.set("state", "ready")?;
                     result.set("errors", lua.create_table()?)?;
-                },
+                }
                 GpuInitStatus::Failed(errors) => {
                     result.set("failed", "failed")?;
                     result.set("errors", errors)?;
@@ -339,6 +340,10 @@ async fn run_luau_vm(
     cranberry.set(
         "Camera",
         LuaCamera::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
+    )?;
+    cranberry.set(
+        "Pivot",
+        LuaPivot::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
 
     cranberry.set(

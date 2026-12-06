@@ -8,6 +8,7 @@ mod lua_input_state;
 mod lua_light;
 mod lua_material;
 mod lua_mesh;
+mod lua_pivot;
 mod lua_scene;
 mod lua_texture;
 
