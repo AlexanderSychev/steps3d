@@ -23,15 +23,19 @@ declare extern type Texture with
     @param x Координата пикселя по ширине
     @param y Координата пикселя по высоте
     @param color Новый цвет пикселя
+
+    @return Булево значение, равное `true`, если пиксель действительно изменился
   ]]--
-  function set_pixel(self, x: number, y: number, color: Color): ()
+  function set_pixel(self, x: number, y: number, color: Color): boolean
   --[[
     Перекрасить несколько пикселей текстуры.
     Метод предпочтителен для массовой перекраски, так как вызовет перерасчет MIP-уровней только один раз.
 
     @param pixels Массив пикселей для перекраски
+
+    @return Булево значение, равное `true`, если хотя бы один пиксель действительно изменился
   ]]--
-  function bulk_set_pixel(self, pixels: {BulkSetPixelItem}): ()
+  function bulk_set_pixel(self, pixels: {BulkSetPixelItem}): boolean
 end
 
 --[[ Материал ]]

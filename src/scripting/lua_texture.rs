@@ -178,9 +178,9 @@ impl UserData for LuaTexture {
                 let texture = maybe_texture
                     .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
 
-                texture.set_pixel(x, y, color.into());
+                let has_changes = texture.set_pixel(x, y, color.into());
 
-                Ok(())
+                Ok(has_changes)
             },
         );
 
@@ -196,7 +196,7 @@ impl UserData for LuaTexture {
                 pixels.push((x, y, color.into()));
             }
             if pixels.len() == 0 {
-                return Ok(());
+                return Ok(false);
             }
 
             let mut state = this
@@ -207,9 +207,9 @@ impl UserData for LuaTexture {
                 .get_scene_mut()
                 .get_texture_mut(this.id)
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
-            texture.bulk_set_pixel(&pixels);
+            let has_changes = texture.bulk_set_pixel(&pixels);
 
-            Ok(())
+            Ok(has_changes)
         })
     }
 }

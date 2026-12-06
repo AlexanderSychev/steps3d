@@ -1,5 +1,6 @@
 //! Работа с изображениями
 
+use super::revision::Revision;
 use getset::{CopyGetters, Getters};
 use image::{DynamicImage, ImageReader, Rgba, RgbaImage, imageops::FilterType};
 use palette::Srgba;
@@ -9,6 +10,9 @@ use std::path::Path;
 /// Изображение в памяти
 #[derive(Debug, Clone, CopyGetters, Getters)]
 pub struct Picture {
+    /// Версия текстуры ("поднимается" при каждом изменении)
+    #[getset(get_copy = "pub with_prefix")]
+    revision: Revision,
     /// Ширина в пикселях
     #[getset(get_copy = "pub with_prefix")]
     width: usize,
@@ -40,6 +44,7 @@ impl Picture {
             .ok_or_else(|| simple_error!("Pixels count overflow"))?;
         let pixels = vec![maybe_fill.unwrap_or(Srgba::new(0, 0, 0, 255)); count];
         Ok(Picture {
+            revision: Revision::new(),
             width,
             height,
             pixels,
@@ -71,6 +76,7 @@ impl Picture {
             .collect();
 
         Ok(Picture {
+            revision: Revision::new(),
             width,
             height,
             pixels,
@@ -87,14 +93,21 @@ impl Picture {
         self.pixels.as_slice()
     }
 
-    /// Установить новый цвет пикселя по координатам
-    pub fn set_pixel(&mut self, x: usize, y: usize, color: Srgba<u8>) {
+    /// Установить новый цвет пикселя по координатам.
+    /// Возвращает булево значение, равное `true`, если пиксель действительно изменился.
+    pub fn set_pixel(&mut self, x: usize, y: usize, color: Srgba<u8>) -> bool {
         if x >= self.width || y >= self.height {
-            return;
+            return false;
         }
 
         let index = y * self.width + x;
-        self.pixels[index] = color;
+        if self.pixels[index] != color {
+            self.pixels[index] = color;
+            self.revision.bump();
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -167,6 +180,8 @@ impl MipMappedTextureGenerator {
 /// Текстура с предварительно рассчитанными MIP-уровнями
 #[derive(Debug, Clone)]
 pub struct MipMappedTexture {
+    /// Версия текстуры ("поднимается" при каждом изменении)
+    revision: Revision,
     /// Ширина в пикселях
     width: usize,
     /// Высота в пикселях
@@ -193,6 +208,7 @@ impl MipMappedTexture {
         let pixels = MipMappedTextureGenerator::Pixels(picture.get_pixels().to_vec())
             .generate_mip_levels(picture.get_width(), picture.get_height(), filter);
         Ok(MipMappedTexture {
+            revision: Revision::new(),
             width: picture.get_width(),
             height: picture.get_height(),
             filter,
@@ -227,6 +243,7 @@ impl MipMappedTexture {
             MipMappedTextureGenerator::Image(picture).generate_mip_levels(width, height, filter);
 
         Ok(MipMappedTexture {
+            revision: Revision::new(),
             width,
             height,
             filter,
@@ -255,45 +272,55 @@ impl MipMappedTexture {
         self.pixels.len()
     }
 
-    /// Установить новый цвет пикселя по координатам
-    pub fn set_pixel(&mut self, x: usize, y: usize, color: Srgba<u8>) {
+    /// Установить новый цвет пикселя по координатам.
+    /// Автоматически пересчитывает MIP-уровни, так что операция на самом деле довольно тяжелая.
+    /// Возвращает булево значение, равное `true`, если пиксель действительно изменился.
+    pub fn set_pixel(&mut self, x: usize, y: usize, color: Srgba<u8>) -> bool {
         if x >= self.width || y >= self.height {
-            return;
+            return false;
         }
 
         let index = y * self.width + x;
-        let mut pixels = self.pixels[0].clone();
-        pixels[index] = color;
-
-        self.pixels = MipMappedTextureGenerator::Pixels(pixels).generate_mip_levels(
-            self.width,
-            self.height,
-            self.filter,
-        );
+        if color != self.pixels[0][index] {
+            let mut pixels = self.pixels[0].clone();
+            pixels[index] = color;
+            self.pixels = MipMappedTextureGenerator::Pixels(pixels).generate_mip_levels(
+                self.width,
+                self.height,
+                self.filter,
+            );
+            self.revision.bump();
+            true
+        } else {
+            false
+        }
     }
 
     /// Установить новые цвета для нескольких пикселей.
-    ///
     /// Данный метод предпочтителен для "массовых" перекрасок, так как пересчитывает MIP-уровни один раз.
-    pub fn bulk_set_pixel(&mut self, updates: &[(usize, usize, Srgba<u8>)]) {
+    /// Возвращает булево значение, равное `true`, если хотя бы один пиксель действительно изменился.
+    pub fn bulk_set_pixel(&mut self, updates: &[(usize, usize, Srgba<u8>)]) -> bool {
         if updates.len() == 0 {
-            return;
+            return false;
         }
 
         let mut pixels = self.pixels[0].clone();
         for &(x, y, color) in updates {
-            if x >= self.width || y >= self.height {
-                continue;
+            if x < self.width && y < self.height {
+                pixels[y * self.width + x] = color;
             }
-
-            let index = y * self.width + x;
-            pixels[index] = color;
         }
+        if pixels == self.pixels[0] {
+            return false;
+        }
+
         self.pixels = MipMappedTextureGenerator::Pixels(pixels).generate_mip_levels(
             self.width,
             self.height,
             self.filter,
         );
+        self.revision.bump();
+        true
     }
 
     /// Получить пиксели для MIP-уровня
@@ -303,5 +330,139 @@ impl MipMappedTexture {
             .get(level)
             .ok_or(simple_error!("Unknown MIP-level: {}", level))?;
         Ok(pixels.as_slice())
+    }
+
+    /// Получить текущую версию текстуры
+    pub fn get_revision(&self) -> Revision {
+        self.revision
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn color(red: u8, green: u8, blue: u8) -> Srgba<u8> {
+        Srgba::new(red, green, blue, 255)
+    }
+
+    fn new_mip_texture(width: usize, height: usize, fill: Srgba<u8>) -> MipMappedTexture {
+        let picture = Picture::try_new(width, height, Some(fill)).unwrap();
+        MipMappedTexture::try_from_picture(picture, Some(FilterType::Lanczos3)).unwrap()
+    }
+
+    #[test]
+    fn picture_set_pixel_reports_changes_and_updates_revision() {
+        let original = color(0, 0, 0);
+        let replacement = color(255, 0, 0);
+        let mut picture = Picture::try_new(2, 2, Some(original)).unwrap();
+
+        assert!(picture.set_pixel(1, 0, replacement));
+        assert_eq!(picture.get_pixels()[1], replacement);
+        assert_eq!(u64::from(picture.get_revision()), 1);
+    }
+
+    #[test]
+    fn picture_set_pixel_noop_and_out_of_bounds_do_not_update_revision() {
+        let original = color(0, 0, 0);
+        let mut picture = Picture::try_new(2, 2, Some(original)).unwrap();
+
+        assert!(!picture.set_pixel(0, 0, original));
+        assert!(!picture.set_pixel(2, 0, color(255, 0, 0)));
+        assert!(!picture.set_pixel(0, 2, color(255, 0, 0)));
+        assert_eq!(u64::from(picture.get_revision()), 0);
+        assert!(picture.get_pixels().iter().all(|pixel| *pixel == original));
+    }
+
+    #[test]
+    fn mipmapped_set_pixel_rebuilds_mips_and_updates_revision() {
+        let original = color(0, 0, 0);
+        let replacement = color(255, 0, 0);
+        let mut texture = new_mip_texture(4, 4, original);
+        let mut expected_picture = Picture::try_new(4, 4, Some(original)).unwrap();
+        assert!(expected_picture.set_pixel(1, 2, replacement));
+        let expected_texture =
+            MipMappedTexture::try_from_picture(expected_picture, Some(FilterType::Lanczos3))
+                .unwrap();
+
+        assert!(texture.set_pixel(1, 2, replacement));
+        assert_eq!(u64::from(texture.get_revision()), 1);
+        assert_eq!(
+            texture.get_mip_levels_count(),
+            expected_texture.get_mip_levels_count()
+        );
+        for level in 0..texture.get_mip_levels_count() {
+            assert_eq!(
+                texture.get_pixels(level).unwrap(),
+                expected_texture.get_pixels(level).unwrap(),
+                "unexpected pixels at MIP level {level}"
+            );
+        }
+    }
+
+    #[test]
+    fn mipmapped_set_pixel_noop_and_out_of_bounds_do_not_update_revision() {
+        let original = color(0, 0, 0);
+        let mut texture = new_mip_texture(2, 2, original);
+
+        assert!(!texture.set_pixel(0, 0, original));
+        assert!(!texture.set_pixel(2, 0, color(255, 0, 0)));
+        assert!(!texture.set_pixel(0, 2, color(255, 0, 0)));
+        assert_eq!(u64::from(texture.get_revision()), 0);
+        assert!(
+            texture
+                .get_pixels(0)
+                .unwrap()
+                .iter()
+                .all(|pixel| *pixel == original)
+        );
+    }
+
+    #[test]
+    fn mipmapped_bulk_set_pixel_applies_updates_in_order_and_bumps_once() {
+        let original = color(0, 0, 0);
+        let first_update = color(255, 0, 0);
+        let final_update = color(0, 255, 0);
+        let other_update = color(0, 0, 255);
+        let mut texture = new_mip_texture(2, 2, original);
+
+        assert!(texture.bulk_set_pixel(&[
+            (0, 0, first_update),
+            (0, 0, final_update),
+            (1, 1, other_update),
+        ]));
+        assert_eq!(texture.get_pixels(0).unwrap()[0], final_update);
+        assert_eq!(texture.get_pixels(0).unwrap()[3], other_update);
+        assert_eq!(u64::from(texture.get_revision()), 1);
+    }
+
+    #[test]
+    fn mipmapped_bulk_set_pixel_returns_false_if_updates_net_to_no_change() {
+        let original = color(0, 0, 0);
+        let mut texture = new_mip_texture(2, 2, original);
+
+        assert!(!texture.bulk_set_pixel(&[
+            (0, 0, color(255, 0, 0)),
+            (0, 0, original),
+            (2, 0, color(0, 255, 0)),
+        ]));
+        assert_eq!(u64::from(texture.get_revision()), 0);
+        assert!(
+            texture
+                .get_pixels(0)
+                .unwrap()
+                .iter()
+                .all(|pixel| *pixel == original)
+        );
+    }
+
+    #[test]
+    fn mipmapped_bulk_set_pixel_empty_or_out_of_bounds_updates_are_noops() {
+        let original = color(0, 0, 0);
+        let mut texture = new_mip_texture(2, 2, original);
+
+        assert!(!texture.bulk_set_pixel(&[]));
+        assert!(!texture.bulk_set_pixel(&[(2, 0, color(255, 0, 0)), (0, 2, color(0, 255, 0)),]));
+        assert_eq!(u64::from(texture.get_revision()), 0);
     }
 }
