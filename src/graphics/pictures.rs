@@ -185,7 +185,10 @@ impl TryFrom<Picture> for MipMappedTexture {
 }
 impl MipMappedTexture {
     /// Создать текстуру из изображения
-    pub fn try_from_picture(picture: Picture, maybe_filter: Option<FilterType>) -> SimpleResult<Self> {
+    pub fn try_from_picture(
+        picture: Picture,
+        maybe_filter: Option<FilterType>,
+    ) -> SimpleResult<Self> {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
         let pixels = MipMappedTextureGenerator::Pixels(picture.get_pixels().to_vec())
             .generate_mip_levels(picture.get_width(), picture.get_height(), filter);

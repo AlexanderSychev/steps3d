@@ -12,9 +12,10 @@ use crate::opengl::RenderPipeline;
 use crate::sdl::SdlInputState;
 use getset::{CopyGetters, Getters, MutGetters};
 use glam::Vec3;
-use mlua::{Lua, Result as LuaResult, Table};
+use mlua::{Lua, Result as LuaResult, Table, VmState};
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
@@ -102,6 +103,7 @@ pub enum ScriptExit {
 /// Хэндл управления фоновым скриптовым движком
 pub struct ScriptEngineHandle {
     shutdown_tx: watch::Sender<bool>,
+    cancel_requested: Arc<AtomicBool>,
     exit_rx: Receiver<ScriptExit>,
     join_handle: Option<JoinHandle<()>>,
 }
@@ -118,6 +120,11 @@ impl ScriptEngineHandle {
         }
     }
 
+    fn request_shutdown(&self) {
+        self.cancel_requested.store(true, Ordering::Release);
+        let _ = self.shutdown_tx.send(true);
+    }
+
     fn join_worker(&mut self) -> SimpleResult<()> {
         if let Some(handle) = self.join_handle.take() {
             handle
@@ -129,13 +136,13 @@ impl ScriptEngineHandle {
 
     /// Подать сигнал остановки и дождаться завершения фонового потока
     pub fn shutdown(mut self) -> SimpleResult<()> {
-        let _ = self.shutdown_tx.send(true);
+        self.request_shutdown();
         self.join_worker()
     }
 }
 impl Drop for ScriptEngineHandle {
     fn drop(&mut self) {
-        let _ = self.shutdown_tx.send(true);
+        self.request_shutdown();
         if let Err(err) = self.join_worker() {
             log::error!("Failed to join script worker: {err}");
         }
@@ -150,6 +157,8 @@ pub fn spawn_script_engine(
 ) -> SimpleResult<ScriptEngineHandle> {
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let (exit_tx, exit_rx) = mpsc::channel();
+    let cancel_requested = Arc::new(AtomicBool::new(false));
+    let worker_cancel_requested = Arc::clone(&cancel_requested);
 
     let join_handle = std::thread::Builder::new()
         .name("luau-tokio-worker".into())
@@ -159,9 +168,20 @@ pub fn spawn_script_engine(
                     let local = LocalSet::new();
                     local.block_on(&rt, async move {
                         tokio::select! {
-                            res = run_luau_vm(state, renderer, &script_source) => {
+                            res = run_luau_vm(
+                                state,
+                                renderer,
+                                &script_source,
+                                Arc::clone(&worker_cancel_requested),
+                            ) => {
                                 match res {
+                                    Ok(()) if worker_cancel_requested.load(Ordering::Acquire) => {
+                                        ScriptExit::Stopped
+                                    }
                                     Ok(()) => ScriptExit::Finished,
+                                    Err(_) if worker_cancel_requested.load(Ordering::Acquire) => {
+                                        ScriptExit::Stopped
+                                    }
                                     Err(err) => ScriptExit::Failed(err.to_string()),
                                 }
                             }
@@ -178,9 +198,22 @@ pub fn spawn_script_engine(
 
     Ok(ScriptEngineHandle {
         shutdown_tx,
+        cancel_requested,
         exit_rx,
         join_handle: Some(join_handle),
     })
+}
+
+fn install_luau_shutdown_interrupt(lua: &Lua, cancel_requested: Arc<AtomicBool>) {
+    lua.set_interrupt(move |_| {
+        if cancel_requested.load(Ordering::Acquire) {
+            Err(mlua::Error::RuntimeError(
+                "Script execution cancelled".to_string(),
+            ))
+        } else {
+            Ok(VmState::Continue)
+        }
+    });
 }
 
 /// Запускает Luau VM и выполняет скрипт с доступом к сцене и рендереру
@@ -188,10 +221,12 @@ async fn run_luau_vm(
     state: SharedLuaApplicationState,
     renderer: Arc<RenderPipeline>,
     script_source: &str,
+    cancel_requested: Arc<AtomicBool>,
 ) -> LuaResult<()> {
     use palette::Srgba;
 
     let lua = Lua::new();
+    install_luau_shutdown_interrupt(&lua, cancel_requested);
     let cranberry = lua.create_table()?;
 
     // 1. Асинхронная пауза (уступает управление Tokio)
@@ -279,4 +314,33 @@ async fn run_luau_vm(
 
     lua.load(script_source).exec_async().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    #[test]
+    fn shutdown_interrupt_stops_non_yielding_luau_loop() {
+        let lua = Lua::new();
+        let cancel_requested = Arc::new(AtomicBool::new(false));
+        install_luau_shutdown_interrupt(&lua, Arc::clone(&cancel_requested));
+
+        let cancel_from_other_thread = Arc::clone(&cancel_requested);
+        let shutdown_thread = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(10));
+            cancel_from_other_thread.store(true, Ordering::Release);
+        });
+
+        let result = lua.load("while true do end").exec();
+        shutdown_thread
+            .join()
+            .expect("shutdown thread should finish");
+
+        assert!(
+            result.is_err(),
+            "Luau loop should be interrupted by shutdown"
+        );
+    }
 }
