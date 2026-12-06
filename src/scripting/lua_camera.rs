@@ -6,8 +6,8 @@ use super::lua_scene::{LuaSceneObject, register_transform_methods};
 use crate::graphics::{ClippingPlanes, FieldOfView, NodeId, Viewport};
 use crate::opengl::RenderPipeline;
 use mlua::{
-    Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, UserDataMethods, Value,
-    UserDataFields
+    Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, UserDataFields,
+    UserDataMethods, Value,
 };
 use std::sync::Arc;
 

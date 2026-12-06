@@ -7,9 +7,8 @@ mod lua_errors;
 mod lua_input_state;
 mod lua_light;
 mod lua_material;
-mod lua_node;
+mod lua_mesh;
 mod lua_scene;
 mod lua_texture;
-mod lua_mesh;
 
 pub use lua_engine::{LuaApplicationState, spawn_script_engine};
