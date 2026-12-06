@@ -76,6 +76,10 @@ declare extern type Pivot with
     Получить родительский узел (в виде Pivot) или nil, если узел корневой
   ]]
   function get_parent(self): Pivot?
+  --[[
+    Удалить узел из сцены вместе со всеми его дочерними потомками
+  ]]
+  function destroy(self): ()
 end
 
 --[[ Модуль опорных точек ]]

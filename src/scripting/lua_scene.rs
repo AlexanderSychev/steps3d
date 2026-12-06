@@ -221,4 +221,28 @@ where
             .get_parent()
             .map(|parent_id| LuaPivot::new(parent_id, Arc::clone(this.get_state()))))
     });
+
+    // Удалить узел вместе со всеми его дочерними потомками: obj:destroy()
+    methods.add_method("destroy", |_, this, ()| {
+        let target_id = this.get_node_id();
+
+        let mut state = this
+            .get_state()
+            .write()
+            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+
+        let removed_ids = state
+            .get_scene_mut()
+            .remove_node(target_id)
+            .map_err(simple_error_to_lua_error)?;
+
+        // Если среди удалённых узлов оказалась активная камера — сбрасываем её
+        if let Some(active_cam) = state.get_active_camera()
+            && removed_ids.contains(&active_cam)
+        {
+            state.set_active_camera(None);
+        }
+
+        Ok(())
+    });
 }

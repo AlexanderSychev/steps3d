@@ -453,11 +453,13 @@ impl Scene {
     // --- Удаление узлов ---
 
     /// Удалить узел вместе со всем его поддеревом потомков
-    pub fn remove_node(&mut self, node_id: NodeId) -> SimpleResult<()> {
+    pub fn remove_node(&mut self, node_id: NodeId) -> SimpleResult<Vec<NodeId>> {
         let node = self
             .nodes
             .remove(node_id)
             .ok_or_else(|| simple_error!("Node does not exist"))?;
+
+        let mut removed_ids = vec![node_id];
 
         // Отвязываем удаляемый узел от его родителя
         if let Some(parent_id) = node.parent {
@@ -476,10 +478,12 @@ impl Scene {
 
         // Рекурсивно удаляем всех потомков
         for child_id in node.children {
-            let _ = self.remove_node(child_id);
+            if let Ok(child_removed) = self.remove_node(child_id) {
+                removed_ids.extend(child_removed);
+            }
         }
 
-        Ok(())
+        Ok(removed_ids)
     }
 }
 
