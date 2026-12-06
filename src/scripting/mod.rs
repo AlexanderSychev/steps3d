@@ -11,4 +11,4 @@ mod lua_mesh;
 mod lua_scene;
 mod lua_texture;
 
-pub use lua_engine::{LuaApplicationState, spawn_script_engine};
+pub use lua_engine::{LuaApplicationState, ScriptExit, spawn_script_engine};

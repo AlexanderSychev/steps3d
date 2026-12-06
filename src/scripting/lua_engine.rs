@@ -15,6 +15,7 @@ use glam::Vec3;
 use mlua::{Lua, Result as LuaResult, Table};
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -87,25 +88,56 @@ pub trait LuaStaticMethods {
     ) -> LuaResult<Table>;
 }
 
+/// Итог выполнения скриптового движка
+#[derive(Debug)]
+pub enum ScriptExit {
+    /// Скрипт завершился без ошибки; приложение может продолжить отображать сцену
+    Finished,
+    /// Скрипт завершился с ошибкой или worker остановился неожиданно
+    Failed(String),
+    /// Выполнение скрипта отменено при завершении приложения
+    Stopped,
+}
+
 /// Хэндл управления фоновым скриптовым движком
 pub struct ScriptEngineHandle {
     shutdown_tx: watch::Sender<bool>,
+    exit_rx: Receiver<ScriptExit>,
     join_handle: Option<JoinHandle<()>>,
 }
 impl ScriptEngineHandle {
-    /// Подать сигнал остановки и дождаться завершения фонового потока
-    pub fn shutdown(mut self) {
-        let _ = self.shutdown_tx.send(true);
-        if let Some(handle) = self.join_handle.take() {
-            let _ = handle.join();
+    /// Неблокирующая проверка итогового результата worker.
+    /// Закрытие канала без результата означает неожиданное завершение потока.
+    pub fn try_get_exit(&self) -> Option<ScriptExit> {
+        match self.exit_rx.try_recv() {
+            Ok(exit) => Some(exit),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(ScriptExit::Failed(
+                "Script worker exited without reporting a result (possibly panicked)".to_string(),
+            )),
         }
+    }
+
+    fn join_worker(&mut self) -> SimpleResult<()> {
+        if let Some(handle) = self.join_handle.take() {
+            handle
+                .join()
+                .map_err(|_| simple_error!("Script worker thread panicked"))?;
+        }
+        Ok(())
+    }
+
+    /// Подать сигнал остановки и дождаться завершения фонового потока
+    pub fn shutdown(mut self) -> SimpleResult<()> {
+        let _ = self.shutdown_tx.send(true);
+        self.join_worker()
     }
 }
 impl Drop for ScriptEngineHandle {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
-        if let Some(handle) = self.join_handle.take() {
-            let _ = handle.join();
+        if let Err(err) = self.join_worker() {
+            log::error!("Failed to join script worker: {err}");
         }
     }
 }
@@ -117,36 +149,36 @@ pub fn spawn_script_engine(
     script_source: String,
 ) -> SimpleResult<ScriptEngineHandle> {
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let (exit_tx, exit_rx) = mpsc::channel();
 
     let join_handle = std::thread::Builder::new()
         .name("luau-tokio-worker".into())
         .spawn(move || {
-            let rt = match Builder::new_current_thread().enable_all().build() {
-                Ok(rt) => rt,
-                Err(err) => {
-                    log::error!("Failed to start Tokio runtime: {err}");
-                    return;
+            let exit = match Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => {
+                    let local = LocalSet::new();
+                    local.block_on(&rt, async move {
+                        tokio::select! {
+                            res = run_luau_vm(state, renderer, &script_source) => {
+                                match res {
+                                    Ok(()) => ScriptExit::Finished,
+                                    Err(err) => ScriptExit::Failed(err.to_string()),
+                                }
+                            }
+                            _ = shutdown_rx.changed() => ScriptExit::Stopped,
+                        }
+                    })
                 }
+                Err(err) => ScriptExit::Failed(format!("Failed to start Tokio runtime: {err}")),
             };
 
-            let local = LocalSet::new();
-            local.block_on(&rt, async move {
-                tokio::select! {
-                    res = run_luau_vm(state, renderer, &script_source) => {
-                        if let Err(err) = res {
-                            log::error!("Luau script error: {err}");
-                        }
-                    }
-                    _ = shutdown_rx.changed() => {
-                        log::info!("Luau script worker received shutdown signal");
-                    }
-                }
-            });
+            let _ = exit_tx.send(exit);
         })
         .map_err(|err| simple_error!("Failed to spawn script thread: {err}"))?;
 
     Ok(ScriptEngineHandle {
         shutdown_tx,
+        exit_rx,
         join_handle: Some(join_handle),
     })
 }

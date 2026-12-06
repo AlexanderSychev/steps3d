@@ -65,9 +65,31 @@ fn main() -> SimpleResult<()> {
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
     let mut event_pump = window.event_pump()?;
+    let mut script_finished = false;
+    let mut script_error = None;
 
     'running: loop {
         let frame_start = Instant::now();
+
+        // Неблокирующе проверяем, завершился ли фоновый скрипт.
+        if !script_finished {
+            if let Some(exit) = script_worker.try_get_exit() {
+                match exit {
+                    scripting::ScriptExit::Finished => {
+                        log::info!("Luau script finished; keeping the last scene on screen");
+                        script_finished = true;
+                    }
+                    scripting::ScriptExit::Stopped => {
+                        log::info!("Luau script worker stopped");
+                        script_finished = true;
+                    }
+                    scripting::ScriptExit::Failed(message) => {
+                        script_error = Some(message);
+                        break 'running;
+                    }
+                }
+            }
+        }
 
         // 1. Обработка системных событий окна и сбор ввода за кадр
         input_state.begin_frame();
@@ -167,10 +189,15 @@ fn main() -> SimpleResult<()> {
     }
 
     // 5. Корректное завершение (Graceful Shutdown)
-    script_worker.shutdown();
+    let worker_shutdown_result = script_worker.shutdown();
     drop(renderer);
     drop(app_state);
     context.consume_commands()?;
+
+    if let Some(message) = script_error {
+        return Err(simple_error!("Luau script failed: {message}"));
+    }
+    worker_shutdown_result?;
 
     Ok(())
 }
