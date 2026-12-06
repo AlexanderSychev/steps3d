@@ -1,7 +1,7 @@
 -- resources/scripts/main.luau
 
 local BLACK = cranberry.Color.new(0, 0, 0);
-local WHITE = cranberry.Color.new(0, 0, 0);
+local WHITE = cranberry.Color.new(255, 255, 255);
 
 local Key = cranberry.input.KeyboardButton
 local deg2rad = cranberry.utils.degrees_to_radians
@@ -65,17 +65,15 @@ end
 redraw_checkerboard_texure(false)
 
 -- Счетчик и функция обновления моргающей текстуры
-local checkboard_counter = cranberry.utils.RingCounter.new(600);
+local checkboard_counter = cranberry.utils.RingCounter.new(300);
 local function switch_checkerboard_texture()
   checkboard_counter:increment()
-  if checkboard_counter.current == 300 then
-    cranberry.utils.Logger.debug("Frame #300, redraw texture")
+  if checkboard_counter.current == 150 then
+    cranberry.utils.Logger.debug("Frame #150, redraw texture")
     redraw_checkerboard_texure(false)
-    wait_for_gpu()
-  elseif checkboard_counter.current == 600 then
-    cranberry.utils.Logger.debug("Frame #600, redraw texture")
+  elseif checkboard_counter.current == 300 then
+    cranberry.utils.Logger.debug("Frame #300, redraw texture")
     redraw_checkerboard_texure(true)
-    wait_for_gpu()
   end
 end
 
