@@ -1,6 +1,13 @@
 {
   "luau-lsp.platform.type": "standard",
   "luau-lsp.types.definitionFiles": {
+    "@cranberry/auxillary": "luau-types/auxillary.d.luau",
+    "@cranberry/utils": "luau-types/utils.d.luau",
+    "@cranberry/input": "luau-types/input.d.luau",
+    "@cranberry/light": "luau-types/light.d.luau",
+    "@cranberry/material": "luau-types/material.d.luau",
+    "@cranberry/mesh": "luau-types/mesh.d.luau",
+    "@cranberry/camera": "luau-types/camera.d.luau",
     "@cranberry": "luau-types/cranberry.d.luau"
   }
 }

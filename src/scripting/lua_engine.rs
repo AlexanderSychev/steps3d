@@ -185,6 +185,11 @@ async fn run_luau_vm(
 
     // Утилитарные функции
     let utils_subtable = lua.create_table()?;
+    let start_instant = std::time::Instant::now();
+    utils_subtable.set(
+        "time",
+        lua.create_function(move |_, ()| Ok(start_instant.elapsed().as_secs_f64()))?,
+    )?;
     utils_subtable.set(
         "degrees_to_radians",
         lua.create_function(|_, degrees: f64| Ok(degrees.to_radians()))?,

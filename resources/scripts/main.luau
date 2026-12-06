@@ -74,10 +74,10 @@ local elapsed = 0.0
 local hero_cube: Mesh? = nil
 local pulse_color = cranberry.Color.new(get_pulse_red(0.0), 13, 38)
 
-local last_time = os.clock()
+local last_time = cranberry.utils.time()
 
 while true do
-	local now = os.clock()
+	local now = cranberry.utils.time()
 	local dt = math.min(now - last_time, 0.1) -- защита от скачков dt
 	last_time = now
 	elapsed += dt
