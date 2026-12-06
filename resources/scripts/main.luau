@@ -53,12 +53,12 @@ local function redraw_checkerboard_texure(mirror: boolean)
     {
       x = 0,
       y = 1,
-      color = if mirror then WHITE else BLACK,
+      color = if mirror then BLACK else WHITE,
     },
     {
       x = 1,
       y = 1,
-      color = if mirror then BLACK else WHITE,
+      color = if mirror then WHITE else BLACK,
     },
   })
 end
