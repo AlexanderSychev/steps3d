@@ -1,15 +1,15 @@
 //! Вспомогательные типы для работы со сценой из Lua-скриптов.
 
+use super::lua_camera::LuaCamera;
 use super::lua_engine::SharedLuaApplicationState;
 use super::lua_errors::simple_error_to_lua_error;
-use super::lua_pivot::LuaPivot;
-use super::lua_camera::LuaCamera;
 use super::lua_light::LuaLight;
 use super::lua_mesh::LuaMesh;
+use super::lua_pivot::LuaPivot;
 use crate::graphics::NodeId;
-use std::sync::Arc;
 use glam::Vec3;
-use mlua::{Error as LuaError, UserDataMethods, Result as LuaResult, Lua, Value};
+use mlua::{Error as LuaError, Lua, Result as LuaResult, UserDataMethods, Value};
+use std::sync::Arc;
 
 /// Извлечь NodeId из любого объекта сцены Luau (Mesh, Camera, Light, Pivot) или Nil
 fn extract_parent_node_id(value: Value, _lua: &Lua) -> LuaResult<Option<NodeId>> {

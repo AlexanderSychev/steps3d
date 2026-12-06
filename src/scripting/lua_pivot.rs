@@ -1,11 +1,11 @@
 //! Интеграция опорной точки (pivot) в Luau-скрипты
 
-use crate::graphics::NodeId;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
-use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, UserData, UserDataMethods};
-use crate::opengl::RenderPipeline;
-use std::sync::Arc;
 use super::lua_scene::{LuaSceneObject, register_transform_methods};
+use crate::graphics::NodeId;
+use crate::opengl::RenderPipeline;
+use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, UserData, UserDataMethods};
+use std::sync::Arc;
 
 /// Обертка над опорной точкой для Luau-скриптов
 #[derive(Debug, Clone)]
@@ -47,9 +47,7 @@ impl LuaStaticMethods for LuaPivot {
                         .write()
                         .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
 
-                    let node_id = app_state
-                        .get_scene_mut()
-                        .create_pivot();
+                    let node_id = app_state.get_scene_mut().create_pivot();
 
                     Ok(Self::new(node_id, Arc::clone(&state)))
                 })?,
