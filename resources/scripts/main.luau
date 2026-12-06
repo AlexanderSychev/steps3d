@@ -3,6 +3,20 @@
 local Key = cranberry.input.KeyboardButton
 local deg2rad = cranberry.utils.degrees_to_radians
 
+local function wait_for_gpu()
+  while true do
+    local status = cranberry.utils.get_gpu_init_status()
+
+    if status.state == "ready" then
+      return
+    elseif status.state == "failed" then
+      error(table.concat(status.errors, "\n"))
+    end
+
+    cranberry.wait(0.016)
+  end
+end
+
 print("Cranberry Engine: инициализация сцены из Luau...")
 
 -- 1. Загружаем текстуры и создаём материалы
@@ -73,6 +87,9 @@ end
 local elapsed = 0.0
 local hero_cube: Mesh? = nil
 local pulse_color = cranberry.Color.new(get_pulse_red(0.0), 13, 38)
+
+-- 6. Ждем готовности GPU
+wait_for_gpu()
 
 local last_time = cranberry.utils.time()
 

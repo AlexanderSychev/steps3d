@@ -2,7 +2,7 @@
 
 use super::super::context::OpenGlContext;
 use super::super::handles::{TextureDescriptor, TextureId};
-use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
+use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::guards::{PixelUnpackAlignmentGuard, TextureBindingGuard};
 use super::parameter::{
     BaseTextureMinFilter, BaseTextureParametersWizard, MipmappedTextureMinFilter,
@@ -448,6 +448,11 @@ impl RegularTexture {
     /// Получить высоту текстуры
     pub fn get_height(&self) -> usize {
         self.height
+    }
+
+    /// Получить статус инициализации текстуры
+    pub fn get_init_status(&self) -> GpuInitStatus {
+        GpuInitStatus::from(&self.init_handle)
     }
 
     /// "Перевернуть" пиксели по вертикали (в OpenGL пиксели должны идти слева направо и снизу вверх)

@@ -2,7 +2,7 @@
 
 use super::super::context::OpenGlContext;
 use super::super::handles::OpenGlContextId;
-use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
+use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::typings::impl_gl_enum_traits;
 use crate::opengl::ShaderId;
 use simple_error::{SimpleResult, simple_error};
@@ -150,8 +150,13 @@ impl Shader {
     }
 
     /// Получить состояние инициализации шейдера
-    pub fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
+    pub(super) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
         self.init_handle.clone()
+    }
+
+    /// Получить статус инициализации шейдера
+    pub fn get_init_status(&self) -> GpuInitStatus {
+        GpuInitStatus::from(&self.init_handle)
     }
 
     /// Проверить, что шейдер инициализирован

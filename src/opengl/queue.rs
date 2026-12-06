@@ -167,3 +167,107 @@ impl RenderQueue {
         self.consumer.try_recv().ok()
     }
 }
+
+/// Снимок статуса инициализации GPU-ресурса или группы ресурсов.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuInitStatus {
+    /// Операция ещё не завершена: команда может ждать в очереди или выполняться.
+    Pending,
+    /// Инициализация завершилась успешно.
+    Ready,
+    /// Одна или несколько уже завершившихся операций завершились ошибкой.
+    Failed(Vec<String>),
+}
+
+impl From<&RenderTaskHandle<SimpleResult<()>>> for GpuInitStatus {
+    fn from(handle: &RenderTaskHandle<SimpleResult<()>>) -> Self {
+        match handle.try_get() {
+            None => Self::Pending,
+            Some(Err(queue_error)) => Self::Failed(vec![queue_error.to_string()]),
+            Some(Ok(Err(init_error))) => Self::Failed(vec![init_error.to_string()]),
+            Some(Ok(Ok(()))) => Self::Ready,
+        }
+    }
+}
+
+impl GpuInitStatus {
+    /// Агрегирует снимки статусов. Пустой набор считается готовым.
+    /// Ошибка имеет приоритет над Pending: группа уже не сможет целиком стать Ready.
+    /// В `Failed` входят только ошибки, наблюдаемые в этих снимках.
+    pub fn aggregate(statuses: &[Self]) -> Self {
+        let mut failures = Vec::new();
+        let mut has_pending = false;
+
+        for status in statuses {
+            match status {
+                Self::Pending => has_pending = true,
+                Self::Ready => {}
+                Self::Failed(messages) => failures.extend(messages.iter().cloned()),
+            }
+        }
+
+        if !failures.is_empty() {
+            Self::Failed(failures)
+        } else if has_pending {
+            Self::Pending
+        } else {
+            Self::Ready
+        }
+    }
+}
+
+#[cfg(test)]
+mod gpu_init_status_tests {
+    use super::*;
+
+    fn handle_with_result(
+        result: SimpleResult<SimpleResult<()>>,
+    ) -> RenderTaskHandle<SimpleResult<()>> {
+        let slot = Arc::new(OnceLock::new());
+        let _ = slot.set(result);
+        RenderTaskHandle { result: slot }
+    }
+
+    #[test]
+    fn status_distinguishes_pending_queue_and_initialization_errors() {
+        let pending = RenderTaskHandle {
+            result: Arc::new(OnceLock::new()),
+        };
+        let queue_error = handle_with_result(Err(simple_error!("queue is closed")));
+        let init_error = handle_with_result(Ok(Err(simple_error!("invalid texture size"))));
+
+        assert_eq!(GpuInitStatus::from(&pending), GpuInitStatus::Pending);
+        assert_eq!(
+            GpuInitStatus::from(&queue_error),
+            GpuInitStatus::Failed(vec!["queue is closed".to_string()])
+        );
+        assert_eq!(
+            GpuInitStatus::from(&init_error),
+            GpuInitStatus::Failed(vec!["invalid texture size".to_string()])
+        );
+        assert_eq!(
+            GpuInitStatus::from(&handle_with_result(Ok(Ok(())))),
+            GpuInitStatus::Ready
+        );
+    }
+
+    #[test]
+    fn aggregate_is_fail_fast_and_preserves_each_failure() {
+        assert_eq!(GpuInitStatus::aggregate(&[]), GpuInitStatus::Ready);
+        assert_eq!(
+            GpuInitStatus::aggregate(&[GpuInitStatus::Ready, GpuInitStatus::Pending]),
+            GpuInitStatus::Pending
+        );
+        assert_eq!(
+            GpuInitStatus::aggregate(&[
+                GpuInitStatus::Pending,
+                GpuInitStatus::Failed(vec!["mesh failed".to_string()]),
+                GpuInitStatus::Failed(vec!["texture failed".to_string()]),
+            ]),
+            GpuInitStatus::Failed(vec![
+                "mesh failed".to_string(),
+                "texture failed".to_string(),
+            ])
+        );
+    }
+}

@@ -1,5 +1,5 @@
 use super::buffer_object::OpenGlMesh;
-use super::queue::RenderQueueCommandProducer;
+use super::queue::{GpuInitStatus, RenderQueueCommandProducer};
 use super::texture::RegularTexture;
 use crate::graphics::{MeshId, Picture, Scene, TextureId};
 use palette::Srgba;
@@ -53,6 +53,22 @@ impl OpenGlSceneCache {
             .retain(|id, _| scene.get_texture(*id).is_some());
 
         Ok(())
+    }
+
+    /// Получить агрегированный статус инициализации всех GPU-ресурсов кэша.
+    /// Включает fallback-текстуру, используемую для материалов без текстуры.
+    pub fn get_init_status(&self) -> GpuInitStatus {
+        let statuses: Vec<_> = self
+            .meshes
+            .values()
+            .map(OpenGlMesh::get_init_status)
+            .chain(self.textures.values().map(RegularTexture::get_init_status))
+            .chain(std::iter::once(
+                self.fallback_white_texture.get_init_status(),
+            ))
+            .collect();
+
+        GpuInitStatus::aggregate(&statuses)
     }
 
     /// Получить OpenGL-сетку по дескриптору сетки из сцены

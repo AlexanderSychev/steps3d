@@ -24,6 +24,8 @@ use tokio::runtime::Builder;
 use tokio::sync::watch;
 use tokio::task::LocalSet;
 
+const MAX_SCRIPT_WAIT_SECONDS: f64 = 60.0;
+
 /// Общее состояние приложения
 #[derive(Debug, Getters, MutGetters, CopyGetters)]
 pub struct LuaApplicationState {
@@ -216,6 +218,29 @@ fn install_luau_shutdown_interrupt(lua: &Lua, cancel_requested: Arc<AtomicBool>)
     });
 }
 
+fn script_wait_duration(seconds: f64) -> LuaResult<Duration> {
+    if !seconds.is_finite() {
+        return Err(mlua::Error::RuntimeError(
+            "wait(seconds) requires a finite number".to_string(),
+        ));
+    }
+    if seconds > MAX_SCRIPT_WAIT_SECONDS {
+        return Err(mlua::Error::RuntimeError(format!(
+            "wait(seconds) cannot exceed {MAX_SCRIPT_WAIT_SECONDS} seconds"
+        )));
+    }
+
+    Ok(Duration::from_secs_f64(seconds.max(0.0)))
+}
+
+async fn script_wait(seconds: f64) -> LuaResult<()> {
+    tokio::time::sleep(script_wait_duration(seconds)?).await;
+    // Also yield when seconds is zero or negative, so a tight script loop
+    // cannot keep the current-thread Tokio runtime from polling other tasks.
+    tokio::task::yield_now().await;
+    Ok(())
+}
+
 /// Запускает Luau VM и выполняет скрипт с доступом к сцене и рендереру
 async fn run_luau_vm(
     state: SharedLuaApplicationState,
@@ -232,10 +257,7 @@ async fn run_luau_vm(
     // 1. Асинхронная пауза (уступает управление Tokio)
     cranberry.set(
         "wait",
-        lua.create_async_function(|_, seconds: f64| async move {
-            tokio::time::sleep(Duration::from_secs_f64(seconds.max(0.0))).await;
-            Ok(())
-        })?,
+        lua.create_async_function(|_, seconds: f64| script_wait(seconds))?,
     )?;
 
     // 2. Изменение фонового освещения
@@ -253,6 +275,33 @@ async fn run_luau_vm(
     // Утилитарные функции
     let utils_subtable = lua.create_table()?;
     let start_instant = std::time::Instant::now();
+    let renderer_gpu_status = Arc::clone(&renderer);
+    utils_subtable.set(
+        "get_gpu_init_status",
+        lua.create_function(move |lua, ()| {
+            use crate::opengl::GpuInitStatus;
+
+            let status = renderer_gpu_status.get_init_status();
+
+            let result = lua.create_table()?;
+            match status {
+                GpuInitStatus::Pending => {
+                    result.set("state", "pending")?;
+                    result.set("errors", lua.create_table()?)?;
+                },
+                GpuInitStatus::Ready => {
+                    result.set("state", "ready")?;
+                    result.set("errors", lua.create_table()?)?;
+                },
+                GpuInitStatus::Failed(errors) => {
+                    result.set("failed", "failed")?;
+                    result.set("errors", errors)?;
+                }
+            }
+
+            Ok(result)
+        })?,
+    )?;
     utils_subtable.set(
         "time",
         lua.create_function(move |_, ()| Ok(start_instant.elapsed().as_secs_f64()))?,
@@ -320,6 +369,40 @@ async fn run_luau_vm(
 mod tests {
     use super::*;
     use std::thread;
+
+    #[test]
+    fn wait_rejects_non_finite_and_overlong_values() {
+        assert!(script_wait_duration(f64::NAN).is_err());
+        assert!(script_wait_duration(f64::INFINITY).is_err());
+        assert!(script_wait_duration(f64::NEG_INFINITY).is_err());
+        assert!(script_wait_duration(MAX_SCRIPT_WAIT_SECONDS + 1.0).is_err());
+        assert_eq!(script_wait_duration(-1.0).unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn zero_wait_yields_to_other_tokio_tasks() {
+        let runtime = Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("Tokio runtime should be created");
+        let other_task_ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&other_task_ran);
+
+        runtime.block_on(async move {
+            tokio::spawn(async move {
+                flag.store(true, Ordering::Release);
+            });
+
+            script_wait(0.0)
+                .await
+                .expect("zero wait should complete successfully");
+        });
+
+        assert!(
+            other_task_ran.load(Ordering::Acquire),
+            "zero wait should yield to a ready Tokio task"
+        );
+    }
 
     #[test]
     fn shutdown_interrupt_stops_non_yielding_luau_loop() {

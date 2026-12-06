@@ -5,7 +5,7 @@ use super::context::OpenGlContext;
 use super::faces::{CullFaceMode, FrontFaceDirection};
 use super::frame_buffer::FrameBufferType;
 use super::log::DebugLogSeverity;
-use super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
+use super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::scene_cache::OpenGlSceneCache;
 use super::shader::GpuLight;
 use super::shader::{Shader, ShaderProgram, ShaderType};
@@ -294,19 +294,33 @@ impl RenderPipeline {
         Ok(handle)
     }
 
-    /// Проверить, что сам конвейер и его шейдерная программа успешно инициализированы
+    fn get_core_init_status(&self) -> GpuInitStatus {
+        GpuInitStatus::aggregate(&[
+            GpuInitStatus::from(&self.init_handle),
+            self.shader_program.get_init_status(),
+        ])
+    }
+
+    /// Получить агрегированный статус инициализации конвейера и ресурсов сцены.
+    pub fn get_init_status(&self) -> GpuInitStatus {
+        let scene_status = match self.scene_cache.lock() {
+            Ok(cache) => cache.get_init_status(),
+            Err(_) => GpuInitStatus::Failed(vec!["Scene cache mutex poisoned".to_string()]),
+        };
+
+        GpuInitStatus::aggregate(&[self.get_core_init_status(), scene_status])
+    }
+
+    /// Проверить готовность обязательных ресурсов самого конвейера.
+    /// Ресурсы сцены проверяются отдельно через `get_init_status`.
     pub fn try_ensure_initialized(&self) -> SimpleResult<()> {
-        let result = self
-            .init_handle
-            .try_get()
-            .ok_or_else(|| simple_error!("RenderPipeline is not initialized yet"))?;
-
-        result
-            .as_ref()
-            .map_err(|err| simple_error!("RenderPipeline initialization task failed: {err}"))?
-            .as_ref()
-            .map_err(|err| simple_error!("RenderPipeline initialization failed: {err}"))?;
-
-        Ok(())
+        match self.get_core_init_status() {
+            GpuInitStatus::Ready => Ok(()),
+            GpuInitStatus::Pending => Err(simple_error!("RenderPipeline is not initialized yet")),
+            GpuInitStatus::Failed(messages) => Err(simple_error!(
+                "RenderPipeline initialization failed: {}",
+                messages.join("; ")
+            )),
+        }
     }
 }

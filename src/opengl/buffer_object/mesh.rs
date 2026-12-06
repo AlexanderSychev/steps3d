@@ -1,7 +1,7 @@
 use super::super::context::OpenGlContext;
 use super::super::handles::{OpenGlMeshDescriptor, OpenGlMeshId};
 use super::super::primitive_mode::PrimitiveMode;
-use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
+use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::buffer_data_usage::BufferDataUsage;
 use super::guards::{ElementBufferObject, VertexArrayObject, VertexBufferObject};
 use super::layout::create_vertex_layout;
@@ -9,10 +9,10 @@ use crate::graphics::{Mesh, Vertex};
 use glam::{Vec2, Vec3};
 use simple_error::{SimpleResult, simple_error};
 
-/// Геометрический объект в OpenGL
+/// Полигональная сетка в OpenGL
 #[derive(Debug)]
 pub struct OpenGlMesh {
-    /// Идентификатор меша
+    /// Идентификатор сетка
     id: OpenGlMeshId,
     /// Очередь команд OpenGL
     render_producer: RenderQueueCommandProducer,
@@ -100,6 +100,11 @@ impl OpenGlMesh {
             element_buffer_size,
             init_handle,
         })
+    }
+
+    /// Получить статус инициализации полигональной сетки
+    pub fn get_init_status(&self) -> GpuInitStatus {
+        GpuInitStatus::from(&self.init_handle)
     }
 
     /// Синхронная отрисовка внутри замыкания рендера (например, внутри shader_program.with_bound)

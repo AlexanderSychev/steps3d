@@ -2,7 +2,7 @@
 
 use super::super::context::OpenGlContext;
 use super::super::handles::{ShaderId, ShaderProgramDescriptor, ShaderProgramId};
-use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
+use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::shader_object::Shader;
 use super::uniform::{UniformData, UniformMetadata};
 use simple_error::{SimpleResult, simple_error};
@@ -374,6 +374,11 @@ impl ShaderProgram {
 
                 callback(&mut guard)
             })
+    }
+
+    /// Получить статус инициализации шейдерной программы
+    pub fn get_init_status(&self) -> GpuInitStatus {
+        GpuInitStatus::from(&self.init_handle)
     }
 
     /// Проверить, что шейдерная программа инициализирована
