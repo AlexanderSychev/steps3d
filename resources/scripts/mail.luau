@@ -1,33 +1,137 @@
--- local cranberry = require("cranberry")
+-- resources/scripts/main.luau
 
-print("Cranberry Engine (Luau + Tokio) запущен!")
+local Key = cranberry.input.KeyboardButton
+local deg2rad = cranberry.utils.degrees_to_radians
 
--- Через 1.5 секунды асинхронно грузим текстуру и спавним летающий куб прямо в живую сцену!
-cranberry.wait(1.5)
-local tex = cranberry.Texture.new_from_file("./resources/textures/sides.png")
-local mat = cranberry.Material.new(cranberry.Color.new(255, 255, 180), tex)
-local hero_cube = cranberry.Mesh.new_cube(mat)
-hero_cube:set_position(0.0, 1.3, 4.5)
+print("Cranberry Engine: инициализация сцены из Luau...")
 
---[[ Посчитать красную компоненту цвета от времени ]]
-local function get_pulse_red(t: number): number
-  return math.round((0.06 + (math.sin(t * 2.0) + 1.0) * 0.05) * 255)
+-- 1. Загружаем текстуры и создаём материалы
+local crate_tex = cranberry.Texture.new_from_file("./resources/textures/sides.png")
+local crate_mat = cranberry.Material.new(nil, crate_tex)
+local floor_mat = cranberry.Material.new(cranberry.Color.new(180, 175, 165), nil)
+local sphere_mat = cranberry.Material.new(cranberry.Color.new(140, 210, 255), nil)
+local hero_mat = cranberry.Material.new(cranberry.Color.new(255, 255, 180), crate_tex)
+
+-- 2. Создаём геометрию сцены
+local cube = cranberry.Mesh.new_cube(crate_mat)
+cube:set_position(0.0, 0.0, 5.0)
+
+local floor = cranberry.Mesh.new_quad(floor_mat, 10.0, 10.0)
+floor:set_position(0.0, -1.2, 5.0)
+floor:rotate(deg2rad(90.0), 0.0, 0.0)
+
+local sphere = cranberry.Mesh.new_sphere(0.6, 24, 32, sphere_mat)
+sphere:set_position(-1.8, -0.4, 5.5)
+
+local torus = cranberry.Mesh.new_torus(0.55, 0.2, 32, 16, crate_mat)
+torus:set_position(1.8, -0.3, 5.5)
+
+-- 3. Настраиваем освещение (направленный, точечный и прожектор)
+local dir_light = cranberry.Light.new({
+	type = "directional",
+	intensity = 0.4,
+	color = cranberry.Color.new(255, 240, 210),
+})
+dir_light:rotate(deg2rad(35.0), deg2rad(45.0), 0.0)
+
+local point_light = cranberry.Light.new({
+	type = "point",
+	intensity = 4.0,
+	range = 8.0,
+	color = cranberry.Color.new(80, 180, 255),
+})
+point_light:set_position(-2.0, 1.0, 3.5)
+
+local spot_light = cranberry.Light.new({
+	type = "spot",
+	intensity = 6.0,
+	range = 10.0,
+	inner_angle = deg2rad(20.0),
+	outer_angle = deg2rad(35.0),
+	color = cranberry.Color.new(255, 90, 90),
+})
+spot_light:set_position(2.2, 0.5, 3.5)
+spot_light:rotate(0.0, deg2rad(-45.0), 0.0)
+
+-- 4. Создаём и активируем камеру
+local camera = cranberry.Camera.new({
+	field_of_view = deg2rad(60.0),
+	active = true,
+})
+
+local camera_yaw = 0.0
+local camera_pitch = 0.0
+local MOUSE_SENSITIVITY = 0.0025
+local MAX_PITCH = deg2rad(89.0)
+
+-- Вспомогательная функция для пульсации фонового света
+local function get_pulse_red(time: number): number
+	return math.round((0.06 + (math.sin(time * 2.0) + 1.0) * 0.05) * 255)
 end
 
--- Бесконечный цикл логики объекта в фоновом потоке (60 тиков/сек)
-local t = 0.0
-local pulse_color = cranberry.Color.new(get_pulse_red(t), 13, 38);
+-- 5. Главный цикл сцены в фоновом потоке
+local elapsed = 0.0
+local hero_cube: Mesh? = nil
+local pulse_color = cranberry.Color.new(get_pulse_red(0.0), 13, 38)
+
+local last_time = os.clock()
+
 while true do
-  t += 0.016
-  local y = 1.3 + math.sin(t * 2.5) * 0.35
-  local x = math.cos(t * 1.5) * 1.2
+	local now = os.clock()
+	local dt = math.min(now - last_time, 0.1) -- защита от скачков dt
+	last_time = now
+	elapsed += dt
 
-  hero_cube:set_position(x, y, 4.5)
-  hero_cube:turn(0.02, 0.04, 0.01)
+	-- Выход по Escape
+	if cranberry.input.is_key_pressed(Key.Escape) then
+		cranberry.quit()
+		break
+	end
 
-  -- Плавно пульсируем фоновым светом
-  pulse_color.red = get_pulse_red(t)
-  cranberry.set_ambient_color(pulse_color)
+	-- Вращение центрального куба
+	cube:turn(0.5 * dt, 0.8 * dt, 0.0)
 
-  cranberry.wait(0.016)
+	-- Поворот камеры мышью
+	local mouse_delta = cranberry.input.consume_mouse_delta()
+	if mouse_delta.x ~= 0 or mouse_delta.y ~= 0 then
+		camera_yaw += mouse_delta.x * MOUSE_SENSITIVITY
+		camera_pitch = math.clamp(camera_pitch + mouse_delta.y * MOUSE_SENSITIVITY, -MAX_PITCH, MAX_PITCH)
+		camera:rotate(-camera_pitch, -camera_yaw, 0.0)
+	end
+
+	-- Перемещение камеры (WASD + Space / LShift)
+	local move_speed = 5.0 * dt
+	local dx, dy, dz = 0.0, 0.0, 0.0
+
+	if cranberry.input.is_key_pressed(Key.W) then dz += move_speed end
+	if cranberry.input.is_key_pressed(Key.S) then dz -= move_speed end
+	if cranberry.input.is_key_pressed(Key.A) then dx -= move_speed end
+	if cranberry.input.is_key_pressed(Key.D) then dx += move_speed end
+	if cranberry.input.is_key_pressed(Key.Space) then dy += move_speed end
+	if cranberry.input.is_key_pressed(Key.LShift) then dy -= move_speed end
+
+	if dx ~= 0.0 or dy ~= 0.0 or dz ~= 0.0 then
+		camera:translate_local(dx, dy, dz)
+	end
+
+	-- Через 1.5 секунды клонируем куб через fork() без повторной загрузки геометрии!
+	if elapsed >= 1.5 and hero_cube == nil then
+		hero_cube = cube:fork(hero_mat)
+    if hero_cube ~= nil then
+      hero_cube:set_position(0.0, 1.3, 4.5)
+    end
+	end
+
+	if hero_cube ~= nil then
+		local y = 1.3 + math.sin(elapsed * 2.5) * 0.35
+		local x = math.cos(elapsed * 1.5) * 1.2
+		hero_cube:set_position(x, y, 4.5)
+		hero_cube:turn(1.2 * dt, 2.4 * dt, 0.6 * dt)
+	end
+
+	-- Пульсация фонового освещения
+	pulse_color.red = get_pulse_red(elapsed)
+	cranberry.set_ambient_color(pulse_color)
+
+	cranberry.wait(0.016)
 end

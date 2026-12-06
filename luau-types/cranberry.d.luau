@@ -1,3 +1,25 @@
+-- Простые табличные типы
+
+--[[ Двухмерный вектор ]]
+export type Vector2D = {
+  --[[ Координата по оси X ]]
+  x: number,
+  --[[ Координата по оси Y ]]
+  y: number,
+}
+
+--[[ Трехмерный вектор ]]
+export type Vector3D = {
+  --[[ Координата по оси X ]]
+  x: number,
+  --[[ Координата по оси Y ]]
+  y: number,
+  --[[ Координата по оси Z ]]
+  z: number,
+}
+
+-- Устройства ввода
+
 --[[ Кнопки мыши ]]
 export type MouseButton = {
   Left: number,
@@ -83,6 +105,8 @@ export type InputModule = {
   MouseButton: MouseButton,
   --[[ SDL-коды клавиш клавиатуры ]]
   KeyboardButton: KeyboardButton,
+  --[[ Получить изменения координат мыши ]]
+  consume_mouse_delta: () -> Vector2D,
   --[[
     Проверить, нажата ли клавиша
     @param code Код клавишы (из `cranberry.input.MouseButton`)
@@ -93,16 +117,6 @@ export type InputModule = {
     @param code Код кнопки (из `cranberry.input.MouseButton`)
   ]]
   is_mouse_button_pressed: (code: number) -> boolean,
-}
-
---[[ Трехмерный вектор ]]
-export type Vector3D = {
-  --[[ Координата по оси X ]]
-  x: number,
-  --[[ Координата по оси Y ]]
-  y: number,
-  --[[ Координата по оси Z ]]
-  z: number,
 }
 
 --[[ Цвет ]]
@@ -250,6 +264,60 @@ declare extern type Mesh with
   function fork(self, material: Material?): Mesh
 end
 
+export type MeshModule = {
+  --[[
+    Создать квадрат
+    @param material Материал квадрата (необязательно)
+    @param width Ширина квадрата (необязательно)
+    @param height Высота квадрата (необязательно)
+  ]]
+  new_quad: (material: Material?, width: number?, height: number?) -> Mesh,
+  --[[
+    Создать куб
+    @param material Материал куба
+  ]]
+  new_cube: (material: Material?) -> Mesh,
+  --[[
+    Создать сферу
+    @param radius Радиус сферы
+    @param rings Количество колец (по широте)
+    @param sectors Количество секторов (по долготе)
+    @param material Материал сферы (необязательно)
+  ]]
+  new_sphere: (radius: number, rings: number, sector: number, material: Material?) -> Mesh,
+  --[[
+    Создать тор
+    @param major_radius Радиус тора
+    @param minor_radius Радиус трубы тора
+    @param rings Количество колец (по широте)
+    @param sides Количество сторон трубы тора
+    @param material Материал тора (необязательно)
+  ]]
+  new_torus: (
+    major_radius: number,
+    minor_radius: number,
+    rings: number,
+    sides: number,
+    material: Material?
+  ) -> Mesh,
+  --[[
+    Создать конус
+    @param radius Радиус основания конуса
+    @param height Высота конуса
+    @param sectors Количество секторов (по окружности)
+    @param material Материал конуса (необязательно)
+  ]]
+  new_cone: (radius: number, height: number, sectors: number, material: Material?) -> Mesh,
+  --[[
+    Создать цилиндр
+    @param radius Радиус цилиндра
+    @param height Высота цилиндра
+    @param sectors Количество секторов (по окружности)
+    @param material Материал цилиндра (необязательно)
+  ]]
+  new_cylinder: (radius: number, height: number, sectors: number, material: Material?) -> Mesh,
+}
+
 --[[ Источник света ]]
 declare extern type Light with
   --[[ Тип источника света. Только для чтения. ]]
@@ -395,15 +463,12 @@ export type Cranberry = {
     ]]
     radians_to_degrees: (radians: number) -> number,
   },
+  --[[ Остановить приложение ]]
+  quit: () -> (),
   --[[ Утилиты для устроств ввода ]]
   input: InputModule,
-  Mesh: {
-    --[[
-      Создать куб
-      @param material Материал куба
-    ]]
-    new_cube: (material: Material?) -> Mesh,
-  },
+  --[[ Полигональная сетка ]]
+  Mesh: MeshModule,
   --[[ Статические методы для объектов типа `Camera` ]]
   Camera: {
     --[[
