@@ -1,3 +1,13 @@
+--[[ Изменямый пиксель (для метода `bulk_set_pixel` класса `Texture`) ]]
+export type BulkSetPixelItem = {
+  --[[ Координата пикселя по ширине ]]
+  x: number,
+  --[[ Координата пикселя по высоте ]]
+  y: number,
+  --[[ Новый цвет пикселя ]]
+  color: Color,
+}
+
 --[[ Текстура (с MIP-уровнями) ]]
 declare extern type Texture with
   --[[ Ширина текстуры в пикселях. Только для чтения. ]]
@@ -8,8 +18,20 @@ declare extern type Texture with
   pixels_count: number
   --[[ Количество MIP-уровней. Только для чтения. ]]
   mip_levels_count: number
-  --[[ Перекрасить пиксель текстуры. Вызовет перерасчет MIP-уровней. ]]--
+  --[[
+    Перекрасить пиксель текстуры. Вызовет перерасчет MIP-уровней.
+    @param x Координата пикселя по ширине
+    @param y Координата пикселя по высоте
+    @param color Новый цвет пикселя
+  ]]--
   function set_pixel(self, x: number, y: number, color: Color): ()
+  --[[
+    Перекрасить несколько пикселей текстуры.
+    Метод предпочтителен для массовой перекраски, так как вызовет перерасчет MIP-уровней только один раз.
+
+    @param pixels Массив пикселей для перекраски
+  ]]--
+  function bulk_set_pixel(self, pixels: {BulkSetPixelItem}): ()
 end
 
 --[[ Материал ]]
@@ -26,7 +48,14 @@ export type TextureModule = {
     Загрузить текстуру из файла
     @param path Путь до файла текстуры
   ]]
-  new_from_file: (path: string) -> Texture
+  new_from_file: (path: string) -> Texture,
+  --[[
+    Создать "пустую" текстуру
+    @param width Ширина в пикселях
+    @param height Высота в пикселях
+    @param fill Цвет заливки (черный по-умолчанию)
+  ]]
+  new: (width: number, height: number, fill: Color?) -> Texture,
 }
 
 --[[ Модуль для работы с материалами ]]

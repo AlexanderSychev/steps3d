@@ -176,8 +176,28 @@ pub struct MipMappedTexture {
     /// Пиксели по MIP-уровням (от оригинального размера к минимальному)
     pixels: Vec<Vec<Srgba<u8>>>,
 }
+impl TryFrom<Picture> for MipMappedTexture {
+    type Error = simple_error::SimpleError;
+
+    fn try_from(picture: Picture) -> SimpleResult<Self> {
+        Self::try_from_picture(picture, None)
+    }
+}
 impl MipMappedTexture {
-    /// Попробовать создать текстуру из файла с автоматическим созданием MIP-уровней
+    /// Создать текстуру из изображения
+    pub fn try_from_picture(picture: Picture, maybe_filter: Option<FilterType>) -> SimpleResult<Self> {
+        let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
+        let pixels = MipMappedTextureGenerator::Pixels(picture.get_pixels().to_vec())
+            .generate_mip_levels(picture.get_width(), picture.get_height(), filter);
+        Ok(MipMappedTexture {
+            width: picture.get_width(),
+            height: picture.get_height(),
+            filter,
+            pixels,
+        })
+    }
+
+    /// Создать текстуру из файла с автоматическим созданием MIP-уровней
     pub fn try_from_file<P: AsRef<Path>>(
         path: P,
         maybe_filter: Option<FilterType>,

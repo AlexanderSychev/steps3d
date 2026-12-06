@@ -2,7 +2,7 @@
 
 use super::lua_color::LuaColor;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
-use crate::graphics::MipMappedTexture;
+use crate::graphics::{MipMappedTexture, Picture};
 use crate::graphics::TextureId;
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
@@ -32,34 +32,74 @@ impl LuaStaticMethods for LuaTexture {
         renderer: Arc<RenderPipeline>,
     ) -> LuaResult<Table> {
         let texture_subtable = lua.create_table()?;
-        let state_for_new = Arc::clone(&state);
-        texture_subtable.set(
-            "new_from_file",
-            lua.create_async_function(move |_, path: String| {
-                let renderer = Arc::clone(&renderer);
-                let state_for_new = Arc::clone(&state_for_new);
-                async move {
-                    let mip_tex = tokio::task::spawn_blocking(move || {
-                        MipMappedTexture::try_from_file(&path, None)
-                    })
-                    .await
-                    .map_err(mlua::Error::external)?
-                    .map_err(|e| mlua::Error::external(e.to_string()))?;
 
-                    let tex_id: TextureId = {
-                        let mut app_state = state_for_new.write().map_err(|_| {
-                            LuaError::RuntimeError("State lock poisoned".to_string())
-                        })?;
-                        let id = app_state.get_scene_mut().register_texture(mip_tex);
-                        renderer
-                            .sync_scene(app_state.get_scene())
-                            .map_err(|e| mlua::Error::external(e.to_string()))?;
-                        id
-                    };
-                    Ok(LuaTexture::new(tex_id, Arc::clone(&state_for_new)))
-                }
-            })?,
-        )?;
+        // Загрузка текстуры из файла
+        {
+            let state = Arc::clone(&state);
+            let renderer = Arc::clone(&renderer);
+            texture_subtable.set(
+                "new_from_file",
+                lua.create_async_function(move |_, path: String| {
+                    let renderer = Arc::clone(&renderer);
+                    let state_for_new = Arc::clone(&state);
+                    async move {
+                        let mip_tex = tokio::task::spawn_blocking(move || {
+                            MipMappedTexture::try_from_file(&path, None)
+                        })
+                        .await
+                        .map_err(mlua::Error::external)?
+                        .map_err(|e| mlua::Error::external(e.to_string()))?;
+
+                        let tex_id: TextureId = {
+                            let mut app_state = state_for_new.write().map_err(|_| {
+                                LuaError::RuntimeError("State lock poisoned".to_string())
+                            })?;
+                            let id = app_state.get_scene_mut().register_texture(mip_tex);
+                            renderer
+                                .sync_scene(app_state.get_scene())
+                                .map_err(|e| mlua::Error::external(e.to_string()))?;
+                            id
+                        };
+                        Ok(LuaTexture::new(tex_id, Arc::clone(&state_for_new)))
+                    }
+                })?,
+            )?;
+        }
+
+        // Создание "пустой" текстуры
+        {
+            let state = Arc::clone(&state);
+            let renderer = Arc::clone(&renderer);
+            texture_subtable.set(
+                "new",
+                lua.create_async_function(move |_, (width, height, maybe_fill): (usize, usize, Option<LuaColor>)| {
+                    let renderer = Arc::clone(&renderer);
+                    let state_for_new = Arc::clone(&state);
+                    async move {
+                        let mip_tex = tokio::task::spawn_blocking(move || {
+                            let picture = Picture::try_new(width, height, maybe_fill.map(|color| color.into()))?;
+                            MipMappedTexture::try_from(picture)
+                        })
+                        .await
+                        .map_err(mlua::Error::external)?
+                        .map_err(|e| mlua::Error::external(e.to_string()))?;
+
+                        let tex_id: TextureId = {
+                            let mut app_state = state_for_new.write().map_err(|_| {
+                                LuaError::RuntimeError("State lock poisoned".to_string())
+                            })?;
+                            let id = app_state.get_scene_mut().register_texture(mip_tex);
+                            renderer
+                                .sync_scene(app_state.get_scene())
+                                .map_err(|e| mlua::Error::external(e.to_string()))?;
+                            id
+                        };
+                        Ok(LuaTexture::new(tex_id, Arc::clone(&state_for_new)))
+                    }
+                })?,
+            )?;
+        }
+
         Ok(texture_subtable)
     }
 }
@@ -138,18 +178,33 @@ impl UserData for LuaTexture {
             },
         );
 
-        // TODO разобраться, как передавать типизированные LUA таблицы
-        // methods.add_method("bulk_set_pixel", |_, this, pixels: Vec<(usize, usize, LuaColor)>| {
-        //     let mut scene = this
-        //         .scene
-        //         .write()
-        //         .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
-        //     let maybe_texture = scene.get_texture_mut(this.id);
-        //     let texture = maybe_texture
-        //         .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
+        methods.add_method("bulk_set_pixel", |_, this, lua_pixels: Table| {
+            // Собираем измененные пиксели до блокировки
+            use palette::Srgba;
+            let mut pixels: Vec<(usize, usize, Srgba<u8>)> = vec![];
+            for maybe_row in lua_pixels.sequence_values::<Table>() {
+                let row = maybe_row?;
+                let x = row.get::<usize>("x")?;
+                let y = row.get::<usize>("y")?;
+                let color = row.get::<LuaColor>("color")?;
+                pixels.push((x, y, color.into()));
+            }
+            if pixels.len() == 0 {
+                return Ok(())
+            }
 
-        //     Ok(())
-        // })
+            let mut state = this
+                .state
+                .write()
+                .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
+            let texture = state
+                .get_scene_mut()
+                .get_texture_mut(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
+            texture.bulk_set_pixel(&pixels);
+
+            Ok(())
+        })
     }
 }
 impl FromLua for LuaTexture {
