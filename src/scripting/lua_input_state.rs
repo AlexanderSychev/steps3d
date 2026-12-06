@@ -17,13 +17,32 @@ impl LuaInput {
 
         // Буквы
         let letters = [
-            ("A", Keycode::A), ("B", Keycode::B), ("C", Keycode::C), ("D", Keycode::D),
-            ("E", Keycode::E), ("F", Keycode::F), ("G", Keycode::G), ("H", Keycode::H),
-            ("I", Keycode::I), ("J", Keycode::J), ("K", Keycode::K), ("L", Keycode::L),
-            ("M", Keycode::M), ("N", Keycode::N), ("O", Keycode::O), ("P", Keycode::P),
-            ("Q", Keycode::Q), ("R", Keycode::R), ("S", Keycode::S), ("T", Keycode::T),
-            ("U", Keycode::U), ("V", Keycode::V), ("W", Keycode::W), ("X", Keycode::X),
-            ("Y", Keycode::Y), ("Z", Keycode::Z),
+            ("A", Keycode::A),
+            ("B", Keycode::B),
+            ("C", Keycode::C),
+            ("D", Keycode::D),
+            ("E", Keycode::E),
+            ("F", Keycode::F),
+            ("G", Keycode::G),
+            ("H", Keycode::H),
+            ("I", Keycode::I),
+            ("J", Keycode::J),
+            ("K", Keycode::K),
+            ("L", Keycode::L),
+            ("M", Keycode::M),
+            ("N", Keycode::N),
+            ("O", Keycode::O),
+            ("P", Keycode::P),
+            ("Q", Keycode::Q),
+            ("R", Keycode::R),
+            ("S", Keycode::S),
+            ("T", Keycode::T),
+            ("U", Keycode::U),
+            ("V", Keycode::V),
+            ("W", Keycode::W),
+            ("X", Keycode::X),
+            ("Y", Keycode::Y),
+            ("Z", Keycode::Z),
         ];
         for (name, code) in letters {
             keys.set(name, code.into_i32())?;
@@ -31,9 +50,15 @@ impl LuaInput {
 
         // Цифры верхнего ряда
         let digits = [
-            ("Num0", Keycode::Num0), ("Num1", Keycode::Num1), ("Num2", Keycode::Num2),
-            ("Num3", Keycode::Num3), ("Num4", Keycode::Num4), ("Num5", Keycode::Num5),
-            ("Num6", Keycode::Num6), ("Num7", Keycode::Num7), ("Num8", Keycode::Num8),
+            ("Num0", Keycode::Num0),
+            ("Num1", Keycode::Num1),
+            ("Num2", Keycode::Num2),
+            ("Num3", Keycode::Num3),
+            ("Num4", Keycode::Num4),
+            ("Num5", Keycode::Num5),
+            ("Num6", Keycode::Num6),
+            ("Num7", Keycode::Num7),
+            ("Num8", Keycode::Num8),
             ("Num9", Keycode::Num9),
         ];
         for (name, code) in digits {
@@ -57,9 +82,18 @@ impl LuaInput {
             ("Down", Keycode::Down),
             ("Left", Keycode::Left),
             ("Right", Keycode::Right),
-            ("F1", Keycode::F1), ("F2", Keycode::F2), ("F3", Keycode::F3), ("F4", Keycode::F4),
-            ("F5", Keycode::F5), ("F6", Keycode::F6), ("F7", Keycode::F7), ("F8", Keycode::F8),
-            ("F9", Keycode::F9), ("F10", Keycode::F10), ("F11", Keycode::F11), ("F12", Keycode::F12),
+            ("F1", Keycode::F1),
+            ("F2", Keycode::F2),
+            ("F3", Keycode::F3),
+            ("F4", Keycode::F4),
+            ("F5", Keycode::F5),
+            ("F6", Keycode::F6),
+            ("F7", Keycode::F7),
+            ("F8", Keycode::F8),
+            ("F9", Keycode::F9),
+            ("F10", Keycode::F10),
+            ("F11", Keycode::F11),
+            ("F12", Keycode::F12),
         ];
         for (name, code) in controls {
             keys.set(name, code.into_i32())?;
@@ -156,15 +190,9 @@ impl LuaStaticMethods for LuaInput {
             )?;
         }
 
-        input_table.set(
-            "KeyboardButton",
-            Self::bind_keycodes(lua)?,
-        )?;
+        input_table.set("KeyboardButton", Self::bind_keycodes(lua)?)?;
 
-        input_table.set(
-            "MouseButton",
-            Self::bind_mouse_buttons(lua)?,
-        )?;
+        input_table.set("MouseButton", Self::bind_mouse_buttons(lua)?)?;
 
         Ok(input_table)
     }

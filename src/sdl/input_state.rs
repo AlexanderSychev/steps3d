@@ -83,7 +83,9 @@ impl SdlInputState {
     /// Слить состояние кадра в общее состояние для Luau, накапливая дельту мыши
     pub fn sync_into(&self, target: &mut Self) {
         target.pressed_keys.clone_from(&self.pressed_keys);
-        target.pressed_mouse_buttons.clone_from(&self.pressed_mouse_buttons);
+        target
+            .pressed_mouse_buttons
+            .clone_from(&self.pressed_mouse_buttons);
         target.mouse_position_absolute = self.mouse_position_absolute;
         target.mouse_position_relative += self.mouse_position_relative;
     }
