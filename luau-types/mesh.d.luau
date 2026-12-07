@@ -1,3 +1,50 @@
+declare extern type MeshEditor with
+  --[[
+    Получить общее количество вершин в сетке.
+    Значение можно использовать для итерации по вершинам.
+  ]]
+  function get_vertices_count(self): number
+  --[[
+    Получить список __треугольных__ полигонов сетки: список "троек" индексов вершин, каждая из которых образует полигон.
+    Значение можно использовать для итерации по полигонам. __Движок поддерживает только треугольные полигоны!__
+  ]]
+  function get_triangles(self): {{number}}
+  --[[
+    Изменить позицию вершины в системе координат полигональной сетке.
+    @param index Индекс вершины
+    @param x Новая позиция по оси X в системе координат сетки
+    @param y Новая позиция по оси Y в системе координат сетки
+    @param z Новая позиция по оси Z в системе координат сетки
+    @return Возвращает булево значение, равное `true`, если позиция действительно изменилась.
+  ]]
+  function set_position(self, index: number, x: number, y: number, z: number): boolean
+  --[[
+    "Подвинуть" вершину на заданный вектор.
+    @param index Индекс вершины
+    @param dx Смещение по оси X в системе координат сетки
+    @param dy Смещение по оси Y в системе координат сетки
+    @param dz Смещение по оси Z в системе координат сетки
+    @return Возвращает булево значение, равное `true`, если позиция действительно изменилась.
+  ]]
+  function move_position(self, index: number, dx: number, dy: number, dz: number): boolean
+  --[[
+    Изменить текстурные координаты вершины.
+    @param index Индекс вершины
+    @param u Новая текстурная координата по оси U
+    @param v Новая текстурная координата по оси V
+    @return Возвращает булево значение, равное `true`, если текстурные координаты действительно изменились.
+  ]]
+  function set_texture_coords(self, index: number, u: number, v: number): boolean
+  --[[
+    "Подвинуть" текстурные координаты вершины на заданный вектор.
+    @param index Индекс вершины
+    @param du Смещение по оси U
+    @param dv Смещение по оси V
+    @return Возвращает булево значение, равное `true`, если текстурные координаты действительно изменились.
+  ]]
+  function move_texture_coords(self, index: number, du: number, dv: number): boolean
+end
+
 --[[ Сетка полигонов ]]
 declare extern type Mesh extends Pivot with
   --[[
@@ -5,6 +52,11 @@ declare extern type Mesh extends Pivot with
     Позволяет дублировать одинаковые сетки без выделения лишней памяти.
   ]]
   function fork(self, material: Material?): Mesh
+  --[[
+    Изменить сетку с использованием редактора.
+    @param editor Функция-редактор, получающая объект `MeshEditor` для точечного изменения сетки
+  ]]
+  function update(self, editor: (MeshEditor) -> ()): ()
 end
 
 export type MeshModule = {

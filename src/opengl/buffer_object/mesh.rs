@@ -35,19 +35,23 @@ impl OpenGlMesh {
         let element_buffer_usage = maybe_element_buffer_usage.unwrap_or(vertex_buffer_usage);
 
         // Валидация размеров и индексов на CPU сразу в вызывающем потоке
-        let vertices_count = u32::try_from(mesh.vertices.len())
+        let vertices_count = u32::try_from(mesh.get_vertices_count())
             .map_err(|_| simple_error!("Too many vertices for u32 index"))?;
-        let element_buffer_size = i32::try_from(mesh.indices.len())
+        let element_buffer_size = i32::try_from(mesh.get_indices_count())
             .map_err(|_| simple_error!("Number of indices is too large for \"GLsizei\""))?;
-        if mesh.indices.iter().any(|&index| index >= vertices_count) {
+        if mesh
+            .get_indices()
+            .iter()
+            .any(|&index| index >= vertices_count)
+        {
             return Err(simple_error!(
                 "Indices cannot be equal or bigger than vertices list length"
             ));
         }
 
         // Копируем данные для отправки в очередь GPU
-        let vertices = mesh.vertices.clone();
-        let indices = mesh.indices.clone();
+        let vertices = mesh.get_vertices_clone();
+        let indices = mesh.get_indices_clone();
 
         let init_handle =
             render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {

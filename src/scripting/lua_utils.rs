@@ -1,34 +1,49 @@
 //! Утилиты для Lua-скриптов
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
-use mlua::{Lua, Result as LuaResult, Table, UserData, UserDataMethods, UserDataFields};
-use std::sync::Arc;
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
+use mlua::{Lua, Result as LuaResult, Table, UserData, UserDataFields, UserDataMethods};
+use std::sync::Arc;
 
 /// Создаёт таблицу с функциями логирования для Lua-скриптов
 pub fn create_logger(lua: &Lua) -> LuaResult<Table> {
     let logger = lua.create_table()?;
 
-    logger.set("debug", lua.create_function(|_, msg: String| {
-        log::debug!("[LUAU] {}", msg);
-        Ok(())
-    })?)?;
-    logger.set("error", lua.create_function(|_, msg: String| {
-        log::error!("[LUAU] {}", msg);
-        Ok(())
-    })?)?;
-    logger.set("info", lua.create_function(|_, msg: String| {
-        log::info!("[LUAU] {}", msg);
-        Ok(())
-    })?)?;
-    logger.set("trace", lua.create_function(|_, msg: String| {
-        log::trace!("[LUAU] {}", msg);
-        Ok(())
-    })?)?;
-    logger.set("warn", lua.create_function(|_, msg: String| {
-        log::warn!("[LUAU] {}", msg);
-        Ok(())
-    })?)?;
+    logger.set(
+        "debug",
+        lua.create_function(|_, msg: String| {
+            log::debug!("[LUAU] {}", msg);
+            Ok(())
+        })?,
+    )?;
+    logger.set(
+        "error",
+        lua.create_function(|_, msg: String| {
+            log::error!("[LUAU] {}", msg);
+            Ok(())
+        })?,
+    )?;
+    logger.set(
+        "info",
+        lua.create_function(|_, msg: String| {
+            log::info!("[LUAU] {}", msg);
+            Ok(())
+        })?,
+    )?;
+    logger.set(
+        "trace",
+        lua.create_function(|_, msg: String| {
+            log::trace!("[LUAU] {}", msg);
+            Ok(())
+        })?,
+    )?;
+    logger.set(
+        "warn",
+        lua.create_function(|_, msg: String| {
+            log::warn!("[LUAU] {}", msg);
+            Ok(())
+        })?,
+    )?;
 
     Ok(logger)
 }
@@ -67,9 +82,7 @@ impl LuaStaticMethods for LuaRingCounter {
         let counter_table = lua.create_table()?;
         counter_table.set(
             "new",
-            lua.create_function(|_, maybe_max: Option<u64>| {
-                Ok(LuaRingCounter::new(maybe_max))
-            })?,
+            lua.create_function(|_, maybe_max: Option<u64>| Ok(LuaRingCounter::new(maybe_max)))?,
         )?;
         Ok(counter_table)
     }

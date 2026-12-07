@@ -8,7 +8,7 @@ use super::lua_material::LuaMaterial;
 use super::lua_mesh::LuaMesh;
 use super::lua_pivot::LuaPivot;
 use super::lua_texture::LuaTexture;
-use super::lua_utils::{create_logger, LuaRingCounter};
+use super::lua_utils::{LuaRingCounter, create_logger};
 use crate::graphics::{NodeId, Scene};
 use crate::opengl::RenderPipeline;
 use crate::sdl::SdlInputState;
@@ -304,10 +304,7 @@ async fn run_luau_vm(
             Ok(result)
         })?,
     )?;
-    utils_subtable.set(
-        "Logger",
-        create_logger(&lua)?
-    )?;
+    utils_subtable.set("Logger", create_logger(&lua)?)?;
     utils_subtable.set(
         "RingCounter",
         LuaRingCounter::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,

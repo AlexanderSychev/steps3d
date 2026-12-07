@@ -1,5 +1,6 @@
 //! Базовые трехмерные "примитивы".
 
+use super::revision::Revision;
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use simple_error::{SimpleResult, simple_error};
@@ -21,13 +22,136 @@ pub struct Vertex {
     pub binormal: Vec3,
 }
 
-/// Сетка вершин: базовый трехмерный объект
+/// RAII-структура для редактирования полигональной сетки.
+/// Предоставляет интерфейс для точечных изменений в сетке.
+/// Автоматически поднимает версию сетки и пересчитывает ее TBN-базис при уничтожении.
+pub struct MeshUpdateGuard<'mesh> {
+    /// Флаг наличия изменений в сетке
+    has_updates: bool,
+    /// Ссылка на сетку, которая обновляет ревизию и TBN при изменении
+    mesh: &'mesh mut Mesh,
+}
+impl<'mesh> MeshUpdateGuard<'mesh> {
+    /// Создать RAII-обновление сетки
+    fn new(mesh: &'mesh mut Mesh) -> Self {
+        Self {
+            mesh,
+            has_updates: false,
+        }
+    }
+
+    /// Получить общее количество вершин в сетке.
+    /// Значение можно использовать для итерации по вершинам.
+    pub fn get_vertices_count(&self) -> usize {
+        self.mesh.get_vertices_count()
+    }
+
+    /// Получить список __треугольных__ полигонов сетки: список "троек" индексов вершин, каждая из которых образует полигон.
+    /// Значение можно использовать для итерации по полигонам. __Движок поддерживает только треугольные полигоны!__
+    pub fn get_triangles(&self) -> Vec<(usize, usize, usize)> {
+        self.mesh.get_triangles()
+    }
+
+    /// Изменить позицию вершины в системе координат полигональной сетке.
+    /// Возвращает булево значение, равное `true`, если позиция действительно изменилась.
+    pub fn set_position(&mut self, index: usize, position: Vec3) -> SimpleResult<bool> {
+        if !position.is_finite() {
+            return Err(simple_error!("Position must contain only finite values"));
+        }
+
+        let mut updated = false;
+        if let Some(vertex) = self.mesh.vertices.get_mut(index) {
+            if vertex.position != position {
+                vertex.position = position;
+                self.has_updates = true;
+                updated = true;
+            }
+        }
+        Ok(updated)
+    }
+
+    /// "Подвинуть" вершину на заданный вектор.
+    /// Возвращает булево значение, равное `true`, если позиция действительно изменилась.
+    pub fn move_position(&mut self, index: usize, position_delta: Vec3) -> SimpleResult<bool> {
+        if !position_delta.is_finite() {
+            return Err(simple_error!(
+                "Position delta must contain only finite values"
+            ));
+        }
+
+        let mut updated = false;
+        if let Some(vertex) = self.mesh.vertices.get_mut(index) {
+            if position_delta != Vec3::ZERO {
+                vertex.position += position_delta;
+                self.has_updates = true;
+                updated = true;
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Изменить текстурные координаты вершины.
+    /// Возвращает булево значение, равное `true`, если текстурные координаты действительно изменились.
+    pub fn set_texture_coords(&mut self, index: usize, texture_coords: Vec2) -> SimpleResult<bool> {
+        if !texture_coords.is_finite() {
+            return Err(simple_error!(
+                "Texture coordinates must contain only finite values"
+            ));
+        }
+
+        let mut updated = false;
+        if let Some(vertex) = self.mesh.vertices.get_mut(index) {
+            if vertex.texture_coords != texture_coords {
+                vertex.texture_coords = texture_coords;
+                self.has_updates = true;
+                updated = true;
+            }
+        }
+        Ok(updated)
+    }
+
+    /// "Подвинуть" текстурные координаты вершины на заданный вектор.
+    /// Возвращает булево значение, равное `true`, если текстурные координаты действительно изменились.
+    pub fn move_texture_coords(
+        &mut self,
+        index: usize,
+        texture_coords_delta: Vec2,
+    ) -> SimpleResult<bool> {
+        if !texture_coords_delta.is_finite() {
+            return Err(simple_error!(
+                "Texture coordinates delta must contain only finite values"
+            ));
+        }
+
+        let mut updated = false;
+        if let Some(vertex) = self.mesh.vertices.get_mut(index) {
+            if texture_coords_delta != Vec2::ZERO {
+                vertex.texture_coords += texture_coords_delta;
+                self.has_updates = true;
+                updated = true;
+            }
+        }
+        Ok(updated)
+    }
+}
+impl<'mesh> Drop for MeshUpdateGuard<'mesh> {
+    fn drop(&mut self) {
+        if self.has_updates {
+            self.mesh.revision.bump();
+            self.mesh.recalculate_tbn();
+        }
+    }
+}
+
+/// Полигональная сетка: базовый трехмерный объект
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh {
+    /// Версия (ревизия) сетки
+    revision: Revision,
     /// Вершины
-    pub vertices: Vec<Vertex>,
+    vertices: Vec<Vertex>,
     /// Индексы вершин
-    pub indices: Vec<u32>,
+    indices: Vec<u32>,
 }
 
 fn checked_mesh_capacities(
@@ -143,7 +267,11 @@ impl Mesh {
         // Оба треугольника обходятся против часовой стрелки со стороны +Z
         let indices = vec![0, 3, 2, 2, 1, 0];
 
-        Ok(Self { vertices, indices })
+        Ok(Self {
+            vertices,
+            indices,
+            revision: Revision::new(),
+        })
     }
 
     /// Создать куб заданного размера
@@ -276,7 +404,11 @@ impl Mesh {
             indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
         }
 
-        Ok(Self { vertices, indices })
+        Ok(Self {
+            vertices,
+            indices,
+            revision: Revision::new(),
+        })
     }
 
     /// Создать UV-сферу с центром в (0, 0, 0)
@@ -356,7 +488,11 @@ impl Mesh {
             }
         }
 
-        Ok(Self { vertices, indices })
+        Ok(Self {
+            vertices,
+            indices,
+            revision: Revision::new(),
+        })
     }
 
     /// Создать тор в плоскости XZ вокруг оси +Y с центром в (0, 0, 0)
@@ -452,7 +588,11 @@ impl Mesh {
             }
         }
 
-        Ok(Self { vertices, indices })
+        Ok(Self {
+            vertices,
+            indices,
+            revision: Revision::new(),
+        })
     }
 
     /// Создать конус вдоль оси +Y с центром в (0, 0, 0) (основание на -height/2, вершина на +height/2)
@@ -569,7 +709,11 @@ impl Mesh {
             indices.extend_from_slice(&[center_idx, v0, v1]);
         }
 
-        Ok(Self { vertices, indices })
+        Ok(Self {
+            vertices,
+            indices,
+            revision: Revision::new(),
+        })
     }
 
     /// Создать цилиндр вдоль оси +Y с центром в (0, 0, 0)
@@ -717,7 +861,144 @@ impl Mesh {
             indices.extend_from_slice(&[bottom_center_idx, v0, v1]);
         }
 
-        Ok(Self { vertices, indices })
+        Ok(Self {
+            vertices,
+            indices,
+            revision: Revision::new(),
+        })
+    }
+
+    /// Получить количество вершин
+    pub fn get_vertices_count(&self) -> usize {
+        self.vertices.len()
+    }
+
+    /// Получить список __треугольных__ полигонов сетки: список "троек" индексов вершин, каждая из которых образует полигон.
+    /// Значение можно использовать для итерации по полигонам. __Движок поддерживает только треугольные полигоны!__
+    pub fn get_triangles(&self) -> Vec<(usize, usize, usize)> {
+        self.indices
+            .chunks_exact(3)
+            .map(|triangle| {
+                (
+                    triangle[0] as usize,
+                    triangle[1] as usize,
+                    triangle[2] as usize,
+                )
+            })
+            .collect()
+    }
+
+    /// Получить список вершин для чтения (в виде среза)
+    pub fn get_vertices(&self) -> &[Vertex] {
+        &self.vertices
+    }
+
+    /// Получить полную копию вершин
+    pub fn get_vertices_clone(&self) -> Vec<Vertex> {
+        self.vertices.clone()
+    }
+
+    /// Получить количество индексов вершин
+    pub fn get_indices_count(&self) -> usize {
+        self.indices.len()
+    }
+
+    /// Получить список индексов вершин для чтения (в виде среза)
+    pub fn get_indices(&self) -> &[u32] {
+        &self.indices
+    }
+
+    /// Получить полную копию индексов вершин
+    pub fn get_indices_clone(&self) -> Vec<u32> {
+        self.indices.clone()
+    }
+
+    /// Получить текущую версию сетки
+    pub fn get_revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Получить редактор сетки
+    pub fn edit_mesh(&mut self) -> MeshUpdateGuard<'_> {
+        MeshUpdateGuard::new(self)
+    }
+
+    /// Пересчитать нормали, тангенты и бинормали для всех вершин сетки
+    fn recalculate_tbn(&mut self) {
+        // Обнуляем текущие векторы перед накоплением
+        for v in &mut self.vertices {
+            v.normal = Vec3::ZERO;
+            v.tangent = Vec3::ZERO;
+            v.binormal = Vec3::ZERO;
+        }
+
+        // 1. Проходим по всем треугольникам и накапливаем ненормализованные N, T, B
+        // (без нормализации вес автоматически пропорционален площади треугольника)
+        for tri in self.indices.chunks_exact(3) {
+            let i0 = tri[0] as usize;
+            let i1 = tri[1] as usize;
+            let i2 = tri[2] as usize;
+
+            let p0 = self.vertices[i0].position;
+            let p1 = self.vertices[i1].position;
+            let p2 = self.vertices[i2].position;
+
+            let uv0 = self.vertices[i0].texture_coords;
+            let uv1 = self.vertices[i1].texture_coords;
+            let uv2 = self.vertices[i2].texture_coords;
+
+            let dp1 = p1 - p0;
+            let dp2 = p2 - p0;
+
+            let duv1 = uv1 - uv0;
+            let duv2 = uv2 - uv0;
+
+            // Нормаль (порядок dp1.cross(dp2) соответствует вашему тесту обхода)
+            let face_normal = dp1.cross(dp2);
+
+            let det = duv1.x * duv2.y - duv2.x * duv1.y;
+            let (face_tangent, face_binormal) = if det.abs() > 1e-8 {
+                let r = 1.0 / det;
+                let t = (dp1 * duv2.y - dp2 * duv1.y) * r;
+                let b = (dp2 * duv1.x - dp1 * duv2.x) * r;
+                (t, b)
+            } else {
+                (Vec3::ZERO, Vec3::ZERO)
+            };
+
+            for &idx in &[i0, i1, i2] {
+                self.vertices[idx].normal += face_normal;
+                self.vertices[idx].tangent += face_tangent;
+                self.vertices[idx].binormal += face_binormal;
+            }
+        }
+
+        // 2. Ортонормируем базис для каждой вершины
+        for v in &mut self.vertices {
+            v.normal = v.normal.normalize_or_zero();
+
+            // Ортогонализация Грама — Шмидта
+            let t = v.tangent - v.normal * v.normal.dot(v.tangent);
+            v.tangent = t.normalize_or_zero();
+
+            // Если UV были вырождены, строим любой перпендикулярный вектор
+            if v.tangent.length_squared() < 1e-6 {
+                let up = if v.normal.y.abs() < 0.999 {
+                    Vec3::Y
+                } else {
+                    Vec3::X
+                };
+                v.tangent = up.cross(v.normal).normalize_or_zero();
+            }
+
+            // Восстанавливаем бинормаль в вашей левосторонней системе (normal.cross(tangent))
+            let mut b = v.normal.cross(v.tangent);
+            // Учитываем возможное зеркалирование UV-развертки
+            if b.dot(v.binormal) < 0.0 {
+                b = -b;
+            }
+            v.binormal = b;
+        }
     }
 }
 
@@ -748,6 +1029,107 @@ mod tests {
         assert_triangle_winding_matches_normals(&mesh);
         for vertex in mesh.vertices {
             assert_eq!(vertex.tangent.cross(vertex.binormal), vertex.normal);
+        }
+    }
+
+    #[test]
+    fn mesh_update_guard_exposes_vertex_count_and_triangle_indices() {
+        let mut mesh = Mesh::try_new_quad(None).unwrap();
+        let guard = mesh.edit_mesh();
+
+        assert_eq!(guard.get_vertices_count(), 4);
+        assert_eq!(guard.get_triangles(), [(0, 3, 2), (2, 1, 0)]);
+    }
+
+    #[test]
+    fn mesh_update_guard_does_not_bump_revision_for_noop_edits() {
+        let mut mesh = Mesh::try_new_quad(None).unwrap();
+        let initial_revision = mesh.get_revision();
+        let position = mesh.vertices[0].position;
+        let texture_coords = mesh.vertices[0].texture_coords;
+
+        {
+            let mut guard = mesh.edit_mesh();
+            assert!(!guard.set_position(0, position).unwrap());
+            assert!(!guard.move_position(0, glam::Vec3::ZERO).unwrap());
+            assert!(!guard.set_texture_coords(0, texture_coords).unwrap());
+            assert!(!guard.move_texture_coords(0, glam::Vec2::ZERO).unwrap());
+            assert!(
+                !guard
+                    .set_position(guard.get_vertices_count(), glam::Vec3::ONE)
+                    .unwrap()
+            );
+            assert!(
+                !guard
+                    .set_texture_coords(guard.get_vertices_count(), glam::Vec2::ONE)
+                    .unwrap()
+            );
+        }
+
+        assert_eq!(mesh.get_revision(), initial_revision);
+    }
+
+    #[test]
+    fn mesh_update_guard_applies_edits_and_bumps_revision_once() {
+        let mut mesh = Mesh::try_new_quad(None).unwrap();
+        let initial_revision = mesh.get_revision();
+
+        {
+            let mut guard = mesh.edit_mesh();
+            assert!(
+                guard
+                    .set_position(0, glam::Vec3::new(-0.5, -0.5, 0.25))
+                    .unwrap()
+            );
+            assert!(
+                guard
+                    .move_position(0, glam::Vec3::new(0.0, 0.0, 0.25))
+                    .unwrap()
+            );
+            assert!(
+                guard
+                    .set_texture_coords(0, glam::Vec2::new(0.25, 0.125))
+                    .unwrap()
+            );
+            assert!(
+                guard
+                    .move_texture_coords(0, glam::Vec2::new(0.25, 0.125))
+                    .unwrap()
+            );
+        }
+
+        assert_eq!(
+            u64::from(mesh.get_revision()),
+            u64::from(initial_revision) + 1
+        );
+        assert_eq!(mesh.vertices[0].position, glam::Vec3::new(-0.5, -0.5, 0.5));
+        assert_eq!(mesh.vertices[0].texture_coords, glam::Vec2::new(0.5, 0.25));
+    }
+
+    #[test]
+    fn mesh_update_guard_recalculates_tbn_after_geometry_edit() {
+        let mut mesh = Mesh::try_new_quad(None).unwrap();
+        let original_normal = mesh.vertices[0].normal;
+
+        {
+            let mut guard = mesh.edit_mesh();
+            assert!(
+                guard
+                    .set_position(0, glam::Vec3::new(-0.5, -0.5, 0.5))
+                    .unwrap()
+            );
+        }
+
+        assert_ne!(mesh.vertices[0].normal, original_normal);
+        for vertex in &mesh.vertices {
+            assert!(vertex.normal.is_finite());
+            assert!(vertex.tangent.is_finite());
+            assert!(vertex.binormal.is_finite());
+            assert!((vertex.normal.length() - 1.0).abs() < 1e-5);
+            assert!((vertex.tangent.length() - 1.0).abs() < 1e-5);
+            assert!((vertex.binormal.length() - 1.0).abs() < 1e-5);
+            assert!(vertex.normal.dot(vertex.tangent).abs() < 1e-5);
+            assert!((vertex.tangent.cross(vertex.binormal) - vertex.normal).length() < 1e-5);
         }
     }
 
