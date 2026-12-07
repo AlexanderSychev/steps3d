@@ -1,10 +1,21 @@
-use super::buffer_object::OpenGlMesh;
+use super::buffer_object::{
+    BufferDataUsage, BufferDataUsageStrategy, BufferDataUsageType, OpenGlMesh,
+};
 use super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::texture::RegularTexture;
-use crate::graphics::{MeshId, Picture, Revision, Scene, TextureId};
+use crate::graphics::{MeshId, MeshUsageHint, Picture, Revision, Scene, TextureId};
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::collections::BTreeMap;
+
+impl From<MeshUsageHint> for BufferDataUsageStrategy {
+    fn from(value: MeshUsageHint) -> Self {
+        match value {
+            MeshUsageHint::Dynamic => BufferDataUsageStrategy::Dynamic,
+            MeshUsageHint::Static => BufferDataUsageStrategy::Static,
+        }
+    }
+}
 
 /// Запись кэша текстуры
 struct TextureCacheEntry {
@@ -47,8 +58,14 @@ impl OpenGlSceneCache {
     pub fn sync(&mut self, scene: &Scene) -> SimpleResult<()> {
         for (mesh_id, mesh) in scene.iter_meshes() {
             if !self.meshes.contains_key(&mesh_id) {
-                let gl_mesh =
-                    OpenGlMesh::try_new_from_mesh(mesh, self.render_producer.clone(), None, None)?;
+                let usage =
+                    BufferDataUsage::new(mesh.get_usage_hint().into(), BufferDataUsageType::Draw);
+                let gl_mesh = OpenGlMesh::try_new_from_mesh(
+                    mesh,
+                    self.render_producer.clone(),
+                    Some(usage),
+                    None,
+                )?;
                 self.meshes.insert(mesh_id, gl_mesh);
             }
         }
