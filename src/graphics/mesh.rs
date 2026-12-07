@@ -212,6 +212,36 @@ fn reserve_mesh_buffers(
 }
 
 impl Mesh {
+    /// Создать полигональную сетку из "сырого" набора вершин и индексов
+    pub fn try_from_raw(
+        vertices: Vec<Vertex>,
+        indices: Vec<u32>,
+        recalculate_tbn: bool,
+        maybe_usage_hint: Option<MeshUsageHint>,
+    ) -> SimpleResult<Self> {
+        if vertices.is_empty() || indices.is_empty() || indices.len() % 3 != 0 {
+            return Err(simple_error!("Invalid mesh geometry or triangle indices"));
+        }
+        let vertices_count = u32::try_from(vertices.len())
+            .map_err(|_| simple_error!("Too many vertices for u32 index"))?;
+        if indices.iter().any(|&idx| idx >= vertices_count) {
+            return Err(simple_error!("Mesh index out of bounds"));
+        }
+
+        let mut mesh = Self {
+            usage_hint: maybe_usage_hint.unwrap_or_default(),
+            revision: Revision::new(),
+            vertices,
+            indices,
+        };
+
+        if recalculate_tbn {
+            mesh.recalculate_tbn();
+        }
+
+        Ok(mesh)
+    }
+
     /// Создать прямоугольник из двух треугольников
     pub fn try_new_quad(
         maybe_size: Option<Vec2>,

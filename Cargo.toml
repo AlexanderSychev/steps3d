@@ -20,3 +20,4 @@ slotmap = "1.1.1"
 getset = "0.1.7"
 mlua = { version = "0.12.3", features = ["luau", "async"] }
 tokio = { version = "1.54.1", features = ["rt", "time", "fs", "sync", "macros"] }
+gltf = { version = "1.4.1" }

@@ -1,8 +1,9 @@
 //! Интеграция опорной точки (pivot) в Luau-скрипты
 
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
+use super::lua_errors::simple_error_to_lua_error;
 use super::lua_scene::{LuaSceneObject, register_transform_methods};
-use crate::graphics::NodeId;
+use crate::graphics::{NodeId, PreparedGltfModel};
 use crate::opengl::RenderPipeline;
 use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, UserData, UserDataMethods};
 use std::sync::Arc;
@@ -34,7 +35,7 @@ impl LuaStaticMethods for LuaPivot {
     fn create_static_methods(
         lua: &Lua,
         state: SharedLuaApplicationState,
-        _renderer: Arc<RenderPipeline>,
+        renderer: Arc<RenderPipeline>,
     ) -> LuaResult<Table> {
         let subtable = lua.create_table()?;
 
@@ -50,6 +51,43 @@ impl LuaStaticMethods for LuaPivot {
                     let node_id = app_state.get_scene_mut().create_pivot();
 
                     Ok(Self::new(node_id, Arc::clone(&state)))
+                })?,
+            )?;
+        }
+
+        {
+            let state = state.clone();
+            let renderer = renderer.clone();
+            subtable.set(
+                "new_from_gltf",
+                lua.create_async_function(move |_, path: String| {
+                    let state = Arc::clone(&state);
+                    let renderer = Arc::clone(&renderer);
+                    async move {
+                        // 1. Парсинг файла и генерация MIP-уровней в фоновом пуле Tokio
+                        let prepared = tokio::task::spawn_blocking(move || {
+                            PreparedGltfModel::load_from_file(&path)
+                        })
+                        .await
+                        .map_err(LuaError::external)?
+                        .map_err(simple_error_to_lua_error)?;
+
+                        // 2. Регистрация в Scene и отправка текстур/мешей в OpenGL
+                        let root_id = {
+                            let mut app_state = state.write().map_err(|_| {
+                                LuaError::RuntimeError("State lock poisoned".into())
+                            })?;
+                            let root = prepared
+                                .instantiate_into(app_state.get_scene_mut())
+                                .map_err(simple_error_to_lua_error)?;
+                            renderer
+                                .sync_scene(app_state.get_scene())
+                                .map_err(simple_error_to_lua_error)?;
+                            root
+                        };
+
+                        Ok(LuaPivot::new(root_id, state))
+                    }
                 })?,
             )?;
         }

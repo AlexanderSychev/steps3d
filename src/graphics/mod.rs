@@ -1,6 +1,7 @@
 //! Высокоуровневый графический модуль, не привязанный к конкретному графическому API
 
 mod camera;
+mod gltf_loader;
 mod handles;
 mod light;
 mod material;
@@ -11,6 +12,7 @@ mod scene;
 mod transform;
 
 pub use camera::*;
+pub use gltf_loader::*;
 pub use handles::*;
 pub use light::*;
 pub use material::*;
@@ -18,4 +20,3 @@ pub use mesh::*;
 pub use pictures::*;
 pub use revision::*;
 pub use scene::*;
-pub use transform::*;

@@ -51,6 +51,25 @@ impl Picture {
         })
     }
 
+    /// Создать текстуру из "сырого" набора пикселей
+    pub fn try_from_raw(width: usize, height: usize, pixels: Vec<Srgba<u8>>) -> SimpleResult<Self> {
+        if width == 0 || height == 0 {
+            return Err(simple_error!("Texture dimensions must be positive"));
+        }
+        let expected = width
+            .checked_mul(height)
+            .ok_or_else(|| simple_error!("Pixels count overflow"))?;
+        if pixels.len() != expected {
+            return Err(simple_error!("Pixels buffer size mismatch"));
+        }
+        Ok(Self {
+            revision: Revision::new(),
+            width,
+            height,
+            pixels,
+        })
+    }
+
     /// Попробовать создать изображение из файла
     pub fn try_from_file<P: AsRef<Path>>(path: P) -> SimpleResult<Picture> {
         let reader = ImageReader::open(path).map_err(|err| simple_error!(err.to_string()))?;
