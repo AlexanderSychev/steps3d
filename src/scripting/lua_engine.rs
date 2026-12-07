@@ -304,6 +304,17 @@ async fn run_luau_vm(
             Ok(result)
         })?,
     )?;
+    cranberry.set(
+        "spawn",
+        lua.create_function(|_, func: mlua::Function| {
+            tokio::task::spawn_local(async move {
+                if let Err(err) = func.call_async::<()>(()).await {
+                    log::error!("Luau spawned task error: {err}");
+                }
+            });
+            Ok(())
+        })?,
+    )?;
     utils_subtable.set("Logger", create_logger(&lua)?)?;
     utils_subtable.set(
         "RingCounter",
