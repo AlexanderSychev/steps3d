@@ -6,6 +6,16 @@ use glam::{Vec2, Vec3};
 use simple_error::{SimpleResult, simple_error};
 use std::f32::consts::{PI, TAU};
 
+/// "Подсказка" для рендерера, как будет использоваться сетка
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MeshUsageHint {
+    /// Сетка создается один раз и больше не меняется
+    #[default]
+    Static,
+    /// Геометрическая сетка может меняться часто
+    Dynamic,
+}
+
 /// Вершина
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -146,6 +156,8 @@ impl<'mesh> Drop for MeshUpdateGuard<'mesh> {
 /// Полигональная сетка: базовый трехмерный объект
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh {
+    /// "Подсказка" для рендерера, как будет использоваться сетка
+    usage_hint: MeshUsageHint,
     /// Версия (ревизия) сетки
     revision: Revision,
     /// Вершины
@@ -201,7 +213,11 @@ fn reserve_mesh_buffers(
 
 impl Mesh {
     /// Создать прямоугольник из двух треугольников
-    pub fn try_new_quad(maybe_size: Option<Vec2>) -> SimpleResult<Self> {
+    pub fn try_new_quad(
+        maybe_size: Option<Vec2>,
+        maybe_usage_hint: Option<MeshUsageHint>,
+    ) -> SimpleResult<Self> {
+        let usage_hint = maybe_usage_hint.unwrap_or_default();
         let size = maybe_size.unwrap_or(Vec2::ONE);
         if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 {
             return Err(simple_error!("Quad size must be finite and positive"));
@@ -268,6 +284,7 @@ impl Mesh {
         let indices = vec![0, 3, 2, 2, 1, 0];
 
         Ok(Self {
+            usage_hint,
             vertices,
             indices,
             revision: Revision::new(),
@@ -275,7 +292,11 @@ impl Mesh {
     }
 
     /// Создать куб заданного размера
-    pub fn try_new_cube(maybe_size: Option<Vec3>) -> SimpleResult<Self> {
+    pub fn try_new_cube(
+        maybe_size: Option<Vec3>,
+        maybe_usage_hint: Option<MeshUsageHint>,
+    ) -> SimpleResult<Self> {
+        let usage_hint = maybe_usage_hint.unwrap_or_default();
         let size = maybe_size.unwrap_or(Vec3::ONE);
         if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 || size.z <= 0.0 {
             return Err(simple_error!("Cube size must be finite and positive"));
@@ -407,6 +428,7 @@ impl Mesh {
         Ok(Self {
             vertices,
             indices,
+            usage_hint,
             revision: Revision::new(),
         })
     }
@@ -415,7 +437,13 @@ impl Mesh {
     /// * `radius` — радиус сферы (> 0)
     /// * `rings` — количество сегментов по вертикали (широта, >= 3)
     /// * `sectors` — количество сегментов по горизонтали (долгота, >= 3)
-    pub fn try_new_sphere(radius: f32, rings: u32, sectors: u32) -> SimpleResult<Self> {
+    pub fn try_new_sphere(
+        radius: f32,
+        rings: u32,
+        sectors: u32,
+        maybe_usage_hint: Option<MeshUsageHint>,
+    ) -> SimpleResult<Self> {
+        let usage_hint = maybe_usage_hint.unwrap_or_default();
         if !radius.is_finite() || radius <= 0.0 {
             return Err(simple_error!("Sphere radius must be finite and positive"));
         }
@@ -491,6 +519,7 @@ impl Mesh {
         Ok(Self {
             vertices,
             indices,
+            usage_hint,
             revision: Revision::new(),
         })
     }
@@ -505,7 +534,9 @@ impl Mesh {
         minor_radius: f32,
         rings: u32,
         sides: u32,
+        maybe_usage_hint: Option<MeshUsageHint>,
     ) -> SimpleResult<Self> {
+        let usage_hint = maybe_usage_hint.unwrap_or_default();
         if !major_radius.is_finite() || major_radius <= 0.0 {
             return Err(simple_error!(
                 "Torus major radius must be finite and positive"
@@ -591,6 +622,7 @@ impl Mesh {
         Ok(Self {
             vertices,
             indices,
+            usage_hint,
             revision: Revision::new(),
         })
     }
@@ -599,7 +631,13 @@ impl Mesh {
     /// * `radius` — радиус основания (> 0)
     /// * `height` — высота конуса (> 0)
     /// * `sectors` — количество сегментов окружности (>= 3)
-    pub fn try_new_cone(radius: f32, height: f32, sectors: u32) -> SimpleResult<Self> {
+    pub fn try_new_cone(
+        radius: f32,
+        height: f32,
+        sectors: u32,
+        maybe_usage_hint: Option<MeshUsageHint>,
+    ) -> SimpleResult<Self> {
+        let usage_hint = maybe_usage_hint.unwrap_or_default();
         if !radius.is_finite() || radius <= 0.0 {
             return Err(simple_error!("Cone radius must be finite and positive"));
         }
@@ -712,6 +750,7 @@ impl Mesh {
         Ok(Self {
             vertices,
             indices,
+            usage_hint,
             revision: Revision::new(),
         })
     }
@@ -720,7 +759,13 @@ impl Mesh {
     /// * `radius` — радиус цилиндра (> 0)
     /// * `height` — высота цилиндра (> 0)
     /// * `sectors` — количество сегментов окружности (>= 3)
-    pub fn try_new_cylinder(radius: f32, height: f32, sectors: u32) -> SimpleResult<Self> {
+    pub fn try_new_cylinder(
+        radius: f32,
+        height: f32,
+        sectors: u32,
+        maybe_usage_hint: Option<MeshUsageHint>,
+    ) -> SimpleResult<Self> {
+        let usage_hint = maybe_usage_hint.unwrap_or_default();
         if !radius.is_finite() || radius <= 0.0 {
             return Err(simple_error!("Cylinder radius must be finite and positive"));
         }
@@ -864,6 +909,7 @@ impl Mesh {
         Ok(Self {
             vertices,
             indices,
+            usage_hint,
             revision: Revision::new(),
         })
     }
@@ -921,6 +967,11 @@ impl Mesh {
     /// Получить редактор сетки
     pub fn edit_mesh(&mut self) -> MeshUpdateGuard<'_> {
         MeshUpdateGuard::new(self)
+    }
+
+    /// Получить подсказку по использованию сетки
+    pub fn get_usage_hint(&self) -> MeshUsageHint {
+        self.usage_hint
     }
 
     /// Пересчитать нормали, тангенты и бинормали для всех вершин сетки
@@ -1023,7 +1074,7 @@ mod tests {
 
     #[test]
     fn quad_has_correct_geometry_winding_and_tangent_frame() {
-        let mesh = Mesh::try_new_quad(None).unwrap();
+        let mesh = Mesh::try_new_quad(None, None).unwrap();
         assert_eq!(mesh.vertices.len(), 4);
         assert_eq!(mesh.indices, [0, 3, 2, 2, 1, 0]);
         assert_triangle_winding_matches_normals(&mesh);
@@ -1034,7 +1085,7 @@ mod tests {
 
     #[test]
     fn mesh_update_guard_exposes_vertex_count_and_triangle_indices() {
-        let mut mesh = Mesh::try_new_quad(None).unwrap();
+        let mut mesh = Mesh::try_new_quad(None, None).unwrap();
         let guard = mesh.edit_mesh();
 
         assert_eq!(guard.get_vertices_count(), 4);
@@ -1043,7 +1094,7 @@ mod tests {
 
     #[test]
     fn mesh_update_guard_does_not_bump_revision_for_noop_edits() {
-        let mut mesh = Mesh::try_new_quad(None).unwrap();
+        let mut mesh = Mesh::try_new_quad(None, None).unwrap();
         let initial_revision = mesh.get_revision();
         let position = mesh.vertices[0].position;
         let texture_coords = mesh.vertices[0].texture_coords;
@@ -1071,7 +1122,7 @@ mod tests {
 
     #[test]
     fn mesh_update_guard_applies_edits_and_bumps_revision_once() {
-        let mut mesh = Mesh::try_new_quad(None).unwrap();
+        let mut mesh = Mesh::try_new_quad(None, None).unwrap();
         let initial_revision = mesh.get_revision();
 
         {
@@ -1108,7 +1159,7 @@ mod tests {
 
     #[test]
     fn mesh_update_guard_recalculates_tbn_after_geometry_edit() {
-        let mut mesh = Mesh::try_new_quad(None).unwrap();
+        let mut mesh = Mesh::try_new_quad(None, None).unwrap();
         let original_normal = mesh.vertices[0].normal;
 
         {
@@ -1135,21 +1186,21 @@ mod tests {
 
     #[test]
     fn quad_rejects_degenerate_sizes() {
-        assert!(Mesh::try_new_quad(Some(glam::Vec2::new(0.0, 1.0))).is_err());
-        assert!(Mesh::try_new_quad(Some(glam::Vec2::splat(f32::from_bits(1)))).is_err());
+        assert!(Mesh::try_new_quad(Some(glam::Vec2::new(0.0, 1.0)), None).is_err());
+        assert!(Mesh::try_new_quad(Some(glam::Vec2::splat(f32::from_bits(1))), None).is_err());
     }
 
     #[test]
     fn grid_meshes_reject_counts_that_cannot_be_indexed() {
-        assert!(Mesh::try_new_sphere(1.0, u32::MAX, 3).is_err());
-        assert!(Mesh::try_new_torus(1.0, 0.5, u32::MAX, 3).is_err());
-        assert!(Mesh::try_new_cone(1.0, 1.0, u32::MAX).is_err());
-        assert!(Mesh::try_new_cylinder(1.0, 1.0, u32::MAX).is_err());
+        assert!(Mesh::try_new_sphere(1.0, u32::MAX, 3, None).is_err());
+        assert!(Mesh::try_new_torus(1.0, 0.5, u32::MAX, 3, None).is_err());
+        assert!(Mesh::try_new_cone(1.0, 1.0, u32::MAX, None).is_err());
+        assert!(Mesh::try_new_cylinder(1.0, 1.0, u32::MAX, None).is_err());
     }
 
     #[test]
     fn cone_normals_remain_finite_for_large_dimensions() {
-        let mesh = Mesh::try_new_cone(f32::MAX, f32::MAX, 3).unwrap();
+        let mesh = Mesh::try_new_cone(f32::MAX, f32::MAX, 3, None).unwrap();
         assert!(
             mesh.vertices
                 .iter()
@@ -1159,24 +1210,24 @@ mod tests {
 
     #[test]
     fn torus_rejects_overflowing_outer_radius() {
-        assert!(Mesh::try_new_torus(f32::MAX, f32::MAX, 3, 3).is_err());
+        assert!(Mesh::try_new_torus(f32::MAX, f32::MAX, 3, 3, None).is_err());
     }
 
     #[test]
     fn torus_winding_matches_normals() {
-        let mesh = Mesh::try_new_torus(2.0, 0.5, 8, 6).unwrap();
+        let mesh = Mesh::try_new_torus(2.0, 0.5, 8, 6, None).unwrap();
         assert_triangle_winding_matches_normals(&mesh);
     }
 
     #[test]
     fn cone_winding_matches_normals() {
-        let mesh = Mesh::try_new_cone(1.0, 2.0, 8).unwrap();
+        let mesh = Mesh::try_new_cone(1.0, 2.0, 8, None).unwrap();
         assert_triangle_winding_matches_normals(&mesh);
     }
 
     #[test]
     fn cylinder_winding_matches_normals() {
-        let mesh = Mesh::try_new_cylinder(1.0, 2.0, 8).unwrap();
+        let mesh = Mesh::try_new_cylinder(1.0, 2.0, 8, None).unwrap();
         assert_triangle_winding_matches_normals(&mesh);
     }
 }

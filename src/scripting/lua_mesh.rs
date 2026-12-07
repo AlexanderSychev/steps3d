@@ -4,15 +4,43 @@ use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_errors::simple_error_to_lua_error;
 use super::lua_material::LuaMaterial;
 use super::lua_scene::{LuaSceneObject, register_transform_methods};
-use crate::graphics::Mesh;
+use crate::graphics::{Mesh, MeshUsageHint};
 use crate::graphics::{NodeId, SceneNodeContent};
 use crate::opengl::RenderPipeline;
 use glam::{Vec2, Vec3};
 use mlua::{
-    Error as LuaError, Function, Lua, Result as LuaResult, Table, UserData, UserDataMethods,
+    Error as LuaError, FromLua, Function, Lua, Result as LuaResult, Table, UserData,
+    UserDataMethods, Value,
 };
 use std::cell::RefCell;
 use std::sync::Arc;
+
+/// Luau-обертка над перечислением `MeshUsageHint`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LuaMeshUsageHint(MeshUsageHint);
+impl From<MeshUsageHint> for LuaMeshUsageHint {
+    fn from(hint: MeshUsageHint) -> Self {
+        Self(hint)
+    }
+}
+impl From<LuaMeshUsageHint> for MeshUsageHint {
+    fn from(value: LuaMeshUsageHint) -> Self {
+        value.0
+    }
+}
+impl UserData for LuaMeshUsageHint {}
+impl FromLua for LuaMeshUsageHint {
+    fn from_lua(value: Value, _lua: &Lua) -> LuaResult<Self> {
+        match value {
+            Value::UserData(ud) => Ok(*ud.borrow::<Self>()?),
+            other => Err(mlua::Error::FromLuaConversionError {
+                from: other.type_name(),
+                to: "LuaMeshUsageHint".to_string(),
+                message: Some("expected LuaMeshUsageHint userdata".to_string()),
+            }),
+        }
+    }
+}
 
 fn lua_vertex_index_to_mesh_index(index: usize) -> LuaResult<usize> {
     index.checked_sub(1).ok_or_else(|| {
@@ -75,6 +103,11 @@ impl LuaStaticMethods for LuaMesh {
     ) -> LuaResult<Table> {
         let mesh_subtable = lua.create_table()?;
 
+        let usage_hint_subtable = lua.create_table()?;
+        usage_hint_subtable.set("Static", LuaMeshUsageHint::from(MeshUsageHint::Static))?;
+        usage_hint_subtable.set("Dynamic", LuaMeshUsageHint::from(MeshUsageHint::Dynamic))?;
+        mesh_subtable.set("MeshUsageHint", usage_hint_subtable)?;
+
         // 1. Прямоугольник: cranberry.Mesh.new_quad(material?, width?, height?)
         {
             let state = Arc::clone(&state);
@@ -83,17 +116,20 @@ impl LuaStaticMethods for LuaMesh {
                 "new_quad",
                 lua.create_function(
                     move |_,
-                          (material, width, height): (
+                          (material, width, height, maybe_usage_hint): (
                         Option<LuaMaterial>,
                         Option<f32>,
                         Option<f32>,
+                        Option<LuaMeshUsageHint>,
                     )| {
                         let size = match (width, height) {
                             (Some(w), Some(h)) => Some(Vec2::new(w, h)),
                             (Some(w), None) => Some(Vec2::new(w, w)),
                             _ => None,
                         };
-                        let mesh = Mesh::try_new_quad(size).map_err(simple_error_to_lua_error)?;
+                        let mesh =
+                            Mesh::try_new_quad(size, maybe_usage_hint.map(|value| value.into()))
+                                .map_err(simple_error_to_lua_error)?;
                         LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
                     },
                 )?,
@@ -108,18 +144,21 @@ impl LuaStaticMethods for LuaMesh {
                 "new_cube",
                 lua.create_function(
                     move |_,
-                          (material, width, height, depth): (
+                          (material, width, height, depth, maybe_usage_hint): (
                         Option<LuaMaterial>,
                         Option<f32>,
                         Option<f32>,
                         Option<f32>,
+                        Option<LuaMeshUsageHint>,
                     )| {
                         let size = match (width, height, depth) {
                             (Some(w), Some(h), Some(d)) => Some(Vec3::new(w, h, d)),
                             (Some(w), None, None) => Some(Vec3::splat(w)),
                             _ => None,
                         };
-                        let mesh = Mesh::try_new_cube(size).map_err(simple_error_to_lua_error)?;
+                        let mesh =
+                            Mesh::try_new_cube(size, maybe_usage_hint.map(|value| value.into()))
+                                .map_err(simple_error_to_lua_error)?;
                         LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
                     },
                 )?,
@@ -134,14 +173,20 @@ impl LuaStaticMethods for LuaMesh {
                 "new_sphere",
                 lua.create_function(
                     move |_,
-                          (radius, rings, sectors, material): (
+                          (radius, rings, sectors, material, maybe_usage_hint): (
                         f32,
                         u32,
                         u32,
                         Option<LuaMaterial>,
+                        Option<LuaMeshUsageHint>,
                     )| {
-                        let mesh = Mesh::try_new_sphere(radius, rings, sectors)
-                            .map_err(simple_error_to_lua_error)?;
+                        let mesh = Mesh::try_new_sphere(
+                            radius,
+                            rings,
+                            sectors,
+                            maybe_usage_hint.map(|value| value.into()),
+                        )
+                        .map_err(simple_error_to_lua_error)?;
                         LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
                     },
                 )?,
@@ -156,15 +201,29 @@ impl LuaStaticMethods for LuaMesh {
                 "new_torus",
                 lua.create_function(
                     move |_,
-                          (major_radius, minor_radius, rings, sides, material): (
+                          (
+                        major_radius,
+                        minor_radius,
+                        rings,
+                        sides,
+                        material,
+                        maybe_usage_hint,
+                    ): (
                         f32,
                         f32,
                         u32,
                         u32,
                         Option<LuaMaterial>,
+                        Option<LuaMeshUsageHint>,
                     )| {
-                        let mesh = Mesh::try_new_torus(major_radius, minor_radius, rings, sides)
-                            .map_err(simple_error_to_lua_error)?;
+                        let mesh = Mesh::try_new_torus(
+                            major_radius,
+                            minor_radius,
+                            rings,
+                            sides,
+                            maybe_usage_hint.map(|value| value.into()),
+                        )
+                        .map_err(simple_error_to_lua_error)?;
                         LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
                     },
                 )?,
@@ -179,14 +238,20 @@ impl LuaStaticMethods for LuaMesh {
                 "new_cone",
                 lua.create_function(
                     move |_,
-                          (radius, height, sectors, material): (
+                          (radius, height, sectors, material, maybe_usage_hint): (
                         f32,
                         f32,
                         u32,
                         Option<LuaMaterial>,
+                        Option<LuaMeshUsageHint>,
                     )| {
-                        let mesh = Mesh::try_new_cone(radius, height, sectors)
-                            .map_err(simple_error_to_lua_error)?;
+                        let mesh = Mesh::try_new_cone(
+                            radius,
+                            height,
+                            sectors,
+                            maybe_usage_hint.map(|value| value.into()),
+                        )
+                        .map_err(simple_error_to_lua_error)?;
                         LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
                     },
                 )?,
@@ -201,14 +266,20 @@ impl LuaStaticMethods for LuaMesh {
                 "new_cylinder",
                 lua.create_function(
                     move |_,
-                          (radius, height, sectors, material): (
+                          (radius, height, sectors, material, maybe_usage_hint): (
                         f32,
                         f32,
                         u32,
                         Option<LuaMaterial>,
+                        Option<LuaMeshUsageHint>,
                     )| {
-                        let mesh = Mesh::try_new_cylinder(radius, height, sectors)
-                            .map_err(simple_error_to_lua_error)?;
+                        let mesh = Mesh::try_new_cylinder(
+                            radius,
+                            height,
+                            sectors,
+                            maybe_usage_hint.map(|value| value.into()),
+                        )
+                        .map_err(simple_error_to_lua_error)?;
                         LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
                     },
                 )?,

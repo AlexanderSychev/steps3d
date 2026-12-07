@@ -59,17 +59,23 @@ declare extern type Mesh extends Pivot with
   function update(self, editor: (MeshEditor) -> ()): ()
 end
 
+--[[ "Подсказка" для рендерера, как будет использоваться сетка ]]
+declare extern type MeshUsageHint with
+end
+
 export type MeshModule = {
   --[[
     Создать квадрат
     @param material Материал квадрата (необязательно)
     @param width Ширина квадрата (необязательно)
     @param height Высота квадрата (необязательно)
+    @param usage_hint Подсказка для рендерера, как будет использоваться сетка (необязательно)
   ]]
-  new_quad: (material: Material?, width: number?, height: number?) -> Mesh,
+  new_quad: (material: Material?, width: number?, height: number?, usage_hint: MeshUsageHint?) -> Mesh,
   --[[
     Создать куб
     @param material Материал куба
+    @param usage_hint Подсказка для рендерера, как будет использоваться сетка (необязательно)
   ]]
   new_cube: (material: Material?) -> Mesh,
   --[[
@@ -78,8 +84,9 @@ export type MeshModule = {
     @param rings Количество колец (по широте)
     @param sectors Количество секторов (по долготе)
     @param material Материал сферы (необязательно)
+    @param usage_hint Подсказка для рендерера, как будет использоваться сетка (необязательно)
   ]]
-  new_sphere: (radius: number, rings: number, sector: number, material: Material?) -> Mesh,
+  new_sphere: (radius: number, rings: number, sector: number, material: Material?, usage_hint: MeshUsageHint?) -> Mesh,
   --[[
     Создать тор
     @param major_radius Радиус тора
@@ -87,13 +94,15 @@ export type MeshModule = {
     @param rings Количество колец (по широте)
     @param sides Количество сторон трубы тора
     @param material Материал тора (необязательно)
+    @param usage_hint Подсказка для рендерера, как будет использоваться сетка (необязательно)
   ]]
   new_torus: (
     major_radius: number,
     minor_radius: number,
     rings: number,
     sides: number,
-    material: Material?
+    material: Material?,
+    usage_hint: MeshUsageHint?
   ) -> Mesh,
   --[[
     Создать конус
@@ -101,14 +110,26 @@ export type MeshModule = {
     @param height Высота конуса
     @param sectors Количество секторов (по окружности)
     @param material Материал конуса (необязательно)
+    @param usage_hint Подсказка для рендерера, как будет использоваться сетка (необязательно)
   ]]
-  new_cone: (radius: number, height: number, sectors: number, material: Material?) -> Mesh,
+  new_cone: (radius: number, height: number, sectors: number, material: Material?, usage_hint: MeshUsageHint?) -> Mesh,
   --[[
     Создать цилиндр
     @param radius Радиус цилиндра
     @param height Высота цилиндра
     @param sectors Количество секторов (по окружности)
     @param material Материал цилиндра (необязательно)
+    @param usage_hint Подсказка для рендерера, как будет использоваться сетка (необязательно)
   ]]
-  new_cylinder: (radius: number, height: number, sectors: number, material: Material?) -> Mesh,
+  new_cylinder: (radius: number, height: number, sectors: number, material: Material?, usage_hint: MeshUsageHint?) -> Mesh,
+  --[[
+    "Подсказка" для рендерера, как будет использоваться сетка.
+    Значения **непрозрачны** для Lua, не пытайтесь заменить их литералами.
+  ]]
+  MeshUsageHint: {
+    --[[ Сетка создается один раз и больше не меняется ]]
+    Static: MeshUsageHint,
+    --[[ Геометрическая сетка может меняться часто ]]
+    Dynamic: MeshUsageHint,
+  },
 }
