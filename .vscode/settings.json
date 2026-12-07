@@ -1,14 +1,7 @@
 {
   "luau-lsp.platform.type": "standard",
+  "luau-lsp.sourcemap.enabled": false,
   "luau-lsp.types.definitionFiles": {
-    "@cranberry/01": "luau-types/auxillary.d.luau",
-    "@cranberry/02": "luau-types/utils.d.luau",
-    "@cranberry/03": "luau-types/pivot.d.luau",
-    "@cranberry/04": "luau-types/material.d.luau",
-    "@cranberry/05": "luau-types/input.d.luau",
-    "@cranberry/06": "luau-types/light.d.luau",
-    "@cranberry/07": "luau-types/mesh.d.luau",
-    "@cranberry/08": "luau-types/camera.d.luau",
-    "@cranberry": "luau-types/cranberry.d.luau"
+    "@cranberry": "luau-types/.bundle.d.luau"
   }
 }
