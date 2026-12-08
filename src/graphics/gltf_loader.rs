@@ -368,6 +368,7 @@ impl PreparedGltfModel {
                     .texture_index
                     .and_then(|idx| texture_ids.get(idx).copied());
                 scene.register_material(Material {
+                    mirror: false,
                     base_color: mat.base_color,
                     diffuse_texture,
                 })

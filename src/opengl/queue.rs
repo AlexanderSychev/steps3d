@@ -28,6 +28,7 @@ where
     }
 }
 
+/// Дескриптор задания для рендерера
 #[derive(Debug, Clone)]
 pub struct RenderTaskHandle<T> {
     result: Arc<OnceLock<SimpleResult<T>>>,

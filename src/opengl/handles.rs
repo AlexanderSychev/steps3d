@@ -16,7 +16,7 @@ macro_rules! handle_type {
         $type_name:ident
     ) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $type_name(u64);
         impl $type_name {
             /// Создать новый дескриптор
@@ -30,12 +30,27 @@ macro_rules! handle_type {
                 self.0
             }
         }
+        impl std::fmt::Debug for $type_name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                std::fmt::Display::fmt(self, f)
+            }
+        }
+        impl std::fmt::Display for $type_name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}({:#x})", stringify!($type_name), self.0)
+            }
+        }
     };
 }
 
 handle_type!(
     /// Дескриптор контекста OpenGL
     OpenGlContextId
+);
+
+handle_type!(
+    /// Дескриптор буфера кадра OpenGL
+    FrameBufferId
 );
 
 handle_type!(
@@ -104,6 +119,25 @@ where
     /// Удалить нативный дескриптор OpenGL по дескриптору объекта
     pub fn remove_native_descriptor(&mut self, app_id: AppObjectId) -> Option<Descriptor> {
         self.mapping.remove(&app_id)
+    }
+}
+
+/// Дескриптор буфера кадра OpenGL
+#[derive(Debug, Clone, Getters, CopyGetters, PartialEq, Eq)]
+pub struct FrameBufferDescriptor {
+    /// Идентификатор буфера кадра в OpenGL
+    #[getset(get_copy = "pub with_prefix")]
+    opengl_id: NonZeroU32,
+    /// Идентификатор текстуры, связанной с этим буфером кадра
+    #[getset(get_copy = "pub with_prefix")]
+    texture_id: NonZeroU32,
+}
+impl FrameBufferDescriptor {
+    pub fn new(opengl_id: NonZeroU32, texture_id: NonZeroU32) -> Self {
+        Self {
+            opengl_id,
+            texture_id
+        }
     }
 }
 
@@ -183,6 +217,9 @@ pub struct HandlersRegistry {
     /// Идентификатор контекста OpenGL
     #[getset(get_copy = "pub with_prefix")]
     context_id: OpenGlContextId,
+    /// Соответствие между дескрипторами буферов кадра в приложении и в OpenGL
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    frame_buffers_mapper: HandlersMapper<FrameBufferId, FrameBufferDescriptor>,
     /// Соответствие между дескрипторами шейдеров в приложении и в OpenGL
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     shaders_mapper: HandlersMapper<ShaderId, NonZeroU32>,
@@ -199,6 +236,7 @@ impl HandlersRegistry {
     pub(in crate::opengl) fn new(context_id: OpenGlContextId) -> Self {
         Self {
             context_id,
+            frame_buffers_mapper: HandlersMapper::new(),
             shaders_mapper: HandlersMapper::new(),
             shader_programs_mapper: HandlersMapper::new(),
             textures_mapper: HandlersMapper::new(),

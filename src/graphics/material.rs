@@ -5,6 +5,8 @@ use palette::Srgba;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Material {
     // TODO: Добавить другие поля из старого рейтрейсера
+    /// Флаг зеркального отражения
+    pub mirror: bool,
     /// Базовый цвет поверхности
     pub base_color: Srgba<u8>,
     /// Дескриптор текстуры
@@ -13,6 +15,7 @@ pub struct Material {
 impl Default for Material {
     fn default() -> Self {
         Self {
+            mirror: false,
             base_color: Srgba::new(255, 255, 255, 255),
             diffuse_texture: None,
         }

@@ -48,6 +48,7 @@ impl LuaStaticMethods for LuaMaterial {
                         .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
 
                     let material_id = app_state.get_scene_mut().register_material(Material {
+                        mirror: false,
                         base_color,
                         diffuse_texture,
                     });
