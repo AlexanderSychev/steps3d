@@ -1,14 +1,15 @@
 //! Работа с буферами кадра OpenGL
 
 use super::context::OpenGlContext;
-use super::handles::{OpenGlContextId, FrameBufferId};
+use super::handles::{FrameBufferId, OpenGlContextId};
+use super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
+use super::texture::FrameBufferTexture;
 use super::typings::impl_gl_enum_traits;
 use glam::BVec4;
 use palette::LinSrgba;
-use simple_error::{simple_error, SimpleResult};
-use strum::{FromRepr, VariantArray};
-use super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
+use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
+use strum::{FromRepr, VariantArray};
 
 /// Типы буферов кадра
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, VariantArray)]
@@ -168,7 +169,10 @@ pub struct FrameBufferBindGuard<'guard, 'native> {
 }
 impl<'guard, 'native> FrameBufferBindGuard<'guard, 'native> {
     /// Создать привязку буфера кадра
-    pub (super) fn try_new(context: &'guard mut OpenGlContext<'native>, next_id: NonZeroU32) -> SimpleResult<Self> {
+    pub(super) fn try_new(
+        context: &'guard mut OpenGlContext<'native>,
+        next_id: NonZeroU32,
+    ) -> SimpleResult<Self> {
         context.ensure_current()?;
 
         let next_id_raw = next_id.get();
@@ -216,59 +220,72 @@ pub struct FrameBuffer {
     /// Идентификатор буфера кадра
     id: FrameBufferId,
     /// Ширина кадра в пикселях
-    width: u32,
+    width: usize,
     /// Высота кадра в пикселях
-    height: u32,
+    height: usize,
     /// Дескриптор задания инициализации буфера
     init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 impl FrameBuffer {
     pub fn try_new(
-        width: u32,
-        height: u32,
-        render_producer: RenderQueueCommandProducer
+        width: usize,
+        height: usize,
+        render_producer: RenderQueueCommandProducer,
     ) -> SimpleResult<Self> {
+        // Преобразование размеров текстуры
+        let gl_width = i32::try_from(width).map_err(|err| simple_error!(err.to_string()))?;
+        let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
+
         let id = FrameBufferId::next();
         let context_id = render_producer.get_context_id();
 
-        let init_handle = render_producer.publish(move |context: &mut OpenGlContext|-> SimpleResult<()> {
-            context.ensure_same(context_id)?;
-            context.ensure_current()?;
+        let init_handle =
+            render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                context.ensure_same(context_id)?;
+                context.ensure_current()?;
 
-            // Создаем буфер
-            let mut opengl_id = 0;
-            unsafe {
-                gl::GenFramebuffers(1, &mut opengl_id);
-            }
-            let opengl_id = NonZeroU32::new(opengl_id)
-                .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
+                // Создаем буфер
+                let mut opengl_id = 0;
+                unsafe {
+                    gl::GenFramebuffers(1, &mut opengl_id);
+                }
+                let opengl_id = NonZeroU32::new(opengl_id)
+                    .ok_or_else(|| simple_error!("Failed to create frame buffer descriptor"))?;
 
-            // "Shortcut" для удаления буфера при ошибках
-            let drop_buffer = || unsafe {
-                gl::DeleteFramebuffers(1, &opengl_id.get());
-            };
+                // "Shortcut" для удаления буфера при ошибках
+                let drop_buffer = || unsafe {
+                    gl::DeleteFramebuffers(1, &opengl_id.get());
+                };
 
-            let binding = FrameBufferBindGuard::try_new(context, opengl_id)?;
+                let mut frame_buffer_binding = FrameBufferBindGuard::try_new(context, opengl_id)?;
 
-            // Создаем текстуру для цвета
-            let mut texture_id = 0;
-            unsafe {
-                gl::GenTextures(1, &mut texture_id);
-            }
+                let texture = FrameBufferTexture::try_new_for(
+                    frame_buffer_binding.get_context_mut(),
+                    width,
+                    height,
+                )?;
 
-            Ok(())
-        });
+                let texture_binding = texture.bind(frame_buffer_binding.get_context_mut())?;
+
+                texture_binding
+                    .get_context_mut()
+                    .get_handlers_registry()
+                    .get_frame_buffers_mapper_mut()
+                    .set_native_descriptor(id, );
+
+                Ok(())
+            });
 
         Ok(Self {
             id,
             width,
             height,
-            init_handle
+            init_handle,
         })
     }
 
     /// Получить дескриптор инициализации буфера кадра
-    pub (in super) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
+    pub(super) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
         self.init_handle.clone()
     }
 
