@@ -16,8 +16,12 @@ pub struct OpenGlMesh {
     id: OpenGlMeshId,
     /// Очередь команд OpenGL
     render_producer: RenderQueueCommandProducer,
+    /// Размер VBO (количество вершин)
+    vertices_count: usize,
     /// Размер EBO (количество индексов)
     element_buffer_size: i32,
+    /// "Подсказки" для OpenGL по использованию VBO
+    vertex_buffer_usage: BufferDataUsage,
     /// Дескриптор инициализации сетки
     init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
@@ -101,14 +105,46 @@ impl OpenGlMesh {
         Ok(Self {
             id,
             render_producer,
+            vertices_count: mesh.get_vertices_count(),
             element_buffer_size,
+            vertex_buffer_usage,
             init_handle,
         })
+    }
+
+    /// Получить дескриптор инициализации полигональной сетки
+    pub(in crate::opengl) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
+        self.init_handle.clone()
     }
 
     /// Получить статус инициализации полигональной сетки
     pub fn get_init_status(&self) -> GpuInitStatus {
         GpuInitStatus::from(&self.init_handle)
+    }
+
+    /// Поставить в очередь обновление VBO снимком вершин из CPU-меша.
+    /// Число вершин должно совпадать с исходным: индексы и размер EBO при этом не меняются.
+    pub fn refresh(&self, mesh: &Mesh) -> SimpleResult<RenderTaskHandle<SimpleResult<()>>> {
+        if mesh.get_vertices_count() != self.vertices_count {
+            return Err(simple_error!("The number of vertices does not match"));
+        }
+
+        let id = self.id;
+        let usage = self.vertex_buffer_usage;
+        let vertices = mesh.get_vertices_clone();
+        Ok(self
+            .render_producer
+            .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                let descriptor = context
+                    .get_handlers_registry()
+                    .get_meshes_mapper()
+                    .get_native_descriptor(id)
+                    .ok_or_else(|| {
+                        simple_error!("Mesh #{:?} does not exist or is not initialized yet", id)
+                    })?;
+
+                descriptor.get_vbo().upload_data(context, &vertices, usage)
+            }))
     }
 
     /// Синхронная отрисовка внутри замыкания рендера (например, внутри shader_program.with_bound)

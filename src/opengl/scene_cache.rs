@@ -7,6 +7,7 @@ use crate::graphics::{MeshId, MeshUsageHint, Picture, Revision, Scene, TextureId
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 
 impl From<MeshUsageHint> for BufferDataUsageStrategy {
     fn from(value: MeshUsageHint) -> Self {
@@ -17,16 +18,98 @@ impl From<MeshUsageHint> for BufferDataUsageStrategy {
     }
 }
 
-/// Запись кэша текстуры
-struct TextureCacheEntry {
-    /// Текстура
-    texture: RegularTexture,
-    /// Загруженная версия текстуры
+/// Запись кэша со статусами загрузки
+struct CacheEntry<T> {
+    /// Объект OpenGL
+    opengl_object: T,
+    /// Загруженная версия объекта
     uploaded_revision: Option<Revision>,
-    /// Текущая версия текстуры, загружаемая в GPU (включая начальную загрузку)
+    /// Текущая версия объекта, загружаемая в GPU (включая начальную загрузку)
     pending_upload: Option<(Revision, RenderTaskHandle<SimpleResult<()>>)>,
-    /// Версия текстуры с провалившейся загрузкой
+    /// Версия объекта с провалившейся загрузкой
     failed_revision: Option<(Revision, String)>,
+}
+impl<T> CacheEntry<T> {
+    fn new(
+        opengl_object: T,
+        revision: Revision,
+        init_handle: RenderTaskHandle<SimpleResult<()>>,
+    ) -> Self {
+        Self {
+            opengl_object,
+            uploaded_revision: None,
+            pending_upload: Some((revision, init_handle)),
+            failed_revision: None,
+        }
+    }
+
+    /// Обработать завершение ожидающей загрузки и сообщить, можно ли ставить новую.
+    /// Проверка handle только опрашивает результат и не блокирует поток.
+    fn needs_upload(
+        &mut self,
+        current_revision: Revision,
+        init_status: GpuInitStatus,
+        resource_kind: &str,
+        resource_id: impl Debug,
+    ) -> SimpleResult<bool> {
+        let completed_upload = self.pending_upload.as_ref().and_then(|(revision, handle)| {
+            handle.try_get().map(|task_result| {
+                let result = match task_result {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(error)) | Err(error) => Err(error.to_string()),
+                };
+                (*revision, result)
+            })
+        });
+
+        if let Some((revision, result)) = completed_upload {
+            self.pending_upload = None;
+            match result {
+                Ok(()) => {
+                    self.uploaded_revision = Some(revision);
+                    self.failed_revision = None;
+                }
+                Err(message) => {
+                    self.failed_revision = Some((revision, message));
+                }
+            }
+        }
+
+        // Изменения CPU-ресурса во время pending будут объединены в следующую загрузку.
+        if self.pending_upload.is_some() {
+            return Ok(false);
+        }
+
+        match init_status {
+            GpuInitStatus::Pending => return Ok(false),
+            GpuInitStatus::Ready => {}
+            GpuInitStatus::Failed(errors) => {
+                return Err(simple_error!(
+                    "{} {:?} GPU initialization failed: {}",
+                    resource_kind,
+                    resource_id,
+                    errors.join("; ")
+                ));
+            }
+        }
+
+        if let Some((failed_revision, message)) = &self.failed_revision {
+            if *failed_revision == current_revision {
+                return Err(simple_error!(
+                    "{} {:?} revision {:?} upload failed: {}",
+                    resource_kind,
+                    resource_id,
+                    failed_revision,
+                    message
+                ));
+            }
+
+            // Новая CPU-ревизия позволяет повторить загрузку с актуальным снимком.
+            self.failed_revision = None;
+        }
+
+        Ok(self.uploaded_revision != Some(current_revision))
+    }
 }
 
 /// Кэш объектов сцены для OpenGL
@@ -34,9 +117,9 @@ pub struct OpenGlSceneCache {
     /// Очередь команд OpenGL
     render_producer: RenderQueueCommandProducer,
     /// Геометрия
-    meshes: BTreeMap<MeshId, OpenGlMesh>,
+    meshes: BTreeMap<MeshId, CacheEntry<OpenGlMesh>>,
     /// Текстуры
-    textures: BTreeMap<TextureId, TextureCacheEntry>,
+    textures: BTreeMap<TextureId, CacheEntry<RegularTexture>>,
     /// Текстура по-умолчанию (белый пиксель)
     fallback_white_texture: RegularTexture,
 }
@@ -57,6 +140,7 @@ impl OpenGlSceneCache {
     /// Синхронизировать все меши и текстуры сцены с GPU
     pub fn sync(&mut self, scene: &Scene) -> SimpleResult<()> {
         for (mesh_id, mesh) in scene.iter_meshes() {
+            let current_revision = mesh.get_revision();
             if !self.meshes.contains_key(&mesh_id) {
                 let usage =
                     BufferDataUsage::new(mesh.get_usage_hint().into(), BufferDataUsageType::Draw);
@@ -66,7 +150,26 @@ impl OpenGlSceneCache {
                     Some(usage),
                     None,
                 )?;
-                self.meshes.insert(mesh_id, gl_mesh);
+                let init_handle = gl_mesh.get_init_handle();
+                self.meshes.insert(
+                    mesh_id,
+                    CacheEntry::new(gl_mesh, current_revision, init_handle),
+                );
+            }
+
+            let entry = self
+                .meshes
+                .get_mut(&mesh_id)
+                .ok_or_else(|| simple_error!("Mesh cache entry disappeared"))?;
+
+            if entry.needs_upload(
+                current_revision,
+                entry.opengl_object.get_init_status(),
+                "Mesh",
+                mesh_id,
+            )? {
+                let handle = entry.opengl_object.refresh(mesh)?;
+                entry.pending_upload = Some((current_revision, handle));
             }
         }
         self.meshes.retain(|id, _| scene.get_mesh(*id).is_some());
@@ -79,12 +182,7 @@ impl OpenGlSceneCache {
                 let init_handle = gl_tex.get_init_handle();
                 self.textures.insert(
                     tex_id,
-                    TextureCacheEntry {
-                        texture: gl_tex,
-                        uploaded_revision: None,
-                        pending_upload: Some((current_revision, init_handle)),
-                        failed_revision: None,
-                    },
+                    CacheEntry::new(gl_tex, current_revision, init_handle),
                 );
             }
 
@@ -93,70 +191,13 @@ impl OpenGlSceneCache {
                 .get_mut(&tex_id)
                 .ok_or_else(|| simple_error!("Texture cache entry disappeared"))?;
 
-            // Сначала фиксируем результат предыдущей команды, не ожидая её блокирующе.
-            let completed_upload = entry
-                .pending_upload
-                .as_ref()
-                .and_then(|(revision, handle)| {
-                    handle.try_get().map(|task_result| {
-                        let result = match task_result {
-                            Ok(Ok(())) => Ok(()),
-                            Ok(Err(error)) | Err(error) => Err(error.to_string()),
-                        };
-                        (*revision, result)
-                    })
-                });
-
-            if let Some((revision, result)) = completed_upload {
-                entry.pending_upload = None;
-                match result {
-                    Ok(()) => {
-                        entry.uploaded_revision = Some(revision);
-                        entry.failed_revision = None;
-                    }
-                    Err(message) => {
-                        entry.failed_revision = Some((revision, message));
-                    }
-                }
-            }
-
-            // Не ставим дубликаты, пока предыдущая загрузка ещё выполняется.
-            // Если CPU-текстура за это время изменилась, загрузим её последнюю версию
-            // после завершения текущей команды.
-            if entry.pending_upload.is_some() {
-                continue;
-            }
-
-            // Не пытаемся обновлять объект, чья начальная GPU-инициализация провалилась.
-            match entry.texture.get_init_status() {
-                GpuInitStatus::Pending => continue,
-                GpuInitStatus::Ready => {}
-                GpuInitStatus::Failed(errors) => {
-                    return Err(simple_error!(
-                        "Texture {:?} GPU initialization failed: {}",
-                        tex_id,
-                        errors.join("; ")
-                    ));
-                }
-            }
-
-            if let Some((failed_revision, message)) = &entry.failed_revision {
-                if *failed_revision == current_revision {
-                    return Err(simple_error!(
-                        "Texture {:?} revision {:?} upload failed: {}",
-                        tex_id,
-                        failed_revision,
-                        message
-                    ));
-                }
-
-                // Новая CPU-ревизия даёт возможность повторить синхронизацию
-                // с актуальным полным снимком текстуры.
-                entry.failed_revision = None;
-            }
-
-            if entry.uploaded_revision != Some(current_revision) {
-                let handle = entry.texture.refresh(tex)?;
+            if entry.needs_upload(
+                current_revision,
+                entry.opengl_object.get_init_status(),
+                "Texture",
+                tex_id,
+            )? {
+                let handle = entry.opengl_object.refresh(tex)?;
                 entry.pending_upload = Some((current_revision, handle));
             }
         }
@@ -172,11 +213,11 @@ impl OpenGlSceneCache {
         let statuses: Vec<_> = self
             .meshes
             .values()
-            .map(OpenGlMesh::get_init_status)
+            .map(|entry| entry.opengl_object.get_init_status())
             .chain(
                 self.textures
                     .values()
-                    .map(|entry| entry.texture.get_init_status()),
+                    .map(|entry| entry.opengl_object.get_init_status()),
             )
             .chain(std::iter::once(
                 self.fallback_white_texture.get_init_status(),
@@ -188,12 +229,12 @@ impl OpenGlSceneCache {
 
     /// Получить OpenGL-сетку по дескриптору сетки из сцены
     pub fn get_mesh(&self, id: MeshId) -> Option<&OpenGlMesh> {
-        self.meshes.get(&id)
+        self.meshes.get(&id).map(|entry| &entry.opengl_object)
     }
 
     /// Получить OpenGL-текстуру по дескриптору текстуры из сцены, либо текстуру по-умолчанию
     pub fn get_texture_or_fallback(&self, id: Option<TextureId>) -> &RegularTexture {
-        id.and_then(|tex_id| self.textures.get(&tex_id).map(|entry| &entry.texture))
+        id.and_then(|tex_id| self.textures.get(&tex_id).map(|entry| &entry.opengl_object))
             .unwrap_or(&self.fallback_white_texture)
     }
 }

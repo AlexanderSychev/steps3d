@@ -77,9 +77,14 @@ where
         }
     }
 
-    /// Получить ссылку на нативный дескриптор OpenGL по дескриптору объекта
+    /// Получить ссылку на нативный дескриптор OpenGL по дескриптору объекта для чтения
     pub fn get_native_descriptor(&self, app_id: AppObjectId) -> Option<&Descriptor> {
         self.mapping.get(&app_id)
+    }
+
+    /// Получить ссылку на нативный дескриптор OpenGL по дескриптору объекта для записи
+    pub fn get_native_descriptor_mut(&mut self, app_id: AppObjectId) -> Option<&mut Descriptor> {
+        self.mapping.get_mut(&app_id)
     }
 
     /// Получить клон нативного дескриптора OpenGL по дескриптору объекта
@@ -140,13 +145,13 @@ impl TextureDescriptor {
 }
 
 /// Дескриптор сетки в реестре контекста OpenGL
-#[derive(Debug, CopyGetters, Getters)]
+#[derive(Debug, CopyGetters, Getters, MutGetters)]
 pub struct OpenGlMeshDescriptor {
     /// Объект состояния вершинных буферов (VAO)
     #[getset(get = "pub with_prefix")]
     vao: VertexArrayObject,
     /// Буфер вершин (VBO)
-    #[getset(get = "pub with_prefix")]
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     vbo: VertexBufferObject,
     /// Буфер индексов вершин (EBO)
     #[getset(get = "pub with_prefix")]

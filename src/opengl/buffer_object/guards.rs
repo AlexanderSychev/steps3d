@@ -152,6 +152,25 @@ impl VertexBufferObject {
         BufferObject::try_new("Failed to create VBO", context).map(Self)
     }
 
+    /// Загрузить данные непосредственно в этот VBO.
+    /// Удобно для уже зарегистрированного объекта: изменение OpenGL-состояния
+    /// не требует мутабельного заимствования реестра дескрипторов.
+    pub fn upload_data<T: Pod>(
+        &self,
+        context: &OpenGlContext,
+        data: &[T],
+        usage: BufferDataUsage,
+    ) -> SimpleResult<()> {
+        context.ensure_same(self.0.render_producer.get_context_id())?;
+        context.ensure_current()?;
+        let (size, ptr) = slice_to_gl_buffer_parts(data)?;
+        unsafe {
+            gl::BindBuffer(gl::ARRAY_BUFFER, self.0.opengl_id.get());
+            gl::BufferData(gl::ARRAY_BUFFER, size, ptr, usage.into());
+        }
+        Ok(())
+    }
+
     pub fn bind_mut(
         &mut self,
         context: &OpenGlContext,
