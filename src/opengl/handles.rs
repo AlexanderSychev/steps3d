@@ -54,6 +54,11 @@ handle_type!(
 );
 
 handle_type!(
+    /// Дескриптор буфера отрисовки OpenGL
+    RenderBufferId
+);
+
+handle_type!(
     /// Дескриптор шейдера OpenGL
     ShaderId
 );
