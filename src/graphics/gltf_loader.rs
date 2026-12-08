@@ -5,12 +5,43 @@ use super::material::Material;
 use super::mesh::{Mesh, MeshUsageHint, Vertex};
 use super::pictures::{MipMappedTexture, Picture};
 use super::scene::Scene;
-use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
+use glam::{EulerRot, Quat, Vec2, Vec3};
 use gltf::image::Format;
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::collections::HashMap;
 use std::path::Path;
+
+fn gltf_uv_to_engine(uv: [f32; 2]) -> Vec2 {
+    // Textures are uploaded with their pixel rows flipped for OpenGL, while glTF's
+    // (0, 0) UV origin is the upper-left corner of the image.
+    Vec2::new(uv[0], 1.0 - uv[1])
+}
+
+fn gltf_rotation_to_transform_euler(rotation: [f32; 4]) -> Vec3 {
+    let rh_quat = Quat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]);
+    let lh_quat = Quat::from_xyzw(-rh_quat.x, -rh_quat.y, rh_quat.z, rh_quat.w).normalize();
+    let (yaw, pitch, roll) = lh_quat.to_euler(EulerRot::YXZ);
+    // EulerRot::YXZ returns angles in Y, X, Z order. Transform::rotate accepts
+    // an X, Y, Z vector and negates those angles when constructing its quaternion.
+    Vec3::new(-pitch, -yaw, -roll)
+}
+
+fn collect_reachable_nodes(children: &[Vec<usize>], roots: &[usize]) -> SimpleResult<Vec<bool>> {
+    let mut included_nodes = vec![false; children.len()];
+    let mut pending_nodes = roots.to_vec();
+    while let Some(node_index) = pending_nodes.pop() {
+        let Some(included) = included_nodes.get_mut(node_index) else {
+            return Err(simple_error!("glTF scene references an invalid node"));
+        };
+        if *included {
+            continue;
+        }
+        *included = true;
+        pending_nodes.extend(children[node_index].iter().copied());
+    }
+    Ok(included_nodes)
+}
 
 struct PreparedPrimitive {
     mesh: Mesh,
@@ -23,11 +54,61 @@ struct PreparedMaterial {
 }
 
 struct PreparedNode {
+    source_index: usize,
     translation: Vec3,
     rotation_euler: Vec3,
     scale: Vec3,
     mesh_index: Option<usize>,
     children: Vec<usize>,
+}
+
+fn prepare_selected_nodes(
+    document: &gltf::Document,
+) -> SimpleResult<(Vec<PreparedNode>, Vec<usize>)> {
+    let gltf_nodes: Vec<_> = document.nodes().collect();
+    let children: Vec<Vec<usize>> = gltf_nodes
+        .iter()
+        .map(|node| node.children().map(|child| child.index()).collect())
+        .collect();
+    let selected_scene = document
+        .default_scene()
+        .or_else(|| document.scenes().next());
+    let root_node_indices: Vec<usize> = if let Some(scene) = selected_scene {
+        scene.nodes().map(|node| node.index()).collect()
+    } else {
+        let mut has_parent = vec![false; gltf_nodes.len()];
+        for child_indices in &children {
+            for &child_index in child_indices {
+                if let Some(has_parent) = has_parent.get_mut(child_index) {
+                    *has_parent = true;
+                }
+            }
+        }
+        has_parent
+            .iter()
+            .enumerate()
+            .filter_map(|(index, has_parent)| (!has_parent).then_some(index))
+            .collect()
+    };
+
+    let included_nodes = collect_reachable_nodes(&children, &root_node_indices)?;
+    let nodes = gltf_nodes
+        .iter()
+        .filter(|node| included_nodes[node.index()])
+        .map(|node| {
+            let (translation, rotation, scale) = node.transform().decomposed();
+            PreparedNode {
+                source_index: node.index(),
+                translation: Vec3::new(translation[0], translation[1], -translation[2]),
+                rotation_euler: gltf_rotation_to_transform_euler(rotation),
+                scale: Vec3::new(scale[0], scale[1], scale[2]),
+                mesh_index: node.mesh().map(|mesh| mesh.index()),
+                children: children[node.index()].clone(),
+            }
+        })
+        .collect();
+
+    Ok((nodes, root_node_indices))
 }
 
 /// Подготовленные на CPU данные glTF-модели (независимы от Scene и OpenGL)
@@ -45,20 +126,70 @@ impl PreparedGltfModel {
         let (document, buffers, images) =
             gltf::import(path).map_err(|err| simple_error!("Failed to import glTF: {err}"))?;
 
-        // 1. Конвертируем изображения в MipMappedTexture
-        let mut textures = Vec::with_capacity(images.len());
-        for img in images {
+        // Используем только одну выбранную сцену и ресурсы, на которые она ссылается.
+        let (nodes, root_node_indices) = prepare_selected_nodes(&document)?;
+        let mesh_count = document.meshes().count();
+        let mut selected_meshes = vec![false; mesh_count];
+        for mesh_index in nodes.iter().filter_map(|node| node.mesh_index) {
+            if let Some(selected) = selected_meshes.get_mut(mesh_index) {
+                *selected = true;
+            }
+        }
+
+        let mut selected_materials = vec![false; document.materials().count()];
+        for mesh in document
+            .meshes()
+            .filter(|mesh| selected_meshes[mesh.index()])
+        {
+            for primitive in mesh.primitives() {
+                if let Some(material_index) = primitive.material().index()
+                    && let Some(selected) = selected_materials.get_mut(material_index)
+                {
+                    *selected = true;
+                }
+            }
+        }
+
+        let mut selected_images = vec![false; images.len()];
+        for material in document.materials().filter(|material| {
+            material
+                .index()
+                .is_some_and(|index| selected_materials[index])
+        }) {
+            if let Some(image_index) = material
+                .pbr_metallic_roughness()
+                .base_color_texture()
+                .map(|info| info.texture().source().index())
+                && let Some(selected) = selected_images.get_mut(image_index)
+            {
+                *selected = true;
+            }
+        }
+
+        // 1. Конвертируем только используемые изображения в MipMappedTexture.
+        let mut textures = Vec::new();
+        let mut texture_indices = vec![None; images.len()];
+        for (image_index, img) in images.into_iter().enumerate() {
+            if !selected_images[image_index] {
+                continue;
+            }
             let width = usize::try_from(img.width).map_err(|_| simple_error!("Invalid width"))?;
             let height =
                 usize::try_from(img.height).map_err(|_| simple_error!("Invalid height"))?;
             let pixels = convert_gltf_image_to_srgba(&img)?;
             let picture = Picture::try_from_raw(width, height, pixels)?;
+            texture_indices[image_index] = Some(textures.len());
             textures.push(MipMappedTexture::try_from_picture(picture, None)?);
         }
 
-        // 2. Извлекаем материалы
+        // 2. Извлекаем используемые базовый цвет и текстуру материалов.
         let mut materials = Vec::new();
-        for mat in document.materials() {
+        let mut material_indices = vec![None; selected_materials.len()];
+        for mat in document.materials().filter(|material| {
+            material
+                .index()
+                .is_some_and(|index| selected_materials[index])
+        }) {
             let pbr = mat.pbr_metallic_roughness();
             let factor = pbr.base_color_factor();
             let base_color = Srgba::new(
@@ -67,19 +198,29 @@ impl PreparedGltfModel {
                 (factor[2].clamp(0.0, 1.0) * 255.0).round() as u8,
                 (factor[3].clamp(0.0, 1.0) * 255.0).round() as u8,
             );
-            let texture_index = pbr
-                .base_color_texture()
-                .map(|info| info.texture().source().index());
+            let texture_index = pbr.base_color_texture().and_then(|info| {
+                texture_indices
+                    .get(info.texture().source().index())
+                    .copied()
+                    .flatten()
+            });
 
+            if let Some(material_index) = mat.index() {
+                material_indices[material_index] = Some(materials.len());
+            }
             materials.push(PreparedMaterial {
                 base_color,
                 texture_index,
             });
         }
 
-        // 3. Извлекаем меши и переводим их из правосторонней системы glTF в левостороннюю (+Z вглубь)
-        let mut meshes = Vec::new();
+        // 3. Извлекаем используемые меши и переводим их из правосторонней системы glTF в левостороннюю (+Z вглубь).
+        let mut meshes = Vec::with_capacity(mesh_count);
         for gltf_mesh in document.meshes() {
+            if !selected_meshes[gltf_mesh.index()] {
+                meshes.push(Vec::new());
+                continue;
+            }
             let mut primitives = Vec::new();
             for primitive in gltf_mesh.primitives() {
                 if primitive.mode() != gltf::mesh::Mode::Triangles {
@@ -125,7 +266,7 @@ impl PreparedGltfModel {
 
                     vertices.push(Vertex {
                         position,
-                        texture_coords: Vec2::new(uv[0], uv[1]),
+                        texture_coords: gltf_uv_to_engine(uv),
                         normal,
                         tangent,
                         binormal,
@@ -150,38 +291,17 @@ impl PreparedGltfModel {
                     Some(MeshUsageHint::Static),
                 )?;
 
+                let material_index = primitive
+                    .material()
+                    .index()
+                    .and_then(|index| material_indices.get(index).copied().flatten());
                 primitives.push(PreparedPrimitive {
                     mesh,
-                    material_index: primitive.material().index(),
+                    material_index,
                 });
             }
             meshes.push(primitives);
         }
-
-        // 4. Извлекаем дерево узлов
-        let mut nodes = Vec::new();
-        for node in document.nodes() {
-            let (t, r, s) = node.transform().decomposed();
-            // Отражение оси Z для позиции и кватерниона поворота
-            let translation = Vec3::new(t[0], t[1], -t[2]);
-            let rh_quat = Quat::from_xyzw(r[0], r[1], r[2], r[3]);
-            let lh_quat = Quat::from_xyzw(-rh_quat.x, -rh_quat.y, rh_quat.z, rh_quat.w).normalize();
-            let (rx, ry, rz) = lh_quat.to_euler(EulerRot::YXZ);
-
-            nodes.push(PreparedNode {
-                translation,
-                rotation_euler: Vec3::new(rx, ry, rz),
-                scale: Vec3::new(s[0], s[1], s[2]),
-                mesh_index: node.mesh().map(|m| m.index()),
-                children: node.children().map(|c| c.index()).collect(),
-            });
-        }
-
-        let root_node_indices = document
-            .default_scene()
-            .or_else(|| document.scenes().next())
-            .map(|s| s.nodes().map(|n| n.index()).collect())
-            .unwrap_or_default();
 
         Ok(Self {
             textures,
@@ -192,8 +312,8 @@ impl PreparedGltfModel {
         })
     }
 
-    /// Встроить подготовленную модель в Scene и вернуть корневой Pivot
-    pub fn instantiate_into(self, scene: &mut Scene) -> SimpleResult<NodeId> {
+    /// Добавить выбранную сцену модели в Scene и вернуть ее независимые корневые узлы.
+    pub fn instantiate_into(self, scene: &mut Scene) -> SimpleResult<Vec<NodeId>> {
         let texture_ids: Vec<TextureId> = self
             .textures
             .into_iter()
@@ -228,10 +348,9 @@ impl PreparedGltfModel {
             registered_meshes.push(reg_prims);
         }
 
-        let model_root = scene.create_pivot();
         let mut created_nodes: HashMap<usize, NodeId> = HashMap::new();
 
-        for (idx, pnode) in self.nodes.iter().enumerate() {
+        for pnode in &self.nodes {
             let node_id = scene.create_pivot();
             if let Some(scene_node) = scene.get_node_mut(node_id) {
                 scene_node.local_transform.set_position(pnode.translation)?;
@@ -249,12 +368,12 @@ impl PreparedGltfModel {
                 }
             }
 
-            created_nodes.insert(idx, node_id);
+            created_nodes.insert(pnode.source_index, node_id);
         }
 
-        // Связываем иерархию родитель -> потомок
-        for (idx, pnode) in self.nodes.iter().enumerate() {
-            let Some(&parent_node_id) = created_nodes.get(&idx) else {
+        // Связываем иерархию родитель -> потомок внутри выбранной сцены.
+        for pnode in &self.nodes {
+            let Some(&parent_node_id) = created_nodes.get(&pnode.source_index) else {
                 continue;
             };
             for &child_idx in &pnode.children {
@@ -263,12 +382,116 @@ impl PreparedGltfModel {
                 }
             }
         }
-        for root_idx in self.root_node_indices {
-            if let Some(&root_node_id) = created_nodes.get(&root_idx) {
-                scene.set_parent(root_node_id, Some(model_root))?;
+        Ok(self
+            .root_node_indices
+            .iter()
+            .filter_map(|root_index| created_nodes.get(root_index).copied())
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PreparedGltfModel, PreparedNode, collect_reachable_nodes, gltf_rotation_to_transform_euler,
+        gltf_uv_to_engine,
+    };
+    use crate::graphics::Scene;
+    use glam::{EulerRot, Quat, Vec2, Vec3};
+
+    fn prepared_node(source_index: usize, children: Vec<usize>) -> PreparedNode {
+        PreparedNode {
+            source_index,
+            translation: Vec3::ZERO,
+            rotation_euler: Vec3::ZERO,
+            scale: Vec3::ONE,
+            mesh_index: None,
+            children,
+        }
+    }
+
+    #[test]
+    fn gltf_uv_vertical_origin_matches_flipped_opengl_texture_storage() {
+        assert_eq!(gltf_uv_to_engine([0.0, 0.0]), Vec2::new(0.0, 1.0));
+        assert_eq!(gltf_uv_to_engine([1.0, 1.0]), Vec2::new(1.0, 0.0));
+        assert_eq!(gltf_uv_to_engine([0.25, 0.75]), Vec2::new(0.25, 0.25));
+    }
+
+    #[test]
+    fn converted_gltf_rotation_matches_engine_transform_convention() {
+        for source_rotation in [
+            Quat::from_rotation_x(0.7),
+            Quat::from_rotation_y(-0.4),
+            Quat::from_rotation_z(0.9),
+            Quat::from_euler(EulerRot::XYZ, 0.3, -0.6, 0.8),
+        ] {
+            let engine_rotation = Quat::from_xyzw(
+                -source_rotation.x,
+                -source_rotation.y,
+                source_rotation.z,
+                source_rotation.w,
+            )
+            .normalize();
+            let euler = gltf_rotation_to_transform_euler(source_rotation.to_array());
+            let actual_rotation = Quat::from_euler(EulerRot::YXZ, -euler.y, -euler.x, -euler.z);
+
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let expected = engine_rotation * axis;
+                let actual = actual_rotation * axis;
+                assert!((actual - expected).length() < 1e-5);
             }
         }
-        Ok(model_root)
+    }
+
+    #[test]
+    fn reachability_includes_only_selected_scene_roots_and_descendants() {
+        let children = vec![vec![1], vec![], vec![3], vec![]];
+        let included = collect_reachable_nodes(&children, &[0]).unwrap();
+
+        assert_eq!(included, [true, true, false, false]);
+    }
+
+    #[test]
+    fn instantiate_keeps_a_single_model_root_at_scene_root() {
+        let model = PreparedGltfModel {
+            textures: Vec::new(),
+            materials: Vec::new(),
+            meshes: Vec::new(),
+            nodes: vec![prepared_node(3, vec![4]), prepared_node(4, vec![])],
+            root_node_indices: vec![3],
+        };
+        let mut scene = Scene::default();
+
+        let roots = model.instantiate_into(&mut scene).unwrap();
+
+        assert_eq!(roots.len(), 1);
+        assert_eq!(scene.get_node(roots[0]).unwrap().get_parent(), None);
+        let child = scene
+            .iter()
+            .find_map(|(id, node)| (node.get_parent() == Some(roots[0])).then_some(id))
+            .expect("child node should retain its hierarchy");
+        assert_eq!(scene.get_node(child).unwrap().get_parent(), Some(roots[0]));
+    }
+
+    #[test]
+    fn instantiate_keeps_multiple_model_roots_independent() {
+        let model = PreparedGltfModel {
+            textures: Vec::new(),
+            materials: Vec::new(),
+            meshes: Vec::new(),
+            nodes: vec![prepared_node(2, vec![]), prepared_node(5, vec![])],
+            root_node_indices: vec![2, 5],
+        };
+        let mut scene = Scene::default();
+
+        let roots = model.instantiate_into(&mut scene).unwrap();
+
+        assert_eq!(roots.len(), 2);
+        assert!(
+            roots
+                .iter()
+                .all(|root| scene.get_node(*root).unwrap().get_parent().is_none())
+        );
     }
 }
 

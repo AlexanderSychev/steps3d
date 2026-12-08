@@ -87,5 +87,5 @@ export type PivotModule = {
   --[[ Создать опорную точку ]]
   new: () -> Pivot,
   --[[ Создать узел сцены из .gltf-файла ]]
-  new_from_gltf: (file: string) -> Pivot,
+  new_from_gltf: (file: string) -> { roots: {Pivot} },
 }

@@ -156,36 +156,19 @@ cranberry.spawn(function()
 	end
 end)
 
--- === ПОТОК 5: Деформация куба ===
-cranberry.spawn(function ()
-  local deformed_mat = cranberry.Material.new(cranberry.Color.new(255, 0, 0), nil)
-  local deformed_cube = cranberry.Mesh.new_cube(deformed_mat, nil, nil, nil, cranberry.Mesh.MeshUsageHint.Dynamic)
-  deformed_cube:set_position(0.0, 0.0, -3.0)
+-- Резиновая уточка (.gltf-модель)
+cranberry.spawn(function()
+  local duck_model = cranberry.Pivot.new_from_gltf("./resources/models/Duck.glb")
+  local duck = duck_model.roots[1]
+  duck:set_position(0.0, 0.0, 8.0)
+end)
 
-  local counter = cranberry.utils.RingCounter.new(600);
-  local last_time = cranberry.utils.time()
-  local factor = 1;
-  while true do
-    counter:increment()
-    if counter.current == 300 then
-      factor = -1
-    elseif counter.current == 600 then
-      factor = 1
-    end
-
-    local now = cranberry.utils.time()
-    local dt = math.min(now - last_time, 0.1)
-    last_time = now
-
-    deformed_cube:update(function(editor)
-      editor:move_position(1, factor * dt, factor * dt, factor * dt)
-      editor:move_position(2, factor * dt, factor * dt, factor * dt)
-      editor:move_position(3, factor * dt, factor * dt, factor * dt)
-      editor:move_position(4, factor * dt, factor * dt, factor * dt)
-    end)
-
-    cranberry.wait(0.016)
-  end
+-- Фонарный столб (.gltf-модель)
+cranberry.spawn(function()
+  local lantern_model = cranberry.Pivot.new_from_gltf("./resources/models/Lantern.glb")
+  local lantern = lantern_model.roots[1]
+  lantern:set_position(-3.0, -1.2, 3.0)
+  lantern:set_scale(0.125, 0.125, 0.125)
 end)
 
 -- === ГЛАВНЫЙ ЦИКЛ: Ввод и управление камерой ===

@@ -222,6 +222,21 @@ impl Mesh {
         if vertices.is_empty() || indices.is_empty() || indices.len() % 3 != 0 {
             return Err(simple_error!("Invalid mesh geometry or triangle indices"));
         }
+        if i32::try_from(indices.len()).is_err() {
+            return Err(simple_error!("Too many indices for OpenGL GLsizei"));
+        }
+        if vertices.iter().any(|vertex| {
+            !vertex.position.is_finite()
+                || !vertex.texture_coords.is_finite()
+                || !vertex.normal.is_finite()
+                || !vertex.tangent.is_finite()
+                || !vertex.binormal.is_finite()
+        }) {
+            return Err(simple_error!(
+                "Mesh vertex attributes must contain only finite values"
+            ));
+        }
+
         let vertices_count = u32::try_from(vertices.len())
             .map_err(|_| simple_error!("Too many vertices for u32 index"))?;
         if indices.iter().any(|&idx| idx >= vertices_count) {
@@ -237,6 +252,17 @@ impl Mesh {
 
         if recalculate_tbn {
             mesh.recalculate_tbn();
+        }
+        if mesh.vertices.iter().any(|vertex| {
+            !vertex.position.is_finite()
+                || !vertex.texture_coords.is_finite()
+                || !vertex.normal.is_finite()
+                || !vertex.tangent.is_finite()
+                || !vertex.binormal.is_finite()
+        }) {
+            return Err(simple_error!(
+                "Mesh contains non-finite vertex attributes after TBN calculation"
+            ));
         }
 
         Ok(mesh)
@@ -1085,7 +1111,34 @@ impl Mesh {
 
 #[cfg(test)]
 mod tests {
-    use super::Mesh;
+    use super::{Mesh, Vertex};
+    use glam::{Vec2, Vec3};
+
+    fn raw_triangle() -> Vec<Vertex> {
+        vec![
+            Vertex {
+                position: Vec3::ZERO,
+                texture_coords: Vec2::ZERO,
+                normal: Vec3::Z,
+                tangent: Vec3::X,
+                binormal: Vec3::Y,
+            },
+            Vertex {
+                position: Vec3::X,
+                texture_coords: Vec2::X,
+                normal: Vec3::Z,
+                tangent: Vec3::X,
+                binormal: Vec3::Y,
+            },
+            Vertex {
+                position: Vec3::Y,
+                texture_coords: Vec2::Y,
+                normal: Vec3::Z,
+                tangent: Vec3::X,
+                binormal: Vec3::Y,
+            },
+        ]
+    }
 
     fn assert_triangle_winding_matches_normals(mesh: &Mesh) {
         for triangle in mesh.indices.chunks_exact(3) {
@@ -1100,6 +1153,46 @@ mod tests {
                 "triangle indices {triangle:?} disagree with vertex normals"
             );
         }
+    }
+
+    #[test]
+    fn raw_mesh_rejects_non_finite_vertex_attributes() {
+        let mut vertices = raw_triangle();
+        vertices[0].position.x = f32::NAN;
+        assert!(Mesh::try_from_raw(vertices, vec![0, 1, 2], false, None).is_err());
+
+        let mut vertices = raw_triangle();
+        vertices[0].texture_coords.x = f32::INFINITY;
+        assert!(Mesh::try_from_raw(vertices, vec![0, 1, 2], false, None).is_err());
+
+        let mut vertices = raw_triangle();
+        vertices[0].normal.y = f32::NEG_INFINITY;
+        assert!(Mesh::try_from_raw(vertices, vec![0, 1, 2], false, None).is_err());
+
+        let mut vertices = raw_triangle();
+        vertices[0].tangent.z = f32::NAN;
+        assert!(Mesh::try_from_raw(vertices, vec![0, 1, 2], false, None).is_err());
+
+        let mut vertices = raw_triangle();
+        vertices[0].binormal.x = f32::INFINITY;
+        assert!(Mesh::try_from_raw(vertices, vec![0, 1, 2], false, None).is_err());
+    }
+
+    #[test]
+    fn raw_mesh_recalculation_keeps_large_finite_geometry_finite() {
+        let mut vertices = raw_triangle();
+        vertices[0].position = Vec3::splat(f32::MAX);
+        vertices[1].position = Vec3::splat(-f32::MAX);
+        vertices[2].position = Vec3::new(f32::MAX, -f32::MAX, f32::MAX);
+
+        let mesh = Mesh::try_from_raw(vertices, vec![0, 1, 2], true, None).unwrap();
+        assert!(mesh.vertices.iter().all(|vertex| {
+            vertex.position.is_finite()
+                && vertex.texture_coords.is_finite()
+                && vertex.normal.is_finite()
+                && vertex.tangent.is_finite()
+                && vertex.binormal.is_finite()
+        }));
     }
 
     #[test]
