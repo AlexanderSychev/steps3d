@@ -309,7 +309,7 @@ async fn run_luau_vm(
         lua.create_function(|_, func: mlua::Function| {
             tokio::task::spawn_local(async move {
                 if let Err(err) = func.call_async::<()>(()).await {
-                    log::error!("Luau spawned task error: {err}");
+                    log::error!("Luau spawned task error: {:?}", err);
                 }
             });
             Ok(())

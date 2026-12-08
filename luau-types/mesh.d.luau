@@ -75,9 +75,18 @@ export type MeshModule = {
   --[[
     Создать куб
     @param material Материал куба
+    @param width Ширина квадрата (необязательно)
+    @param height Высота квадрата (необязательно)
+    @param depth Глубина квадрата (необязательно)
     @param usage_hint Подсказка для рендерера, как будет использоваться сетка (необязательно)
   ]]
-  new_cube: (material: Material?) -> Mesh,
+  new_cube: (
+    material: Material?,
+    width: number?,
+    height: number?,
+    depth: number?,
+    usage_hint: MeshUsageHint?
+  ) -> Mesh,
   --[[
     Создать сферу
     @param radius Радиус сферы
