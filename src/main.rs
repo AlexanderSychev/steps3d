@@ -2,6 +2,7 @@ mod graphics;
 mod opengl;
 mod scripting;
 mod sdl;
+mod utils;
 
 use simple_error::{SimpleResult, simple_error};
 

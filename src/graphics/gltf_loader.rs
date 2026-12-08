@@ -5,13 +5,14 @@ use super::material::Material;
 use super::mesh::{Mesh, MeshUsageHint, Vertex};
 use super::pictures::{MipMappedTexture, Picture};
 use super::scene::Scene;
+use crate::utils::ExecutionTimer;
 use glam::{EulerRot, Quat, Vec2, Vec3};
 use gltf::image::Format;
+use image::imageops::FilterType;
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::collections::HashMap;
 use std::path::Path;
-use image::imageops::FilterType;
 
 fn gltf_uv_to_engine(uv: [f32; 2]) -> Vec2 {
     // Textures are uploaded with their pixel rows flipped for OpenGL, while glTF's
@@ -121,35 +122,25 @@ pub struct PreparedGltfModel {
     root_node_indices: Vec<usize>,
 }
 
-struct ExecTimer {
-    start: std::time::Instant,
-    operation_name: String,
-}
-impl ExecTimer {
-    fn new(operation_name: &str) -> Self {
-        Self {
-            start: std::time::Instant::now(),
-            operation_name: String::from(operation_name),
-        }
-    }
-    fn finish(&self) {
-        let millis = self.start.elapsed().as_millis();
-        log::info!("Operation \"{}\" finished at {} ms", self.operation_name, millis);
-    }
-}
-
 impl PreparedGltfModel {
     /// Загрузить и подготовить модель с диска (безопасно вызывать в spawn_blocking)
-    pub fn load_from_file<P: AsRef<Path>>(path: P, maybe_filter: Option<FilterType>) -> SimpleResult<Self> {
-        let full_timer = ExecTimer::new("load_from_file");
+    pub fn load_from_file<P: AsRef<Path>>(
+        path: P,
+        maybe_filter: Option<FilterType>,
+    ) -> SimpleResult<Self> {
+        let full_timer = ExecutionTimer::new("load_from_file");
 
-        let timer = ExecTimer::new("import");
-        let (document, buffers, images) =
-            gltf::import(path).map_err(|err| simple_error!("Failed to import glTF: {err}"))?;
+        let path = path.as_ref();
+        let base_path = path.parent().unwrap_or_else(|| Path::new("./"));
+        let timer = ExecutionTimer::new("import document and buffers");
+        let gltf::Gltf { document, blob } =
+            gltf::Gltf::open(path).map_err(|err| simple_error!("Failed to parse glTF: {err}"))?;
+        let buffers = gltf::import_buffers(&document, Some(base_path), blob)
+            .map_err(|err| simple_error!("Failed to import glTF buffers: {err}"))?;
         timer.finish();
 
         // Используем только одну выбранную сцену и ресурсы, на которые она ссылается.
-        let timer = ExecTimer::new("select meshes");
+        let timer = ExecutionTimer::new("select meshes");
         let (nodes, root_node_indices) = prepare_selected_nodes(&document)?;
         let mesh_count = document.meshes().count();
         let mut selected_meshes = vec![false; mesh_count];
@@ -160,7 +151,7 @@ impl PreparedGltfModel {
         }
         timer.finish();
 
-        let timer = ExecTimer::new("select materials");
+        let timer = ExecutionTimer::new("select materials");
         let mut selected_materials = vec![false; document.materials().count()];
         for mesh in document
             .meshes()
@@ -176,8 +167,8 @@ impl PreparedGltfModel {
         }
         timer.finish();
 
-        let timer = ExecTimer::new("select materials");
-        let mut selected_images = vec![false; images.len()];
+        let timer = ExecutionTimer::new("select images");
+        let mut selected_images = vec![false; document.images().count()];
         for material in document.materials().filter(|material| {
             material
                 .index()
@@ -194,35 +185,40 @@ impl PreparedGltfModel {
         }
         timer.finish();
 
+        let timer = ExecutionTimer::new("decode selected images");
+        let images =
+            import_selected_images(&document, Some(base_path), &buffers, &selected_images)?;
+        timer.finish();
+
         // 1. Конвертируем только используемые изображения в MipMappedTexture.
-        let timer = ExecTimer::new("create textures");
+        let timer = ExecutionTimer::new("create textures");
         let mut textures = Vec::new();
         let mut texture_indices = vec![None; images.len()];
-        for (image_index, img) in images.into_iter().enumerate() {
-            if !selected_images[image_index] {
+        for (image_index, maybe_img) in images.into_iter().enumerate() {
+            let Some(img) = maybe_img else {
                 continue;
-            }
+            };
             let width = usize::try_from(img.width).map_err(|_| simple_error!("Invalid width"))?;
             let height =
                 usize::try_from(img.height).map_err(|_| simple_error!("Invalid height"))?;
 
-            let timer = ExecTimer::new("convert pixels");
+            let timer = ExecutionTimer::new("convert pixels");
             let pixels = convert_gltf_image_to_srgba(&img)?;
             timer.finish();
 
-            let timer = ExecTimer::new("create picture");
+            let timer = ExecutionTimer::new("create picture");
             let picture = Picture::try_from_raw(width, height, pixels)?;
             timer.finish();
             texture_indices[image_index] = Some(textures.len());
 
-            let timer = ExecTimer::new("create texture");
+            let timer = ExecutionTimer::new("create texture");
             textures.push(MipMappedTexture::try_from_picture(picture, maybe_filter)?);
             timer.finish();
         }
         timer.finish();
 
         // 2. Извлекаем используемые базовый цвет и текстуру материалов.
-        let timer = ExecTimer::new("extract base color and texture for materials");
+        let timer = ExecutionTimer::new("extract base color and texture for materials");
         let mut materials = Vec::new();
         let mut material_indices = vec![None; selected_materials.len()];
         for mat in document.materials().filter(|material| {
@@ -256,7 +252,7 @@ impl PreparedGltfModel {
         timer.finish();
 
         // 3. Извлекаем используемые меши и переводим их из правосторонней системы glTF в левостороннюю (+Z вглубь).
-        let timer = ExecTimer::new("extract and transform meshes");
+        let timer = ExecutionTimer::new("extract and transform meshes");
         let mut meshes = Vec::with_capacity(mesh_count);
         for gltf_mesh in document.meshes() {
             if !selected_meshes[gltf_mesh.index()] {
@@ -438,10 +434,77 @@ impl PreparedGltfModel {
 mod tests {
     use super::{
         PreparedGltfModel, PreparedNode, collect_reachable_nodes, gltf_rotation_to_transform_euler,
-        gltf_uv_to_engine,
+        gltf_uv_to_engine, import_selected_images,
     };
     use crate::graphics::Scene;
     use glam::{EulerRot, Quat, Vec2, Vec3};
+    use image::{DynamicImage, RgbaImage};
+    use std::io::Cursor;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TemporaryDirectory(PathBuf);
+
+    impl TemporaryDirectory {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock should be after UNIX epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "steps3d-gltf-images-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&path).expect("temporary directory should be created");
+            Self(path)
+        }
+    }
+
+    impl Drop for TemporaryDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        let image =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, image::Rgba([17, 29, 43, 255])));
+        let mut output = Cursor::new(Vec::new());
+        image
+            .write_to(&mut output, image::ImageFormat::Png)
+            .expect("test PNG should encode");
+        output.into_inner()
+    }
+
+    fn make_glb_with_image_view(png: &[u8]) -> Vec<u8> {
+        let mut binary_chunk = png.to_vec();
+        while binary_chunk.len() % 4 != 0 {
+            binary_chunk.push(0);
+        }
+
+        let json = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\"buffers\":[{{\"byteLength\":{}}}],\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":{}}}],\"images\":[{{\"bufferView\":0,\"mimeType\":\"image/png\"}},{{\"uri\":\"unused-missing.png\"}}]}}",
+            png.len(),
+            png.len()
+        );
+        let mut json_chunk = json.into_bytes();
+        while json_chunk.len() % 4 != 0 {
+            json_chunk.push(b' ');
+        }
+
+        let total_length = 12 + 8 + json_chunk.len() + 8 + binary_chunk.len();
+        let mut glb = Vec::with_capacity(total_length);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2_u32.to_le_bytes());
+        glb.extend_from_slice(&(total_length as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_chunk.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_chunk);
+        glb.extend_from_slice(&(binary_chunk.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&binary_chunk);
+        glb
+    }
 
     fn prepared_node(source_index: usize, children: Vec<usize>) -> PreparedNode {
         PreparedNode {
@@ -452,6 +515,57 @@ mod tests {
             mesh_index: None,
             children,
         }
+    }
+
+    #[test]
+    fn selectively_imports_only_referenced_glb_buffer_view_images() {
+        let png = tiny_png();
+        let glb = make_glb_with_image_view(&png);
+        let gltf = gltf::Gltf::from_slice(&glb).unwrap();
+        let buffers = gltf::import_buffers(&gltf.document, None, gltf.blob.clone()).unwrap();
+
+        let images =
+            import_selected_images(&gltf.document, None, &buffers, &[true, false]).unwrap();
+
+        let image = images[0].as_ref().expect("selected image should be loaded");
+        assert_eq!((image.width, image.height), (2, 2));
+        assert!(
+            images[1].is_none(),
+            "unused URI should not be read or decoded"
+        );
+        assert_eq!(image.pixels, [17, 29, 43, 255].repeat(4));
+    }
+
+    #[test]
+    fn selectively_imports_only_referenced_external_images() {
+        let temporary_directory = TemporaryDirectory::new();
+        let png = tiny_png();
+        std::fs::write(temporary_directory.0.join("used.png"), &png)
+            .expect("test image should be written");
+        let gltf = gltf::Gltf::from_slice(
+            br#"{"asset":{"version":"2.0"},"images":[{"uri":"used.png"},{"uri":"unused-missing.png"}]}"#,
+        )
+        .unwrap();
+        let buffers = gltf::import_buffers(
+            &gltf.document,
+            Some(&temporary_directory.0),
+            gltf.blob.clone(),
+        )
+        .unwrap();
+
+        let images = import_selected_images(
+            &gltf.document,
+            Some(&temporary_directory.0),
+            &buffers,
+            &[true, false],
+        )
+        .unwrap();
+
+        assert_eq!(images[0].as_ref().unwrap().width, 2);
+        assert!(
+            images[1].is_none(),
+            "unused URI should not be read or decoded"
+        );
     }
 
     #[test]
@@ -537,6 +651,37 @@ mod tests {
                 .all(|root| scene.get_node(*root).unwrap().get_parent().is_none())
         );
     }
+}
+
+fn import_selected_images(
+    document: &gltf::Document,
+    base_path: Option<&Path>,
+    buffers: &[gltf::buffer::Data],
+    selected_images: &[bool],
+) -> SimpleResult<Vec<Option<gltf::image::Data>>> {
+    let image_count = document.images().count();
+    if selected_images.len() != image_count {
+        return Err(simple_error!(
+            "Selected image mask has length {}, expected {}",
+            selected_images.len(),
+            image_count
+        ));
+    }
+
+    let mut images: Vec<Option<gltf::image::Data>> =
+        std::iter::repeat_with(|| None).take(image_count).collect();
+    for image in document.images() {
+        let image_index = image.index();
+        if !selected_images[image_index] {
+            continue;
+        }
+
+        let data = gltf::image::Data::from_source(image.source(), base_path, buffers)
+            .map_err(|err| simple_error!("Failed to import glTF image {image_index}: {err}"))?;
+        images[image_index] = Some(data);
+    }
+
+    Ok(images)
 }
 
 fn convert_gltf_image_to_srgba(img: &gltf::image::Data) -> SimpleResult<Vec<Srgba<u8>>> {

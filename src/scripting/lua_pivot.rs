@@ -61,43 +61,51 @@ impl LuaStaticMethods for LuaPivot {
             let renderer = renderer.clone();
             subtable.set(
                 "new_from_gltf",
-                lua.create_async_function(move |lua, (path, maybe_filter): (String, Option<LuaMipmapFilter>)| {
-                    let state = Arc::clone(&state);
-                    let renderer = Arc::clone(&renderer);
-                    async move {
-                        // 1. Парсинг файла и генерация MIP-уровней в фоновом пуле Tokio
-                        let prepared = tokio::task::spawn_blocking(move || {
-                            PreparedGltfModel::load_from_file(&path, maybe_filter.map(|value| value.into()))
-                        })
-                        .await
-                        .map_err(LuaError::external)?
-                        .map_err(simple_error_to_lua_error)?;
+                lua.create_async_function(
+                    move |lua, (path, maybe_filter): (String, Option<LuaMipmapFilter>)| {
+                        let state = Arc::clone(&state);
+                        let renderer = Arc::clone(&renderer);
+                        async move {
+                            // 1. Парсинг файла и генерация MIP-уровней в фоновом пуле Tokio
+                            let prepared = tokio::task::spawn_blocking(move || {
+                                PreparedGltfModel::load_from_file(
+                                    &path,
+                                    maybe_filter.map(|value| value.into()),
+                                )
+                            })
+                            .await
+                            .map_err(LuaError::external)?
+                            .map_err(simple_error_to_lua_error)?;
 
-                        // 2. Регистрация в Scene и отправка текстур/мешей в OpenGL
-                        let root_ids = {
-                            let mut app_state = state.write().map_err(|_| {
-                                LuaError::RuntimeError("State lock poisoned".into())
-                            })?;
-                            let roots = prepared
-                                .instantiate_into(app_state.get_scene_mut())
-                                .map_err(simple_error_to_lua_error)?;
-                            renderer
-                                .sync_scene(app_state.get_scene())
-                                .map_err(simple_error_to_lua_error)?;
-                            roots
-                        };
+                            // 2. Регистрация в Scene и отправка текстур/мешей в OpenGL
+                            let root_ids = {
+                                let mut app_state = state.write().map_err(|_| {
+                                    LuaError::RuntimeError("State lock poisoned".into())
+                                })?;
+                                let roots = prepared
+                                    .instantiate_into(app_state.get_scene_mut())
+                                    .map_err(simple_error_to_lua_error)?;
+                                renderer
+                                    .sync_scene(app_state.get_scene())
+                                    .map_err(simple_error_to_lua_error)?;
+                                roots
+                            };
 
-                        // Keep the Lua return shape stable for one or many model roots:
-                        // { roots = { LuaPivot, ... } }.
-                        let roots = lua.create_table()?;
-                        for (index, root_id) in root_ids.into_iter().enumerate() {
-                            roots.raw_set(index + 1, LuaPivot::new(root_id, Arc::clone(&state)))?;
+                            // Keep the Lua return shape stable for one or many model roots:
+                            // { roots = { LuaPivot, ... } }.
+                            let roots = lua.create_table()?;
+                            for (index, root_id) in root_ids.into_iter().enumerate() {
+                                roots.raw_set(
+                                    index + 1,
+                                    LuaPivot::new(root_id, Arc::clone(&state)),
+                                )?;
+                            }
+                            let model = lua.create_table()?;
+                            model.set("roots", roots)?;
+                            Ok(model)
                         }
-                        let model = lua.create_table()?;
-                        model.set("roots", roots)?;
-                        Ok(model)
-                    }
-                })?,
+                    },
+                )?,
             )?;
         }
 

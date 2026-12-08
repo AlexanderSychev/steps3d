@@ -6,9 +6,9 @@ use crate::graphics::TextureId;
 use crate::graphics::{MipMappedTexture, Picture};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
+use image::imageops::FilterType;
 use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, Value};
 use std::sync::Arc;
-use image::imageops::FilterType;
 
 /// Обертка над фильтром мипмаппинга для Luau-скриптов
 #[derive(Debug, Clone, Copy)]
@@ -67,30 +67,35 @@ impl LuaStaticMethods for LuaTexture {
             let renderer = Arc::clone(&renderer);
             texture_subtable.set(
                 "new_from_file",
-                lua.create_async_function(move |_, (path, maybe_filter): (String, Option<LuaMipmapFilter>)| {
-                    let renderer = Arc::clone(&renderer);
-                    let state_for_new = Arc::clone(&state);
-                    async move {
-                        let mip_tex = tokio::task::spawn_blocking(move || {
-                            MipMappedTexture::try_from_file(&path, maybe_filter.map(|value| value.into()))
-                        })
-                        .await
-                        .map_err(mlua::Error::external)?
-                        .map_err(|e| mlua::Error::external(e.to_string()))?;
+                lua.create_async_function(
+                    move |_, (path, maybe_filter): (String, Option<LuaMipmapFilter>)| {
+                        let renderer = Arc::clone(&renderer);
+                        let state_for_new = Arc::clone(&state);
+                        async move {
+                            let mip_tex = tokio::task::spawn_blocking(move || {
+                                MipMappedTexture::try_from_file(
+                                    &path,
+                                    maybe_filter.map(|value| value.into()),
+                                )
+                            })
+                            .await
+                            .map_err(mlua::Error::external)?
+                            .map_err(|e| mlua::Error::external(e.to_string()))?;
 
-                        let tex_id: TextureId = {
-                            let mut app_state = state_for_new.write().map_err(|_| {
-                                LuaError::RuntimeError("State lock poisoned".to_string())
-                            })?;
-                            let id = app_state.get_scene_mut().register_texture(mip_tex);
-                            renderer
-                                .sync_scene(app_state.get_scene())
-                                .map_err(|e| mlua::Error::external(e.to_string()))?;
-                            id
-                        };
-                        Ok(LuaTexture::new(tex_id, Arc::clone(&state_for_new)))
-                    }
-                })?,
+                            let tex_id: TextureId = {
+                                let mut app_state = state_for_new.write().map_err(|_| {
+                                    LuaError::RuntimeError("State lock poisoned".to_string())
+                                })?;
+                                let id = app_state.get_scene_mut().register_texture(mip_tex);
+                                renderer
+                                    .sync_scene(app_state.get_scene())
+                                    .map_err(|e| mlua::Error::external(e.to_string()))?;
+                                id
+                            };
+                            Ok(LuaTexture::new(tex_id, Arc::clone(&state_for_new)))
+                        }
+                    },
+                )?,
             )?;
         }
 
@@ -101,7 +106,13 @@ impl LuaStaticMethods for LuaTexture {
             texture_subtable.set(
                 "new",
                 lua.create_async_function(
-                    move |_, (width, height, maybe_fill, maybe_filter): (usize, usize, Option<LuaColor>, Option<LuaMipmapFilter>)| {
+                    move |_,
+                          (width, height, maybe_fill, maybe_filter): (
+                        usize,
+                        usize,
+                        Option<LuaColor>,
+                        Option<LuaMipmapFilter>,
+                    )| {
                         let renderer = Arc::clone(&renderer);
                         let state_for_new = Arc::clone(&state);
                         async move {
@@ -111,7 +122,10 @@ impl LuaStaticMethods for LuaTexture {
                                     height,
                                     maybe_fill.map(|color| color.into()),
                                 )?;
-                                MipMappedTexture::try_from_picture(picture, maybe_filter.map(|value| value.into()))
+                                MipMappedTexture::try_from_picture(
+                                    picture,
+                                    maybe_filter.map(|value| value.into()),
+                                )
                             })
                             .await
                             .map_err(mlua::Error::external)?
