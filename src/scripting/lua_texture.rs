@@ -8,6 +8,34 @@ use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
 use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, Value};
 use std::sync::Arc;
+use image::imageops::FilterType;
+
+/// Обертка над фильтром мипмаппинга для Luau-скриптов
+#[derive(Debug, Clone, Copy)]
+pub struct LuaMipmapFilter(FilterType);
+impl From<FilterType> for LuaMipmapFilter {
+    fn from(filter: FilterType) -> Self {
+        Self(filter)
+    }
+}
+impl From<LuaMipmapFilter> for FilterType {
+    fn from(value: LuaMipmapFilter) -> Self {
+        value.0
+    }
+}
+impl UserData for LuaMipmapFilter {}
+impl FromLua for LuaMipmapFilter {
+    fn from_lua(value: Value, _lua: &Lua) -> LuaResult<Self> {
+        match value {
+            Value::UserData(ud) => Ok(*ud.borrow::<Self>()?),
+            other => Err(mlua::Error::FromLuaConversionError {
+                from: other.type_name(),
+                to: "LuaMipmapFilter".to_string(),
+                message: Some("expected LuaMipmapFilter userdata".to_string()),
+            }),
+        }
+    }
+}
 
 /// Обертка над текстурой для Luau-скриптов
 #[derive(Debug, Clone, CopyGetters)]
@@ -39,12 +67,12 @@ impl LuaStaticMethods for LuaTexture {
             let renderer = Arc::clone(&renderer);
             texture_subtable.set(
                 "new_from_file",
-                lua.create_async_function(move |_, path: String| {
+                lua.create_async_function(move |_, (path, maybe_filter): (String, Option<LuaMipmapFilter>)| {
                     let renderer = Arc::clone(&renderer);
                     let state_for_new = Arc::clone(&state);
                     async move {
                         let mip_tex = tokio::task::spawn_blocking(move || {
-                            MipMappedTexture::try_from_file(&path, None)
+                            MipMappedTexture::try_from_file(&path, maybe_filter.map(|value| value.into()))
                         })
                         .await
                         .map_err(mlua::Error::external)?
@@ -73,7 +101,7 @@ impl LuaStaticMethods for LuaTexture {
             texture_subtable.set(
                 "new",
                 lua.create_async_function(
-                    move |_, (width, height, maybe_fill): (usize, usize, Option<LuaColor>)| {
+                    move |_, (width, height, maybe_fill, maybe_filter): (usize, usize, Option<LuaColor>, Option<LuaMipmapFilter>)| {
                         let renderer = Arc::clone(&renderer);
                         let state_for_new = Arc::clone(&state);
                         async move {
@@ -83,7 +111,7 @@ impl LuaStaticMethods for LuaTexture {
                                     height,
                                     maybe_fill.map(|color| color.into()),
                                 )?;
-                                MipMappedTexture::try_from(picture)
+                                MipMappedTexture::try_from_picture(picture, maybe_filter.map(|value| value.into()))
                             })
                             .await
                             .map_err(mlua::Error::external)?
@@ -105,6 +133,14 @@ impl LuaStaticMethods for LuaTexture {
                 )?,
             )?;
         }
+
+        let filter_type_subtable = lua.create_table()?;
+        filter_type_subtable.set("Nearest", LuaMipmapFilter::from(FilterType::Nearest))?;
+        filter_type_subtable.set("Triangle", LuaMipmapFilter::from(FilterType::Triangle))?;
+        filter_type_subtable.set("CatmullRom", LuaMipmapFilter::from(FilterType::CatmullRom))?;
+        filter_type_subtable.set("Gaussian", LuaMipmapFilter::from(FilterType::Gaussian))?;
+        filter_type_subtable.set("Lanczos3", LuaMipmapFilter::from(FilterType::Lanczos3))?;
+        texture_subtable.set("MipmapFilter", filter_type_subtable)?;
 
         Ok(texture_subtable)
     }

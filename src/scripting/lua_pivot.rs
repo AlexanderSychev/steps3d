@@ -3,6 +3,7 @@
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_errors::simple_error_to_lua_error;
 use super::lua_scene::{LuaSceneObject, register_transform_methods};
+use super::lua_texture::LuaMipmapFilter;
 use crate::graphics::{NodeId, PreparedGltfModel};
 use crate::opengl::RenderPipeline;
 use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, UserData, UserDataMethods};
@@ -60,13 +61,13 @@ impl LuaStaticMethods for LuaPivot {
             let renderer = renderer.clone();
             subtable.set(
                 "new_from_gltf",
-                lua.create_async_function(move |lua, path: String| {
+                lua.create_async_function(move |lua, (path, maybe_filter): (String, Option<LuaMipmapFilter>)| {
                     let state = Arc::clone(&state);
                     let renderer = Arc::clone(&renderer);
                     async move {
                         // 1. Парсинг файла и генерация MIP-уровней в фоновом пуле Tokio
                         let prepared = tokio::task::spawn_blocking(move || {
-                            PreparedGltfModel::load_from_file(&path)
+                            PreparedGltfModel::load_from_file(&path, maybe_filter.map(|value| value.into()))
                         })
                         .await
                         .map_err(LuaError::external)?

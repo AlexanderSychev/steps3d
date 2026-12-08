@@ -11,6 +11,7 @@ use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::collections::HashMap;
 use std::path::Path;
+use image::imageops::FilterType;
 
 fn gltf_uv_to_engine(uv: [f32; 2]) -> Vec2 {
     // Textures are uploaded with their pixel rows flipped for OpenGL, while glTF's
@@ -120,13 +121,35 @@ pub struct PreparedGltfModel {
     root_node_indices: Vec<usize>,
 }
 
+struct ExecTimer {
+    start: std::time::Instant,
+    operation_name: String,
+}
+impl ExecTimer {
+    fn new(operation_name: &str) -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            operation_name: String::from(operation_name),
+        }
+    }
+    fn finish(&self) {
+        let millis = self.start.elapsed().as_millis();
+        log::info!("Operation \"{}\" finished at {} ms", self.operation_name, millis);
+    }
+}
+
 impl PreparedGltfModel {
     /// Загрузить и подготовить модель с диска (безопасно вызывать в spawn_blocking)
-    pub fn load_from_file<P: AsRef<Path>>(path: P) -> SimpleResult<Self> {
+    pub fn load_from_file<P: AsRef<Path>>(path: P, maybe_filter: Option<FilterType>) -> SimpleResult<Self> {
+        let full_timer = ExecTimer::new("load_from_file");
+
+        let timer = ExecTimer::new("import");
         let (document, buffers, images) =
             gltf::import(path).map_err(|err| simple_error!("Failed to import glTF: {err}"))?;
+        timer.finish();
 
         // Используем только одну выбранную сцену и ресурсы, на которые она ссылается.
+        let timer = ExecTimer::new("select meshes");
         let (nodes, root_node_indices) = prepare_selected_nodes(&document)?;
         let mesh_count = document.meshes().count();
         let mut selected_meshes = vec![false; mesh_count];
@@ -135,7 +158,9 @@ impl PreparedGltfModel {
                 *selected = true;
             }
         }
+        timer.finish();
 
+        let timer = ExecTimer::new("select materials");
         let mut selected_materials = vec![false; document.materials().count()];
         for mesh in document
             .meshes()
@@ -149,7 +174,9 @@ impl PreparedGltfModel {
                 }
             }
         }
+        timer.finish();
 
+        let timer = ExecTimer::new("select materials");
         let mut selected_images = vec![false; images.len()];
         for material in document.materials().filter(|material| {
             material
@@ -165,8 +192,10 @@ impl PreparedGltfModel {
                 *selected = true;
             }
         }
+        timer.finish();
 
         // 1. Конвертируем только используемые изображения в MipMappedTexture.
+        let timer = ExecTimer::new("create textures");
         let mut textures = Vec::new();
         let mut texture_indices = vec![None; images.len()];
         for (image_index, img) in images.into_iter().enumerate() {
@@ -176,13 +205,24 @@ impl PreparedGltfModel {
             let width = usize::try_from(img.width).map_err(|_| simple_error!("Invalid width"))?;
             let height =
                 usize::try_from(img.height).map_err(|_| simple_error!("Invalid height"))?;
+
+            let timer = ExecTimer::new("convert pixels");
             let pixels = convert_gltf_image_to_srgba(&img)?;
+            timer.finish();
+
+            let timer = ExecTimer::new("create picture");
             let picture = Picture::try_from_raw(width, height, pixels)?;
+            timer.finish();
             texture_indices[image_index] = Some(textures.len());
-            textures.push(MipMappedTexture::try_from_picture(picture, None)?);
+
+            let timer = ExecTimer::new("create texture");
+            textures.push(MipMappedTexture::try_from_picture(picture, maybe_filter)?);
+            timer.finish();
         }
+        timer.finish();
 
         // 2. Извлекаем используемые базовый цвет и текстуру материалов.
+        let timer = ExecTimer::new("extract base color and texture for materials");
         let mut materials = Vec::new();
         let mut material_indices = vec![None; selected_materials.len()];
         for mat in document.materials().filter(|material| {
@@ -213,8 +253,10 @@ impl PreparedGltfModel {
                 texture_index,
             });
         }
+        timer.finish();
 
         // 3. Извлекаем используемые меши и переводим их из правосторонней системы glTF в левостороннюю (+Z вглубь).
+        let timer = ExecTimer::new("extract and transform meshes");
         let mut meshes = Vec::with_capacity(mesh_count);
         for gltf_mesh in document.meshes() {
             if !selected_meshes[gltf_mesh.index()] {
@@ -302,7 +344,9 @@ impl PreparedGltfModel {
             }
             meshes.push(primitives);
         }
+        timer.finish();
 
+        full_timer.finish();
         Ok(Self {
             textures,
             materials,

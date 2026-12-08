@@ -86,6 +86,10 @@ end
 export type PivotModule = {
   --[[ Создать опорную точку ]]
   new: () -> Pivot,
-  --[[ Создать узел сцены из .gltf-файла ]]
-  new_from_gltf: (file: string) -> { roots: {Pivot} },
+  --[[
+    Создать узел сцены из .gltf-файла
+    @param file Путь до файла
+    @param filter Фильтр для MIP-уровней текстуры (Lanczos3 по умолчанию)
+  ]]
+  new_from_gltf: (file: string, filter: MipmapFilter?) -> { roots: {Pivot} },
 }

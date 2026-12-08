@@ -1,3 +1,7 @@
+--[[ Фильтр мипмаппинга ]]
+declare extern type MipmapFilter with
+end
+
 --[[ Изменямый пиксель (для метода `bulk_set_pixel` класса `Texture`) ]]
 export type BulkSetPixelItem = {
   --[[ Координата пикселя по ширине ]]
@@ -51,15 +55,30 @@ export type TextureModule = {
   --[[
     Загрузить текстуру из файла
     @param path Путь до файла текстуры
+    @param filter Фильтр для построения MIP-уровней (Lanczos3 по умолчанию)
   ]]
-  new_from_file: (path: string) -> Texture,
+  new_from_file: (path: string, filter: MipmapFilter?) -> Texture,
   --[[
     Создать "пустую" текстуру
     @param width Ширина в пикселях
     @param height Высота в пикселях
     @param fill Цвет заливки (черный по-умолчанию)
+    @param filter Фильтр для построения MIP-уровней (Lanczos3 по умолчанию)
   ]]
-  new: (width: number, height: number, fill: Color?) -> Texture,
+  new: (width: number, height: number, fill: Color?, filter: MipmapFilter?) -> Texture,
+  --[[ Фильтры для MIP-уровней ]]
+  MipmapFilter: {
+    --[[ Ближайший пиксель ]]
+    Nearest: MipmapFilter,
+    --[[ Линейная интерполяция ]]
+    Triangle: MipmapFilter,
+    --[[ Кубический фильтр ]]
+    CatmullRom: MipmapFilter,
+    --[[ Гаус ]]
+    Gaussian: MipmapFilter,
+    --[[ Lanczos with window 3 ]]
+    Lanczos3: MipmapFilter,
+  },
 }
 
 --[[ Модуль для работы с материалами ]]

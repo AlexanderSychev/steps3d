@@ -165,7 +165,7 @@ end)
 
 -- Фонарный столб (.gltf-модель)
 cranberry.spawn(function()
-  local lantern_model = cranberry.Pivot.new_from_gltf("./resources/models/Lantern.glb")
+  local lantern_model = cranberry.Pivot.new_from_gltf("./resources/models/Lantern.glb", cranberry.Texture.MipmapFilter.Triangle)
   local lantern = lantern_model.roots[1]
   lantern:set_position(-3.0, -1.2, 3.0)
   lantern:set_scale(0.125, 0.125, 0.125)
