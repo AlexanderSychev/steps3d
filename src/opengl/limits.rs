@@ -27,7 +27,7 @@ pub struct Limits {
     max_combined_texture_image_units: u32,
     /// Максимально допустимый размер буфера отрисовки
     #[getset(get_copy = "pub with_prefix")]
-    max_render_buffer_size: usize,
+    max_render_buffer_size: i32,
 }
 impl Limits {
     /// Считать ограничения GPU из активного контекста OpenGL
@@ -38,7 +38,7 @@ impl Limits {
         let mut max_array_texture_layers_raw = 0;
         let mut max_texture_image_units_raw = 0;
         let mut max_combined_texture_image_units_raw = 0;
-        let mut max_render_buffer_size_raw = 0;
+        let mut max_render_buffer_size = 0;
         unsafe {
             gl::GetIntegerv(gl::MAX_VERTEX_ATTRIBS, &mut max_vertex_attribs_raw);
             gl::GetIntegerv(gl::MAX_TEXTURE_SIZE, &mut max_texture_size);
@@ -55,7 +55,7 @@ impl Limits {
                 gl::MAX_COMBINED_TEXTURE_IMAGE_UNITS,
                 &mut max_combined_texture_image_units_raw,
             );
-            gl::GetIntegerv(gl::MAX_RENDERBUFFER_SIZE, &mut max_render_buffer_size_raw);
+            gl::GetIntegerv(gl::MAX_RENDERBUFFER_SIZE, &mut max_render_buffer_size);
         }
 
         let max_vertex_attribs =
@@ -65,8 +65,6 @@ impl Limits {
         let max_texture_image_units = u32::try_from(max_texture_image_units_raw)
             .map_err(|err| simple_error!(err.to_string()))?;
         let max_combined_texture_image_units = u32::try_from(max_combined_texture_image_units_raw)
-            .map_err(|err| simple_error!(err.to_string()))?;
-        let max_render_buffer_size = usize::try_from(max_render_buffer_size_raw)
             .map_err(|err| simple_error!(err.to_string()))?;
 
         Ok(Self {

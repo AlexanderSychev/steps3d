@@ -203,10 +203,7 @@ impl FrameBufferTexture {
     }
 
     /// Выполнить произвольную операцию с привязанной текстурой в потоке контекста OpenGL
-    pub fn with_bound<R, F>(
-        &self,
-        callback: F,
-    ) -> RenderTaskHandle<SimpleResult<R>>
+    pub fn with_bound<R, F>(&self, callback: F) -> RenderTaskHandle<SimpleResult<R>>
     where
         R: Send + Sync + 'static,
         F: FnOnce(&mut OpenGlContext) -> SimpleResult<R> + Send + 'static,
@@ -255,9 +252,7 @@ impl FrameBufferTexture {
 
         result
             .as_ref()
-            .map_err(|err| {
-                simple_error!("Texture #{:?} initialization task failed: {err}", id)
-            })?
+            .map_err(|err| simple_error!("Texture #{:?} initialization task failed: {err}", id))?
             .as_ref()
             .map_err(|err| simple_error!("Texture #{:?} initialization failed: {err}", id))?;
         Ok(())

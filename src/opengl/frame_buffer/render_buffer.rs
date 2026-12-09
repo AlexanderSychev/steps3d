@@ -256,10 +256,7 @@ impl RenderBuffer {
     }
 
     /// Выполнить произвольную операцию с привязанным буфером отрисовки в потоке контекста OpenGL
-    pub fn with_bound<R, F>(
-        &self,
-        callback: F,
-    ) -> RenderTaskHandle<SimpleResult<R>>
+    pub fn with_bound<R, F>(&self, callback: F) -> RenderTaskHandle<SimpleResult<R>>
     where
         R: Send + Sync + 'static,
         F: FnOnce(&mut OpenGlContext) -> SimpleResult<R> + Send + 'static,
@@ -267,23 +264,19 @@ impl RenderBuffer {
         let id = self.id;
         let init_handle = self.init_handle.clone();
 
-        self.render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<R> {
-            Self::try_ensure_initialized(id, init_handle)?;
+        self.render_producer
+            .publish(move |context: &mut OpenGlContext| -> SimpleResult<R> {
+                Self::try_ensure_initialized(id, init_handle)?;
 
-            let descriptor = context
-                .get_handlers_registry()
-                .get_render_buffers_mapper()
-                .get_native_descriptor_cloned(id)
-                .ok_or_else(|| {
-                    simple_error!("Texture #{:?} not initialized yet", id)
-                })?;
+                let descriptor = context
+                    .get_handlers_registry()
+                    .get_render_buffers_mapper()
+                    .get_native_descriptor_cloned(id)
+                    .ok_or_else(|| simple_error!("Texture #{:?} not initialized yet", id))?;
 
-            let mut binding_guard = RenderBufferBindingGuard::try_new(
-                context,
-                descriptor,
-            )?;
-            callback(binding_guard.get_context_mut())
-        })
+                let mut binding_guard = RenderBufferBindingGuard::try_new(context, descriptor)?;
+                callback(binding_guard.get_context_mut())
+            })
     }
 
     /// Проверить, что буфер инициализирован

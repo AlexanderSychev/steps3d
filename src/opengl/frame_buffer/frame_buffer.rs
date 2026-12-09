@@ -3,8 +3,10 @@
 use super::super::context::OpenGlContext;
 use super::super::handles::{FrameBufferDescriptor, FrameBufferId};
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
-use super::super::texture::{FrameBufferTexture, TextureUnit};
-use super::render_buffer::{RenderBuffer, RenderBufferStorageType};
+use super::super::texture::{
+    BaseTextureMinFilter, BaseTextureParametersWizard, MipmappedTextureTarget,
+    PixelUnpackAlignmentGuard, TextureBindingGuard, TextureMagFilter, TextureUnit,
+};
 use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
 
@@ -77,10 +79,6 @@ pub struct FrameBuffer {
     render_producer: RenderQueueCommandProducer,
     /// Дескриптор задания инициализации буфера
     init_handle: RenderTaskHandle<SimpleResult<()>>,
-    /// Дескриптор привязки текстуры к буферу
-    wire_texture_handle: RenderTaskHandle<SimpleResult<()>>,
-    /// Дескриптор привязки буфера отрисовки к буферу
-    wire_render_buffer_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 impl Drop for FrameBuffer {
     fn drop(&mut self) {
@@ -97,7 +95,9 @@ impl Drop for FrameBuffer {
                     .remove_native_descriptor(id);
                 if let Some(descriptor) = maybe_descriptor {
                     unsafe {
-                        gl::DeleteFramebuffers(1, &descriptor.get_opengl_id().get());
+                        gl::DeleteTextures(1, &descriptor.get_texture_id().get());
+                        gl::DeleteRenderbuffers(1, &descriptor.get_render_buffer_id().get());
+                        gl::DeleteFramebuffers(1, &descriptor.get_frame_buffer_id().get());
                     }
                 } else {
                     log::error!("Cannot find OpenGL descriptor for frame buffer {}", id);
@@ -117,121 +117,199 @@ impl FrameBuffer {
         let id = FrameBufferId::next();
         let context_id = render_producer.get_context_id();
 
-        // 1. Инициировать буфер
+        // Валидация размеров текстуры
+        let gl_width = i32::try_from(width).map_err(|err| simple_error!(err.to_string()))?;
+        let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
+
+        // Форматы текстуры
+        let gl_gpu_format =
+            i32::try_from(gl::RGBA8).map_err(|err| simple_error!(err.to_string()))?;
+        let gl_app_format = gl::RGBA8;
+        let target = MipmappedTextureTarget::Texture2d;
+
         let init_handle =
             render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
                 context.ensure_same(context_id)?;
                 context.ensure_current()?;
 
-                // Создаем буфер
-                let mut opengl_id = 0;
-                unsafe {
-                    gl::GenFramebuffers(1, &mut opengl_id);
+                let max_texture_size = {
+                    let limits = context.get_limits();
+                    limits
+                        .get_max_texture_size()
+                        .min(limits.get_max_render_buffer_size())
+                };
+                if gl_width > max_texture_size {
+                    return Err(simple_error!(
+                        "Frame buffer width is too large: {}px. Max allowed width is {}px",
+                        gl_width,
+                        max_texture_size
+                    ));
                 }
-                let opengl_id = NonZeroU32::new(opengl_id)
+                if gl_height > max_texture_size {
+                    return Err(simple_error!(
+                        "Frame buffer height is too large: {}px. Max allowed height is {}px",
+                        gl_height,
+                        max_texture_size
+                    ));
+                }
+
+                // Этап 1. Создаем буфер кадра
+
+                // Создаем буфер
+                let mut frame_buffer_id = 0;
+                unsafe {
+                    gl::GenFramebuffers(1, &mut frame_buffer_id);
+                }
+                let frame_buffer_id = NonZeroU32::new(frame_buffer_id)
                     .ok_or_else(|| simple_error!("Failed to create frame buffer descriptor"))?;
 
-                context
-                    .get_handlers_registry_mut()
-                    .get_frame_buffers_mapper_mut()
-                    .set_native_descriptor(id, FrameBufferDescriptor::new(opengl_id, None));
+                // Очистка уже созданного при ошибках
+                let on_error = || unsafe {
+                    gl::DeleteFramebuffers(1, &frame_buffer_id.get());
+                };
 
-                Ok(())
-            });
+                // Делаем буфер текущим
+                let mut buffer_bind_guard = FrameBufferBindGuard::try_new(context, frame_buffer_id)
+                    .map_err(|err| {
+                        on_error();
+                        err
+                    })?;
 
-        // Уничтожение буфера при ошибках
-        let drop_frame_buffer = || {
-            render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-                context.ensure_same(context_id)?;
-                context.ensure_current()?;
+                // Этап 2. Создаем и привязываем текстуру
 
-                let maybe_descriptor = context
-                    .get_handlers_registry_mut()
-                    .get_frame_buffers_mapper_mut()
-                    .remove_native_descriptor(id);
-                if let Some(descriptor) = maybe_descriptor {
-                    unsafe {
-                        gl::DeleteRenderbuffers(1, &descriptor.get_opengl_id().get());
-                    }
+                // Создаем дескриптор текстуры в OpenGL
+                let mut texture_id = 0;
+                unsafe {
+                    gl::GenTextures(1, &mut texture_id);
                 }
-                Ok(())
-            })
-        };
+                let texture_id = NonZeroU32::new(texture_id).ok_or_else(|| {
+                    on_error();
+                    simple_error!("Failed to create texture descriptor")
+                })?;
 
-        // 2. Создаем текстуру
-        let texture =
-            FrameBufferTexture::try_new(width, height, render_producer.clone()).map_err(|err| {
-                let _ = drop_frame_buffer();
-                err
-            })?;
-        let texture_id = texture.get_id();
+                // "Затеняем" старый коллбэк очистки при ошибках: теперь будет удаляться еще и созданная текстура
+                let on_error = || unsafe {
+                    gl::DeleteTextures(1, &texture_id.get());
+                    gl::DeleteFramebuffers(1, &frame_buffer_id.get());
+                };
 
-        // 3. Прикрепляем текстуру к буферу
-        let wire_texture_handle = texture.with_bound(
-            move |context: &mut OpenGlContext| -> SimpleResult<()> {
-                context.ensure_same(context_id)?;
-                context.ensure_current()?;
+                // Делаем текстуру текущей (на время выполнения метода)
+                let mut texture_binding_guard = TextureBindingGuard::try_new(
+                    buffer_bind_guard.get_context_mut(),
+                    target.into(),
+                    texture_id,
+                    TextureUnit::UNITS[0],
+                )
+                .map_err(|err| {
+                    on_error();
+                    err
+                })?;
 
-                let buffer_descriptor = context
-                    .get_handlers_registry()
-                    .get_frame_buffers_mapper()
-                    .get_native_descriptor(id)
-                    .ok_or_else(|| simple_error!("Frame buffer {} not initalized", id))?;
+                // Выделяем память на GPU под текстуру
+                unsafe {
+                    gl::TexImage2D(
+                        target as u32,
+                        0,
+                        gl_gpu_format,
+                        gl_width,
+                        gl_height,
+                        0,
+                        gl_app_format,
+                        gl::UNSIGNED_BYTE,
+                        std::ptr::null(),
+                    );
+                }
 
-                let buffer_bind_guard =
-                    FrameBufferBindGuard::try_new(context, buffer_descriptor.get_opengl_id())?;
+                // Настраиваем фильтрацию для текстуры
+                let params_wizard =
+                    BaseTextureParametersWizard::new(texture_binding_guard.get_context(), target);
+                params_wizard
+                    .apply(TextureMagFilter::Nearest)
+                    .map_err(|err| {
+                        on_error();
+                        err
+                    })?;
+                params_wizard
+                    .apply(BaseTextureMinFilter::Nearest)
+                    .map_err(|err| {
+                        on_error();
+                        err
+                    })?;
 
-                let texture_descriptor = buffer_bind_guard
-                    .get_context()
-                    .get_handlers_registry()
-                    .get_textures_mapper()
-                    .get_native_descriptor(texture_id)
-                    .ok_or_else(|| simple_error!("Texture {} not initialized yet", texture_id))?;
-                let texture_opengl_id = texture_descriptor.get_opengl_id().get();
-
+                // Прикрепляем текстуру к буферу кадра
                 unsafe {
                     gl::FramebufferTexture2D(
                         gl::FRAMEBUFFER,
                         gl::COLOR_ATTACHMENT0,
-                        gl::TEXTURE_2D,
-                        texture_opengl_id,
+                        target as u32,
+                        texture_id.get(),
                         0,
                     );
                 }
 
+                // Этап 3. Создаем буфер отрисовки
+
+                // Создаем дескриптор буфера
+                let mut render_buffer_id = 0;
+                unsafe {
+                    gl::GenRenderbuffers(1, &mut render_buffer_id);
+                }
+                let render_buffer_id = NonZeroU32::new(render_buffer_id)
+                    .ok_or_else(|| simple_error!("Failed to create render buffer descriptor"))
+                    .map_err(|err| {
+                        on_error();
+                        err
+                    })?;
+
+                // "Затеняем" старый коллбэк очистки при ошибках: теперь будет удаляться еще и созданный буфер отрисовки
+                let on_error = || unsafe {
+                    gl::DeleteRenderbuffers(1, &render_buffer_id.get());
+                    gl::DeleteTextures(1, &texture_id.get());
+                    gl::DeleteFramebuffers(1, &frame_buffer_id.get());
+                };
+                unsafe {
+                    gl::BindRenderbuffer(gl::RENDERBUFFER, render_buffer_id.get());
+                    gl::RenderbufferStorage(
+                        gl::RENDERBUFFER,
+                        gl::DEPTH24_STENCIL8,
+                        gl_width,
+                        gl_height,
+                    );
+                    gl::FramebufferRenderbuffer(
+                        gl::FRAMEBUFFER,
+                        gl::DEPTH_STENCIL_ATTACHMENT,
+                        gl::RENDERBUFFER,
+                        render_buffer_id.get(),
+                    );
+                }
+
+                // Этап 4: Проверяем, что буфер кадра "собрался" корректно
+                let succeed = unsafe {
+                    gl::CheckFramebufferStatus(gl::FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE
+                };
+                if !succeed {
+                    on_error();
+                    return Err(simple_error!("Failed to build frame buffer"));
+                }
+
+                // Сохраняем дескриптор буфера в реестре
+                texture_binding_guard
+                    .get_context_mut()
+                    .get_handlers_registry_mut()
+                    .get_frame_buffers_mapper_mut()
+                    .set_native_descriptor(
+                        id,
+                        FrameBufferDescriptor::new(frame_buffer_id, render_buffer_id, texture_id),
+                    );
+
                 Ok(())
-            },
-        );
-
-        let render_buffer = RenderBuffer::try_new(render_producer.clone(), width, height, RenderBufferStorageType::Depth24BitStencil8Bit)
-            .map_err(|err| {
-                let _ = drop_frame_buffer();
-                err
-            })?;
-        let wire_render_buffer_handle = render_buffer.with_bound(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-            context.ensure_same(context_id)?;
-            context.ensure_current()?;
-
-            let buffer_descriptor = context
-                .get_handlers_registry()
-                .get_frame_buffers_mapper()
-                .get_native_descriptor(id)
-                .ok_or_else(|| simple_error!("Frame buffer {} not initalized", id))?;
-
-            unsafe {
-                gl::FramebufferRenderbuffer(gl::FRAMEBUFFER, gl::DEPTH_STENCIL_ATTACHMENT, gl::RENDERBUFFER, buffer_descriptor.get_opengl_id().get());
-            }
-
-            Ok(())
-        });
+            });
 
         Ok(Self {
             id,
             width,
             height,
             init_handle,
-            wire_texture_handle,
-            wire_render_buffer_handle,
             render_producer: render_producer.clone(),
         })
     }

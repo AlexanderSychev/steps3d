@@ -18,7 +18,7 @@ pub struct PixelUnpackAlignmentGuard<'guard, 'native> {
     next: i32,
 }
 impl<'guard, 'native> PixelUnpackAlignmentGuard<'guard, 'native> {
-    pub(super) fn try_new(
+    pub(in crate::opengl) fn try_new(
         context: &'guard mut OpenGlContext<'native>,
         next: i32,
     ) -> SimpleResult<Self> {
@@ -84,7 +84,7 @@ pub struct TextureBindingGuard<'guard, 'native> {
 }
 
 impl<'guard, 'native> TextureBindingGuard<'guard, 'native> {
-    pub(super) fn try_new(
+    pub(in crate::opengl) fn try_new(
         context: &'guard mut OpenGlContext<'native>,
         target: TextureTarget,
         next_id: NonZeroU32,

@@ -132,15 +132,23 @@ where
 pub struct FrameBufferDescriptor {
     /// Идентификатор буфера кадра в OpenGL
     #[getset(get_copy = "pub with_prefix")]
-    opengl_id: NonZeroU32,
+    frame_buffer_id: NonZeroU32,
+    /// Идентификатор буфера отрисовки
+    #[getset(get_copy = "pub with_prefix")]
+    render_buffer_id: NonZeroU32,
     /// Идентификатор текстуры, связанной с этим буфером кадра
     #[getset(get_copy = "pub with_prefix", set = "pub with_prefix")]
-    texture_id: Option<TextureId>,
+    texture_id: NonZeroU32,
 }
 impl FrameBufferDescriptor {
-    pub fn new(opengl_id: NonZeroU32, texture_id: Option<TextureId>) -> Self {
+    pub fn new(
+        frame_buffer_id: NonZeroU32,
+        render_buffer_id: NonZeroU32,
+        texture_id: NonZeroU32,
+    ) -> Self {
         Self {
-            opengl_id,
+            frame_buffer_id,
+            render_buffer_id,
             texture_id,
         }
     }
