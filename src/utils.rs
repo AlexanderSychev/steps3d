@@ -25,3 +25,40 @@ impl ExecutionTimer {
         log::info!("Operation \"{}\" finished at {} ms", self.name, millis);
     }
 }
+
+/// Специальная структура очередь, собирающая "откатывающие" функции и выполняющая их в обратном порядке при выходе из области видимости.
+pub struct Rollbacker<'a> {
+    queue: Vec<Box<dyn FnOnce() + 'a>>,
+}
+impl<'a> Rollbacker<'a> {
+    /// Создать откатчик действий
+    pub fn new() -> Self {
+        Self { queue: vec![] }
+    }
+
+    /// Добавить действие в откатчик. Действия выполняются в обратном порядке добавления.
+    pub fn add_step<F>(&mut self, cb: F)
+    where
+        F: FnOnce() + 'a,
+    {
+        self.queue.push(Box::new(cb));
+    }
+
+    /// Явно выполнить все действия и очистить откатчик
+    pub fn rollback(&mut self) {
+        for cb in self.queue.drain(..).rev() {
+            cb();
+        }
+    }
+
+    /// Очистить откатчик без выполнения действий.
+    /// Вызывайте этот метод в конце области видимости, если ничего откатывать не нужно
+    pub fn clear(&mut self) {
+        self.queue.clear();
+    }
+}
+impl Drop for Rollbacker<'_> {
+    fn drop(&mut self) {
+        self.rollback();
+    }
+}

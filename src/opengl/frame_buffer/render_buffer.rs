@@ -1,11 +1,9 @@
 //! Буфер отрисовки
 
+use super::super::binding::Bindable;
 use super::super::context::OpenGlContext;
-use super::super::handles::RenderBufferId;
-use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::typings::impl_gl_enum_traits;
 use simple_error::{SimpleResult, simple_error};
-use std::num::NonZeroU32;
 use strum::FromRepr;
 
 /// Тип внутреннего формата буфера отрисовки
@@ -108,193 +106,30 @@ pub enum RenderBufferStorageType {
 }
 impl_gl_enum_traits!(RenderBufferStorageType);
 
-/// RAII-структура, удерживающая привязку буфера отрисовки, пока она существует
-pub struct RenderBufferBindingGuard<'guard, 'native> {
-    /// Связанный контекст OpenGL
-    context: &'guard mut OpenGlContext<'native>,
-    /// Предыдущий идентификатор привязанного буфера (может быть 0 - это буфер окна)
-    previous_id: u32,
-    /// Следующий идентификатор привязанного буфера
-    next_id: u32,
-}
-impl<'guard, 'native> RenderBufferBindingGuard<'guard, 'native> {
-    /// Создать привязку буфера отрисовки
-    pub(super) fn try_new(
-        context: &'guard mut OpenGlContext<'native>,
-        next_id: NonZeroU32,
-    ) -> SimpleResult<Self> {
-        context.ensure_current()?;
-        let next_id_raw = next_id.get();
+/// "Пустой" тип, реализующий привязку буфера отрисовки
+pub struct RenderBufferBindable;
+impl Bindable for RenderBufferBindable {
+    type BindingValue = u32;
 
-        // Получаем текущий привязанный буфер
-        let mut previous_id = 0;
+    fn get_previous_binding(context: &mut OpenGlContext) -> SimpleResult<Self::BindingValue> {
+        context.ensure_current()?;
+
+        let mut result = 0;
         unsafe {
-            gl::GetIntegerv(gl::RENDERBUFFER_BINDING, &mut previous_id);
+            gl::GetIntegerv(gl::RENDERBUFFER_BINDING, &mut result);
         }
-
-        // Привязываем новый буфер, если он отличается от текущего
-        let previous_id_raw = previous_id as u32;
-        if previous_id_raw != next_id_raw {
-            unsafe {
-                gl::BindRenderbuffer(gl::RENDERBUFFER, next_id_raw);
-            }
-        }
-
-        Ok(Self {
-            context,
-            previous_id: previous_id_raw,
-            next_id: next_id_raw,
-        })
+        u32::try_from(result).map_err(|err| simple_error!(err.to_string()))
     }
 
-    /// Получить связанный контекст OpenGL для чтения
-    pub fn get_context(&self) -> &OpenGlContext<'native> {
-        self.context
-    }
-
-    /// Получить связанный контекст OpenGL для записи
-    pub fn get_context_mut(&mut self) -> &mut OpenGlContext<'native> {
-        self.context
-    }
-}
-impl Drop for RenderBufferBindingGuard<'_, '_> {
-    fn drop(&mut self) {
-        // Возвращаем старый привязанный буфер, если отличается от текущего
-        if self.next_id != self.previous_id {
-            unsafe {
-                gl::BindRenderbuffer(gl::RENDERBUFFER, self.previous_id);
-            }
-        }
-    }
-}
-
-/// Буфер отрисовки
-pub struct RenderBuffer {
-    /// Идентификатор буфера
-    id: RenderBufferId,
-    /// Дескриптор задания инициализации буфера
-    init_handle: RenderTaskHandle<SimpleResult<()>>,
-    /// Отправитель команд рендерера
-    render_producer: RenderQueueCommandProducer,
-}
-impl RenderBuffer {
-    pub fn try_new(
-        render_producer: RenderQueueCommandProducer,
-        width: usize,
-        height: usize,
-        storage_type: RenderBufferStorageType,
-    ) -> SimpleResult<Self> {
-        let id = RenderBufferId::next();
-        let context_id = render_producer.get_context_id();
-
-        let gl_width = i32::try_from(width).map_err(|err| simple_error!(err.to_string()))?;
-        let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
-
-        let init_handle =
-            render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-                context.ensure_same(context_id)?;
-                context.ensure_current()?;
-
-                // Создаем дескриптор буфера
-                let mut opengl_id = 0;
-                unsafe {
-                    gl::GenRenderbuffers(1, &mut opengl_id);
-                }
-                let opengl_id = NonZeroU32::new(opengl_id)
-                    .ok_or_else(|| simple_error!("Failed to create render buffer descriptor"))?;
-
-                // "Shortcut" для удаления буфера при ошибках
-                let drop_buffer = || unsafe {
-                    gl::DeleteRenderbuffers(1, &opengl_id.get());
-                };
-
-                let mut binding =
-                    RenderBufferBindingGuard::try_new(context, opengl_id).map_err(|err| {
-                        drop_buffer();
-                        err
-                    })?;
-                unsafe {
-                    gl::RenderbufferStorage(
-                        gl::RENDERBUFFER,
-                        storage_type as u32,
-                        gl_width,
-                        gl_height,
-                    );
-                }
-
-                binding
-                    .get_context_mut()
-                    .get_handlers_registry_mut()
-                    .get_render_buffers_mapper_mut()
-                    .set_native_descriptor(id, opengl_id);
-
-                Ok(())
-            });
-
-        Ok(Self {
-            id,
-            init_handle,
-            render_producer,
-        })
-    }
-
-    /// Сделать буфер текущим
-    pub fn bind<'guard, 'native>(
-        &self,
-        context: &'guard mut OpenGlContext<'native>,
-    ) -> SimpleResult<RenderBufferBindingGuard<'guard, 'native>> {
-        context.ensure_same(self.render_producer.get_context_id())?;
+    fn bind_value(context: &mut OpenGlContext, binding: Self::BindingValue) -> SimpleResult<()> {
         context.ensure_current()?;
-
-        let opengl_id = context
-            .get_handlers_registry()
-            .get_render_buffers_mapper()
-            .get_native_descriptor(self.id)
-            .ok_or_else(|| simple_error!("Render buffer {} not initialized yet", self.id))?;
-
-        RenderBufferBindingGuard::try_new(context, *opengl_id)
-    }
-
-    /// Выполнить произвольную операцию с привязанным буфером отрисовки в потоке контекста OpenGL
-    pub fn with_bound<R, F>(&self, callback: F) -> RenderTaskHandle<SimpleResult<R>>
-    where
-        R: Send + Sync + 'static,
-        F: FnOnce(&mut OpenGlContext) -> SimpleResult<R> + Send + 'static,
-    {
-        let id = self.id;
-        let init_handle = self.init_handle.clone();
-
-        self.render_producer
-            .publish(move |context: &mut OpenGlContext| -> SimpleResult<R> {
-                Self::try_ensure_initialized(id, init_handle)?;
-
-                let descriptor = context
-                    .get_handlers_registry()
-                    .get_render_buffers_mapper()
-                    .get_native_descriptor_cloned(id)
-                    .ok_or_else(|| simple_error!("Texture #{:?} not initialized yet", id))?;
-
-                let mut binding_guard = RenderBufferBindingGuard::try_new(context, descriptor)?;
-                callback(binding_guard.get_context_mut())
-            })
-    }
-
-    /// Проверить, что буфер инициализирован
-    fn try_ensure_initialized(
-        id: RenderBufferId,
-        init_handle: RenderTaskHandle<SimpleResult<()>>,
-    ) -> SimpleResult<()> {
-        let result = init_handle
-            .try_get()
-            .ok_or_else(|| simple_error!("Render buffer #{:?} is not initialized yet", id))?;
-
-        result
-            .as_ref()
-            .map_err(|err| {
-                simple_error!("Render buffer #{:?} initialization task failed: {err}", id)
-            })?
-            .as_ref()
-            .map_err(|err| simple_error!("Render buffer #{:?} initialization failed: {err}", id))?;
+        unsafe {
+            gl::BindRenderbuffer(gl::RENDERBUFFER, binding);
+        }
         Ok(())
+    }
+
+    fn get_binding_value(&self, _: &OpenGlContext) -> SimpleResult<Self::BindingValue> {
+        Err(simple_error!("Never will be implemented"))
     }
 }

@@ -1,6 +1,5 @@
 //! Текстурирование
 
-mod frame;
 mod guards;
 mod parameter;
 mod pixel_type;
@@ -8,7 +7,6 @@ mod regular;
 mod target;
 mod texture_format;
 
-pub use frame::*;
 pub use guards::*;
 pub use parameter::*;
 pub use pixel_type::*;

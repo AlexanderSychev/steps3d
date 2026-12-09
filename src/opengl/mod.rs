@@ -1,5 +1,6 @@
 //! Различная "обвязка" для OpenGL
 
+mod binding;
 mod blend;
 mod buffer_object;
 mod capability;
