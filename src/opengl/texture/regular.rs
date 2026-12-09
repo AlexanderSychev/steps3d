@@ -28,7 +28,6 @@ pub struct RegularTexture {
     /// Дескриптор инициализации сетки
     init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
-
 impl Drop for RegularTexture {
     // Текстура будет уничтожена, когда связанный контекст станет текущим и обработает команду на уничтожение
     fn drop(&mut self) {

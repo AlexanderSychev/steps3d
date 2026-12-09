@@ -9,6 +9,7 @@ mod target;
 mod texture_format;
 
 pub use frame::*;
+pub use guards::TextureBindingGuard;
 pub use parameter::*;
 pub use pixel_type::*;
 pub use regular::*;

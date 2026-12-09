@@ -3,7 +3,7 @@
 use super::buffer_object::{ElementBufferObject, VertexArrayObject, VertexBufferObject};
 use super::shader::UniformMetadata;
 use super::texture::TextureTarget;
-use getset::{CopyGetters, Getters, MutGetters};
+use getset::{CopyGetters, Getters, MutGetters, Setters};
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -128,17 +128,17 @@ where
 }
 
 /// Дескриптор буфера кадра OpenGL
-#[derive(Debug, Clone, Getters, CopyGetters, PartialEq, Eq)]
+#[derive(Debug, Clone, Getters, CopyGetters, Setters, PartialEq, Eq)]
 pub struct FrameBufferDescriptor {
     /// Идентификатор буфера кадра в OpenGL
     #[getset(get_copy = "pub with_prefix")]
     opengl_id: NonZeroU32,
     /// Идентификатор текстуры, связанной с этим буфером кадра
-    #[getset(get_copy = "pub with_prefix")]
-    texture_id: TextureId,
+    #[getset(get_copy = "pub with_prefix", set = "pub with_prefix")]
+    texture_id: Option<TextureId>,
 }
 impl FrameBufferDescriptor {
-    pub fn new(opengl_id: NonZeroU32, texture_id: TextureId) -> Self {
+    pub fn new(opengl_id: NonZeroU32, texture_id: Option<TextureId>) -> Self {
         Self {
             opengl_id,
             texture_id,
@@ -222,6 +222,8 @@ pub struct HandlersRegistry {
     /// Идентификатор контекста OpenGL
     #[getset(get_copy = "pub with_prefix")]
     context_id: OpenGlContextId,
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    render_buffers_mapper: HandlersMapper<RenderBufferId, NonZeroU32>,
     /// Соответствие между дескрипторами буферов кадра в приложении и в OpenGL
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     frame_buffers_mapper: HandlersMapper<FrameBufferId, FrameBufferDescriptor>,
@@ -231,8 +233,10 @@ pub struct HandlersRegistry {
     /// Соответствие между дескрипторами шейдерных программ в приложении и в OpenGL
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     shader_programs_mapper: HandlersMapper<ShaderProgramId, ShaderProgramDescriptor>,
+    /// Дескрипторы текстур
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     textures_mapper: HandlersMapper<TextureId, TextureDescriptor>,
+    /// Дескрипторы полигональных сеток
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     meshes_mapper: HandlersMapper<OpenGlMeshId, OpenGlMeshDescriptor>,
 }
@@ -241,6 +245,7 @@ impl HandlersRegistry {
     pub(in crate::opengl) fn new(context_id: OpenGlContextId) -> Self {
         Self {
             context_id,
+            render_buffers_mapper: HandlersMapper::new(),
             frame_buffers_mapper: HandlersMapper::new(),
             shaders_mapper: HandlersMapper::new(),
             shader_programs_mapper: HandlersMapper::new(),
