@@ -77,6 +77,10 @@ pub struct FrameBuffer {
     render_producer: RenderQueueCommandProducer,
     /// Дескриптор задания инициализации буфера
     init_handle: RenderTaskHandle<SimpleResult<()>>,
+    /// Дескриптор привязки текстуры к буферу
+    wire_texture_handle: RenderTaskHandle<SimpleResult<()>>,
+    /// Дескриптор привязки буфера отрисовки к буферу
+    wire_render_buffer_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 impl Drop for FrameBuffer {
     fn drop(&mut self) {
@@ -204,7 +208,7 @@ impl FrameBuffer {
                 let _ = drop_frame_buffer();
                 err
             })?;
-        render_buffer.with_bound(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+        let wire_render_buffer_handle = render_buffer.with_bound(move |context: &mut OpenGlContext| -> SimpleResult<()> {
             context.ensure_same(context_id)?;
             context.ensure_current()?;
 
@@ -226,6 +230,8 @@ impl FrameBuffer {
             width,
             height,
             init_handle,
+            wire_texture_handle,
+            wire_render_buffer_handle,
             render_producer: render_producer.clone(),
         })
     }
