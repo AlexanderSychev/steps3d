@@ -9,12 +9,28 @@ pub trait Bindable {
     /// Обычно, это простой `u32`.
     type BindingValue: PartialEq + Copy;
 
+    /// Тип цели привязки (например, `TextureTarget` или `FrameBufferTarget`).
+    /// Должно реализовывать трейт `Default` (значение по-умолчанию).
+    /// Если типа цели нет, используйте тип пустого кортежа `()`.
+    type BindingTarget: Copy + Default;
+
     /// Получить предыщее привязанное значение
-    fn get_previous_binding(context: &mut OpenGlContext) -> SimpleResult<Self::BindingValue>;
+    fn get_previous_binding(
+        context: &mut OpenGlContext,
+        target: Self::BindingTarget,
+    ) -> SimpleResult<Self::BindingValue>;
     /// Привязать объект с заданным значением привязки
-    fn bind_value(context: &mut OpenGlContext, binding: Self::BindingValue) -> SimpleResult<()>;
+    fn bind_value(
+        context: &mut OpenGlContext,
+        binding: Self::BindingValue,
+        target: Self::BindingTarget,
+    ) -> SimpleResult<()>;
     /// Получить значение привязки для экземпляра трейта
-    fn get_binding_value(&self, context: &OpenGlContext) -> SimpleResult<Self::BindingValue>;
+    fn get_binding_value(
+        &self,
+        target: Self::BindingTarget,
+        context: &OpenGlContext,
+    ) -> SimpleResult<Self::BindingValue>;
 }
 
 /// RAII-структура, реализующая в общем виде привязку объекта к контексту OpenGL.
@@ -22,6 +38,8 @@ pub trait Bindable {
 pub struct CommonBindingGuard<'guard, 'native, T: Bindable> {
     /// Связанный контекст OpenGL
     context: &'guard mut OpenGlContext<'native>,
+    /// Цель привязки
+    target: T::BindingTarget,
     /// Предыдущая привязка. При уничтожении guard-а она будет восстановлена.
     previous_binding: T::BindingValue,
     /// Следующая привязка. Будет активна на время существования guard'a
@@ -34,13 +52,15 @@ impl<'guard, 'native, T: Bindable> CommonBindingGuard<'guard, 'native, T> {
     pub fn try_new(
         context: &'guard mut OpenGlContext<'native>,
         next_binding: T::BindingValue,
+        maybe_target: Option<T::BindingTarget>,
     ) -> SimpleResult<Self> {
         context.ensure_current()?;
+        let target = maybe_target.unwrap_or_default();
 
-        let previous_binding = T::get_previous_binding(context)?;
+        let previous_binding = T::get_previous_binding(context, target)?;
         if next_binding != previous_binding {
-            if let Err(bind_error) = T::bind_value(context, next_binding) {
-                if let Err(rollback_error) = T::bind_value(context, previous_binding) {
+            if let Err(bind_error) = T::bind_value(context, next_binding, target) {
+                if let Err(rollback_error) = T::bind_value(context, previous_binding, target) {
                     log::error!("Binding failed: {bind_error}; rollback failed: {rollback_error}");
                 }
                 return Err(bind_error);
@@ -51,6 +71,7 @@ impl<'guard, 'native, T: Bindable> CommonBindingGuard<'guard, 'native, T> {
             context,
             previous_binding,
             next_binding,
+            target,
             _marker: std::marker::PhantomData,
         })
     }
@@ -69,10 +90,11 @@ impl<T: Bindable> Drop for CommonBindingGuard<'_, '_, T> {
     fn drop(&mut self) {
         if self.next_binding != self.previous_binding {
             let previous_binding = self.previous_binding;
+            let target = self.target;
 
             // Откатывать можно только в текущем контексте, иначе поведение станет непредсказуемым
             if self.context.is_current() {
-                match T::bind_value(self.context, previous_binding) {
+                match T::bind_value(self.context, previous_binding, target) {
                     Ok(_) => log::debug!("OpenGL object binding successfully rolled back"),
                     Err(err) => {
                         log::error!("Failed to rollback OpenGL object: {}", err.to_string())
