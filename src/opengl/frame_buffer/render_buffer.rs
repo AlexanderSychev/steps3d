@@ -151,7 +151,7 @@ impl RenderBufferAttachment {
     /// Проверить, что индекс цветовой привязки не превышает лимит GPU
     pub fn validate(&self, context: &OpenGlContext) -> SimpleResult<()> {
         let max_color_attachments = context.get_limits().get_max_color_attachments();
-        if let RenderBufferAttachment::Color { index, .. } = *self {
+        if let Self::Color { index, .. } = *self {
             if index >= max_color_attachments {
                 Err(simple_error!(
                     "Color attachment index is too big: {}. Max allowed index is {}.",
@@ -169,20 +169,20 @@ impl RenderBufferAttachment {
     /// Получить константу OpenGL для типа хранения
     pub fn get_opengl_storage(&self) -> u32 {
         match self {
-            RenderBufferAttachment::Color { storage, .. } => *storage as u32,
-            RenderBufferAttachment::Depth(storage) => *storage as u32,
-            RenderBufferAttachment::Stencil(storage) => *storage as u32,
-            RenderBufferAttachment::DepthStencil(storage) => *storage as u32,
+            Self::Color { storage, .. } => *storage as u32,
+            Self::Depth(storage) => *storage as u32,
+            Self::Stencil(storage) => *storage as u32,
+            Self::DepthStencil(storage) => *storage as u32,
         }
     }
 
     /// Получить константу OpenGL для точки привязки
     pub fn get_opengl_attachment(&self) -> u32 {
         match self {
-            RenderBufferAttachment::Color { index, .. } => gl::COLOR_ATTACHMENT0 + *index,
-            RenderBufferAttachment::Depth(_) => gl::DEPTH_ATTACHMENT,
-            RenderBufferAttachment::Stencil(_) => gl::STENCIL_ATTACHMENT,
-            RenderBufferAttachment::DepthStencil(_) => gl::DEPTH_STENCIL_ATTACHMENT,
+            Self::Color { index, .. } => gl::COLOR_ATTACHMENT0 + *index,
+            Self::Depth(_) => gl::DEPTH_ATTACHMENT,
+            Self::Stencil(_) => gl::STENCIL_ATTACHMENT,
+            Self::DepthStencil(_) => gl::DEPTH_STENCIL_ATTACHMENT,
         }
     }
 }

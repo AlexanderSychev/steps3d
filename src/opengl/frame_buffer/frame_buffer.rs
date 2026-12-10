@@ -27,7 +27,6 @@ pub enum FrameBufferTarget {
     /// Буфер кадра для чтения
     ReadFramebuffer = gl::READ_FRAMEBUFFER,
 }
-impl_gl_enum_traits!(FrameBufferTarget);
 impl FrameBufferTarget {
     /// Получить имя параметра для получения текущей привязки
     fn to_binding_param(&self) -> u32 {
@@ -38,29 +37,158 @@ impl FrameBufferTarget {
     }
 }
 
-/// Правило присоединения к буферу кадра
-#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
-pub enum FrameBufferAttachment {
-    DepthAttachment,
-    StencilAttachment,
-    DepthStencilAttachment,
-    ColorAttachment(u32),
+/// Формат цветовой текстуры буфера кадра
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]
+#[repr(u32)]
+pub enum FrameBufferColorTextureFormat {
+    /// Красный канал в формате нормализованного 8-битного числа
+    Red8Bit = gl::R8,
+    /// Красный и синий каналы в формате нормализованного 8-битных чисел
+    RedGreen8Bit = gl::RG8,
+    /// RGB-цвет в формате нормализованного 8-битных чисел
+    RedGreenBlue8Bit = gl::RGB8,
+    /// 8-битный RGB-цвет с альфа-каналом в формате нормализованного 8-битных чисел
+    #[default]
+    RedGreenBlueAlpha8Bit = gl::RGBA8,
+    /// Красный канал в формате 32-битного числа с плавающей точкой
+    RedFloat = gl::R32F,
+    /// RGB-цвет в формате 32-битных чисел с плавающей точкой
+    RedGreenBlueFloat = gl::RGB32F,
+    /// RGB-цвет с альфа-каналом в формате 32-битных чисел с плавающей точкой
+    RedGreenBlueAlphaFloat = gl::RGBA32F,
 }
-impl FrameBufferAttachment {
-    /// Получить имя параметра OpenGL для присоединения
-    pub fn to_opengl(&self) -> u32 {
-        match self {
-            FrameBufferAttachment::DepthAttachment => gl::DEPTH_ATTACHMENT,
-            FrameBufferAttachment::StencilAttachment => gl::STENCIL_ATTACHMENT,
-            FrameBufferAttachment::DepthStencilAttachment => gl::DEPTH_STENCIL_ATTACHMENT,
-            FrameBufferAttachment::ColorAttachment(index) => gl::COLOR_ATTACHMENT0 + index,
-        }
+impl_gl_enum_traits!(FrameBufferColorTextureFormat);
+
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]
+#[repr(u32)]
+pub enum FrameBufferDepthTextureFormat {
+    /// 16-битный компонент глубины
+    DepthComponent16Bit = gl::DEPTH_COMPONENT16,
+    /// 24-битный компонент глубины
+    #[default]
+    DepthComponent24Bit = gl::DEPTH_COMPONENT24,
+    /// 32-битный компонент глубины
+    DepthComponent32Bit = gl::DEPTH_COMPONENT32,
+    /// Компонент глубины в формате 32-битного числа с плавающей точкой
+    DepthComponentFloat = gl::DEPTH_COMPONENT32F,
+}
+
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]
+#[repr(u32)]
+pub enum FrameBufferStencilTextureFormat {
+    /// 1-битный компонент трафарета
+    StencilIndex1Bit = gl::STENCIL_INDEX1,
+    /// 4-битный компонент трафарета
+    StencilIndex4Bit = gl::STENCIL_INDEX4,
+    /// 8-битный компонент трафарета
+    StencilIndex8Bit = gl::STENCIL_INDEX8,
+    /// 16-битный компонент трафарета
+    #[default]
+    StencilIndex16Bit = gl::STENCIL_INDEX16,
+}
+
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, Default)]
+#[repr(u32)]
+pub enum FrameBufferDepthStencilTextureFormat {
+    /// 24-битный компонент глубины и 8-битный компонент трафарета
+    #[default]
+    Depth24BitStencil8Bit = gl::DEPTH24_STENCIL8,
+    /// 32-битный компонент глубины и 8-битный компонент трафарета
+    Depth32BitStencil8Bit = gl::DEPTH32F_STENCIL8,
+}
+
+impl_gl_enum_traits!(
+    FrameBufferTarget,
+    FrameBufferDepthTextureFormat,
+    FrameBufferStencilTextureFormat,
+    FrameBufferDepthStencilTextureFormat,
+);
+
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
+pub enum FrameBufferTextureAttachment {
+    Color {
+        index: u32,
+        format: FrameBufferColorTextureFormat,
+    },
+    Depth(FrameBufferDepthTextureFormat),
+    Stencil(FrameBufferStencilTextureFormat),
+    DepthStencil(FrameBufferDepthStencilTextureFormat),
+}
+
+/// Параметры `glTexImage2D`, соответствующие формату текстуры framebuffer.
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
+pub struct FrameBufferTextureImageParameters {
+    /// Sized internal format (параметр `internalformat`).
+    pub internal_format: i32,
+    /// Формат исходных данных (параметр `format`).
+    pub format: u32,
+    /// Тип исходных данных (параметр `type`).
+    pub data_type: u32,
+}
+
+impl FrameBufferTextureAttachment {
+    /// Получить совместимые параметры `glTexImage2D` для выбранного хранилища.
+    pub fn get_opengl_image_parameters(&self) -> SimpleResult<FrameBufferTextureImageParameters> {
+        let (internal_format, format, data_type) = match self {
+            Self::Color {
+                format: storage, ..
+            } => {
+                let (format, data_type) = match storage {
+                    FrameBufferColorTextureFormat::Red8Bit => (gl::RED, gl::UNSIGNED_BYTE),
+                    FrameBufferColorTextureFormat::RedGreen8Bit => (gl::RG, gl::UNSIGNED_BYTE),
+                    FrameBufferColorTextureFormat::RedGreenBlue8Bit => (gl::RGB, gl::UNSIGNED_BYTE),
+                    FrameBufferColorTextureFormat::RedGreenBlueAlpha8Bit => {
+                        (gl::RGBA, gl::UNSIGNED_BYTE)
+                    }
+                    FrameBufferColorTextureFormat::RedFloat => (gl::RED, gl::FLOAT),
+                    FrameBufferColorTextureFormat::RedGreenBlueFloat => (gl::RGB, gl::FLOAT),
+                    FrameBufferColorTextureFormat::RedGreenBlueAlphaFloat => (gl::RGBA, gl::FLOAT),
+                };
+                (*storage as u32, format, data_type)
+            }
+            Self::Depth(storage) => {
+                let data_type = match storage {
+                    FrameBufferDepthTextureFormat::DepthComponent16Bit => gl::UNSIGNED_SHORT,
+                    FrameBufferDepthTextureFormat::DepthComponent24Bit
+                    | FrameBufferDepthTextureFormat::DepthComponent32Bit => gl::UNSIGNED_INT,
+                    FrameBufferDepthTextureFormat::DepthComponentFloat => gl::FLOAT,
+                };
+                (*storage as u32, gl::DEPTH_COMPONENT, data_type)
+            }
+            Self::Stencil(storage) => {
+                let data_type = match storage {
+                    FrameBufferStencilTextureFormat::StencilIndex1Bit
+                    | FrameBufferStencilTextureFormat::StencilIndex4Bit
+                    | FrameBufferStencilTextureFormat::StencilIndex8Bit => gl::UNSIGNED_BYTE,
+                    FrameBufferStencilTextureFormat::StencilIndex16Bit => gl::UNSIGNED_SHORT,
+                };
+                (*storage as u32, gl::STENCIL_INDEX, data_type)
+            }
+            Self::DepthStencil(storage) => {
+                let data_type = match storage {
+                    FrameBufferDepthStencilTextureFormat::Depth24BitStencil8Bit => {
+                        gl::UNSIGNED_INT_24_8
+                    }
+                    FrameBufferDepthStencilTextureFormat::Depth32BitStencil8Bit => {
+                        gl::FLOAT_32_UNSIGNED_INT_24_8_REV
+                    }
+                };
+                (*storage as u32, gl::DEPTH_STENCIL, data_type)
+            }
+        };
+
+        Ok(FrameBufferTextureImageParameters {
+            internal_format: i32::try_from(internal_format)
+                .map_err(|err| simple_error!(err.to_string()))?,
+            format,
+            data_type,
+        })
     }
 
     /// Проверить, что индекс цветовой привязки не превышает лимит GPU
     pub fn validate(&self, context: &OpenGlContext) -> SimpleResult<()> {
         let max_color_attachments = context.get_limits().get_max_color_attachments();
-        if let FrameBufferAttachment::ColorAttachment(index) = *self {
+        if let Self::Color { index, .. } = *self {
             if index >= max_color_attachments {
                 Err(simple_error!(
                     "Color attachment index is too big: {}. Max allowed index is {}.",
@@ -74,10 +202,23 @@ impl FrameBufferAttachment {
             Ok(())
         }
     }
+
+    /// Получить константу OpenGL для точки привязки
+    pub fn get_opengl_attachment(&self) -> u32 {
+        match self {
+            Self::Color { index, .. } => gl::COLOR_ATTACHMENT0 + *index,
+            Self::Depth(_) => gl::DEPTH_ATTACHMENT,
+            Self::Stencil(_) => gl::STENCIL_ATTACHMENT,
+            Self::DepthStencil(_) => gl::DEPTH_STENCIL_ATTACHMENT,
+        }
+    }
 }
-impl Default for FrameBufferAttachment {
+impl Default for FrameBufferTextureAttachment {
     fn default() -> Self {
-        FrameBufferAttachment::ColorAttachment(0)
+        Self::Color {
+            index: 0,
+            format: FrameBufferColorTextureFormat::default(),
+        }
     }
 }
 
@@ -85,7 +226,7 @@ impl Default for FrameBufferAttachment {
 #[derive(Debug, Clone, Copy)]
 pub struct FrameBufferConfig {
     /// Правило присоединения к буферу кадра
-    pub frame_attachment: FrameBufferAttachment,
+    pub frame_attachment: FrameBufferTextureAttachment,
     /// Тип используемого буфера отрисовки
     pub render_buffer_attachment: RenderBufferAttachment,
 }
@@ -275,10 +416,8 @@ impl FrameBuffer {
         let gl_width = i32::try_from(width).map_err(|err| simple_error!(err.to_string()))?;
         let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
 
-        // Форматы текстуры
-        let gl_gpu_format =
-            i32::try_from(gl::RGBA8).map_err(|err| simple_error!(err.to_string()))?;
-        let gl_app_format = gl::RGBA;
+        // Параметры формата текстуры
+        let texture_image_parameters = config.frame_attachment.get_opengl_image_parameters()?;
 
         let frame_buffer_target = FrameBufferTarget::DrawFramebuffer;
         let texture_target = MipmappedTextureTarget::Texture2d;
@@ -365,12 +504,12 @@ impl FrameBuffer {
                     gl::TexImage2D(
                         texture_target as u32,
                         0,
-                        gl_gpu_format,
+                        texture_image_parameters.internal_format,
                         gl_width,
                         gl_height,
                         0,
-                        gl_app_format,
-                        gl::UNSIGNED_BYTE,
+                        texture_image_parameters.format,
+                        texture_image_parameters.data_type,
                         std::ptr::null(),
                     );
                 }
@@ -387,7 +526,7 @@ impl FrameBuffer {
                 unsafe {
                     gl::FramebufferTexture2D(
                         frame_buffer_target as u32,
-                        config.frame_attachment.to_opengl(),
+                        config.frame_attachment.get_opengl_attachment(),
                         texture_target as u32,
                         texture_id.get(),
                         0,
