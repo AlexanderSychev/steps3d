@@ -117,18 +117,18 @@ pub enum FrameBufferTextureAttachment {
 
 /// Параметры `glTexImage2D`, соответствующие формату текстуры framebuffer.
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
-pub struct FrameBufferTextureImageParameters {
+struct FrameBufferTextureImageParameters {
     /// Sized internal format (параметр `internalformat`).
-    pub internal_format: i32,
+    internal_format: i32,
     /// Формат исходных данных (параметр `format`).
-    pub format: u32,
+    format: u32,
     /// Тип исходных данных (параметр `type`).
-    pub data_type: u32,
+    data_type: u32,
 }
 
 impl FrameBufferTextureAttachment {
     /// Получить совместимые параметры `glTexImage2D` для выбранного хранилища.
-    pub fn get_opengl_image_parameters(&self) -> SimpleResult<FrameBufferTextureImageParameters> {
+    fn get_opengl_image_parameters(&self) -> SimpleResult<FrameBufferTextureImageParameters> {
         let (internal_format, format, data_type) = match self {
             Self::Color {
                 format: storage, ..
@@ -241,6 +241,56 @@ impl Default for FrameBufferConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttachmentPoint {
+    Color(u32),
+    Depth,
+    Stencil,
+}
+
+fn texture_attachment_points(
+    attachment: FrameBufferTextureAttachment,
+) -> [Option<AttachmentPoint>; 2] {
+    match attachment {
+        FrameBufferTextureAttachment::Color { index, .. } => {
+            [Some(AttachmentPoint::Color(index)), None]
+        }
+        FrameBufferTextureAttachment::Depth(_) => [Some(AttachmentPoint::Depth), None],
+        FrameBufferTextureAttachment::Stencil(_) => [Some(AttachmentPoint::Stencil), None],
+        FrameBufferTextureAttachment::DepthStencil(_) => {
+            [Some(AttachmentPoint::Depth), Some(AttachmentPoint::Stencil)]
+        }
+    }
+}
+
+fn render_buffer_attachment_points(
+    attachment: RenderBufferAttachment,
+) -> [Option<AttachmentPoint>; 2] {
+    match attachment {
+        RenderBufferAttachment::Color { index, .. } => [Some(AttachmentPoint::Color(index)), None],
+        RenderBufferAttachment::Depth(_) => [Some(AttachmentPoint::Depth), None],
+        RenderBufferAttachment::Stencil(_) => [Some(AttachmentPoint::Stencil), None],
+        RenderBufferAttachment::DepthStencil(_) => {
+            [Some(AttachmentPoint::Depth), Some(AttachmentPoint::Stencil)]
+        }
+    }
+}
+
+fn attachments_overlap(
+    frame_attachment: FrameBufferTextureAttachment,
+    render_buffer_attachment: RenderBufferAttachment,
+) -> bool {
+    let texture_points = texture_attachment_points(frame_attachment);
+    let render_buffer_points = render_buffer_attachment_points(render_buffer_attachment);
+
+    texture_points.iter().flatten().any(|texture_point| {
+        render_buffer_points
+            .iter()
+            .flatten()
+            .any(|render_buffer_point| texture_point == render_buffer_point)
+    })
+}
+
 /// Буфер кадра
 pub struct FrameBuffer {
     /// Идентификатор буфера кадра
@@ -336,7 +386,16 @@ impl FrameBuffer {
         height: usize,
         maybe_options: Option<FrameBufferConfig>,
     ) -> SimpleResult<Self> {
-        let config: FrameBufferConfig = maybe_options.unwrap_or_default().into();
+        let config: FrameBufferConfig = maybe_options.unwrap_or_default();
+        if attachments_overlap(config.frame_attachment, config.render_buffer_attachment) {
+            return Err(simple_error!(
+                "Frame buffer texture and renderbuffer attachments overlap"
+            ));
+        }
+
+        if width == 0 || height == 0 {
+            return Err(simple_error!("Frame buffer width and height must be greater than zero"));
+        }
 
         let id = FrameBufferId::next();
         let init_handle = Self::schedule_init(id, render_producer.clone(), width, height, config)?;
@@ -355,6 +414,10 @@ impl FrameBuffer {
     pub fn resize(&mut self, width: usize, height: usize) -> SimpleResult<()> {
         // Если размеры не поменялись, то ничего делать не надо
         if self.width == width && self.height == height {
+            return Ok(());
+        }
+        // Нулевые размеры при смене размера кадра могу возникнуть при сворачивании окна, тоже ничего не делаем.
+        if width == 0 || height == 0 {
             return Ok(());
         }
 
@@ -572,13 +635,29 @@ impl FrameBuffer {
                 }
 
                 // Этап 4: Проверяем, что буфер кадра "собрался" корректно
-                let succeed = unsafe {
-                    gl::CheckFramebufferStatus(frame_buffer_target as u32)
-                        == gl::FRAMEBUFFER_COMPLETE
-                };
-                if !succeed {
-                    return Err(simple_error!("Failed to build frame buffer"));
-                }
+                {
+                    let status = unsafe {
+                        gl::CheckFramebufferStatus(frame_buffer_target as u32)
+                    };
+                    if status != gl::FRAMEBUFFER_COMPLETE {
+                        let head = format!("Frame buffer error {:#x}", status);
+                        let tail = format!("Frame buffer attachment: {:?}. Render buffer attachment: {:?}", config.frame_attachment, config.render_buffer_attachment);
+                        let str_status = match status {
+                            gl::FRAMEBUFFER_UNDEFINED => "undefined buffer",
+                            gl::FRAMEBUFFER_INCOMPLETE_ATTACHMENT => "incomplete frame buffer attachment",
+                            gl::FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT => "missing attachment",
+                            gl::FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER => "incomplete draw buffer",
+                            gl::FRAMEBUFFER_INCOMPLETE_READ_BUFFER => "incomplete read buffer",
+                            gl::FRAMEBUFFER_INCOMPLETE_MULTISAMPLE => "incomplete multisample",
+                            gl::FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS => "incomplete layer targets",
+                            gl::FRAMEBUFFER_UNSUPPORTED => "unsupported",
+                            _ => "unknown"
+                        };
+                        Err(simple_error!("{}: {}. {}", head, str_status, tail))
+                    } else {
+                        Ok(())
+                    }
+                }?;
 
                 let registry = render_buffer_binding
                     .get_context_mut()
@@ -610,5 +689,106 @@ impl FrameBuffer {
                 Ok(())
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texture_color(index: u32) -> FrameBufferTextureAttachment {
+        FrameBufferTextureAttachment::Color {
+            index,
+            format: FrameBufferColorTextureFormat::default(),
+        }
+    }
+
+    fn renderbuffer_color(index: u32) -> RenderBufferAttachment {
+        RenderBufferAttachment::Color {
+            index,
+            storage: super::super::render_buffer::RenderBufferColorStorageType::default(),
+        }
+    }
+
+    #[test]
+    fn attachments_overlap_for_same_color_index_only() {
+        assert!(attachments_overlap(texture_color(0), renderbuffer_color(0)));
+        assert!(!attachments_overlap(
+            texture_color(0),
+            renderbuffer_color(1)
+        ));
+    }
+
+    #[test]
+    fn depth_and_stencil_points_are_independent() {
+        assert!(attachments_overlap(
+            FrameBufferTextureAttachment::Depth(FrameBufferDepthTextureFormat::default()),
+            RenderBufferAttachment::Depth(RenderBufferDepthStorageType::default()),
+        ));
+        assert!(attachments_overlap(
+            FrameBufferTextureAttachment::Stencil(FrameBufferStencilTextureFormat::default()),
+            RenderBufferAttachment::Stencil(
+                super::super::render_buffer::RenderBufferStencilStorageType::default(),
+            ),
+        ));
+        assert!(!attachments_overlap(
+            FrameBufferTextureAttachment::Depth(FrameBufferDepthTextureFormat::default()),
+            RenderBufferAttachment::Stencil(
+                super::super::render_buffer::RenderBufferStencilStorageType::default(),
+            ),
+        ));
+        assert!(!attachments_overlap(
+            FrameBufferTextureAttachment::Stencil(FrameBufferStencilTextureFormat::default()),
+            RenderBufferAttachment::Depth(RenderBufferDepthStorageType::default()),
+        ));
+    }
+
+    #[test]
+    fn depth_stencil_attachment_overlaps_both_component_points() {
+        let combined_texture = FrameBufferTextureAttachment::DepthStencil(
+            FrameBufferDepthStencilTextureFormat::default(),
+        );
+        assert!(attachments_overlap(
+            combined_texture,
+            RenderBufferAttachment::Depth(RenderBufferDepthStorageType::default()),
+        ));
+        assert!(attachments_overlap(
+            combined_texture,
+            RenderBufferAttachment::Stencil(
+                super::super::render_buffer::RenderBufferStencilStorageType::default(),
+            ),
+        ));
+        assert!(attachments_overlap(
+            combined_texture,
+            RenderBufferAttachment::DepthStencil(
+                super::super::render_buffer::RenderBufferDepthStencilStorageType::default(),
+            ),
+        ));
+
+        let combined_renderbuffer = RenderBufferAttachment::DepthStencil(
+            super::super::render_buffer::RenderBufferDepthStencilStorageType::default(),
+        );
+        assert!(attachments_overlap(
+            FrameBufferTextureAttachment::Depth(FrameBufferDepthTextureFormat::default()),
+            combined_renderbuffer,
+        ));
+        assert!(attachments_overlap(
+            FrameBufferTextureAttachment::Stencil(FrameBufferStencilTextureFormat::default()),
+            combined_renderbuffer,
+        ));
+    }
+
+    #[test]
+    fn color_attachment_does_not_overlap_depth_or_stencil() {
+        assert!(!attachments_overlap(
+            texture_color(0),
+            RenderBufferAttachment::Depth(RenderBufferDepthStorageType::default()),
+        ));
+        assert!(!attachments_overlap(
+            texture_color(0),
+            RenderBufferAttachment::Stencil(
+                super::super::render_buffer::RenderBufferStencilStorageType::default(),
+            ),
+        ));
     }
 }
