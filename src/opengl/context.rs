@@ -133,7 +133,7 @@ impl<'native> OpenGlContext<'native> {
         debug!("Capabilities manager initialized.");
 
         debug!("Init viewport manager...");
-        let viewport_manager = ViewportManager::from_current_context();
+        let viewport_manager = ViewportManager::try_from_current_context()?;
         debug!(
             "Viewport manager initialized ({}x{} at {}, {}).",
             viewport_manager.get_width(),
