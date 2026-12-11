@@ -7,6 +7,7 @@ use super::shader_object::Shader;
 use super::uniform::{UniformData, UniformMetadata};
 use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
+use crate::utils::Rollbacker;
 
 /// Управляющая структура для шейдерных программ контекста OpenGL.
 #[derive(Debug)]
@@ -218,9 +219,10 @@ impl ShaderProgram {
                     .ok_or_else(|| simple_error!("Failed to create shader program"))?;
 
                 // "Shortcut" для удаления программы при ошибках
-                let drop_program = move || unsafe {
+                let mut rollbacker = Rollbacker::new();
+                rollbacker.add_step(move || unsafe {
                     gl::DeleteProgram(opengl_id.get());
-                };
+                });
 
                 let attach_shader = |shader_id: &ShaderId| -> SimpleResult<()> {
                     let maybe_shader_opengl_id = context
@@ -241,14 +243,8 @@ impl ShaderProgram {
 
                 // Добавляем шейдеры в программу
                 for (shader_id, init_handle) in &shaders_ids {
-                    Shader::try_ensure_initialized(shader_id, init_handle).map_err(|err| {
-                        drop_program();
-                        err
-                    })?;
-                    attach_shader(shader_id).map_err(|err| {
-                        drop_program();
-                        err
-                    })?;
+                    Shader::try_ensure_initialized(shader_id, init_handle)?;
+                    attach_shader(shader_id)?;
                 }
 
                 // Линкуем программу
@@ -265,14 +261,12 @@ impl ShaderProgram {
                         gl::GetProgramiv(opengl_id.get(), gl::INFO_LOG_LENGTH, &mut log_length);
                     }
                     let log_capacity = usize::try_from(log_length).map_err(|err| {
-                        drop_program();
                         simple_error!(
                             "Invalid shader program info log length: {}",
                             err.to_string()
                         )
                     })?;
                     if log_capacity == 0 {
-                        drop_program();
                         return Err(simple_error!(
                             "Failed to link shader program for unknown reason"
                         ));
@@ -289,14 +283,11 @@ impl ShaderProgram {
                         );
                     }
                     let written_length = usize::try_from(written_length)
-                        .map_err(|_| {
-                            drop_program();
-                            simple_error!("Invalid written shader program info log length")
+                        .map_err(|err| {
+                            simple_error!("Invalid written shader program info log length: {}", err.to_string())
                         })?
                         .min(log.len());
                     let log = String::from_utf8_lossy(&log[..written_length]).into_owned();
-
-                    drop_program();
 
                     return Err(simple_error!(log));
                 }
@@ -315,23 +306,21 @@ impl ShaderProgram {
                 }
 
                 // Собираем кэш локаций всех активных uniform-переменных
-                let maybe_uniform_metadata = UniformMetadata::get_for_program(opengl_id);
-                match maybe_uniform_metadata {
-                    Ok(uniform_metadata) => {
-                        context
-                            .get_handlers_registry_mut()
-                            .get_shader_programs_mapper_mut()
-                            .set_native_descriptor(
-                                id,
-                                ShaderProgramDescriptor::new(opengl_id, uniform_metadata),
-                            );
-                        Ok(())
-                    }
-                    Err(err) => {
-                        drop_program();
-                        Err(err)
-                    }
-                }
+                let uniform_metadata = UniformMetadata::get_for_program(opengl_id)?;
+
+                // Записываем дескриптор в реестр контекста
+                context
+                    .get_handlers_registry_mut()
+                    .get_shader_programs_mapper_mut()
+                    .set_native_descriptor(
+                        id,
+                        ShaderProgramDescriptor::new(opengl_id, uniform_metadata),
+                    );
+
+                // Шейдерная программа успешно создалась, ничего откатывать не нужно
+                rollbacker.clear();
+
+                Ok(())
             });
 
         Ok(Self {

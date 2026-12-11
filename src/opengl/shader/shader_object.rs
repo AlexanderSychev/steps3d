@@ -4,6 +4,7 @@ use super::super::context::OpenGlContext;
 use super::super::handles::OpenGlContextId;
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::typings::impl_gl_enum_traits;
+use crate::utils::Rollbacker;
 use crate::opengl::ShaderId;
 use simple_error::{SimpleResult, simple_error};
 use std::fs::read_to_string;
@@ -68,8 +69,10 @@ impl Shader {
                 let opengl_id = NonZeroU32::new(opengl_id)
                     .ok_or_else(|| simple_error!("Failed to create shader"))?;
 
+                let mut rollbacker = Rollbacker::new();
+
                 // "Shortcut" для удаления шейдера при ошибках
-                let drop_shader = || unsafe { gl::DeleteShader(opengl_id.get()) };
+                rollbacker.add_step(move || unsafe { gl::DeleteShader(opengl_id.get()) });
 
                 // Загружаем исходный код
                 let source_ptr = source.as_ptr().cast::<gl::types::GLchar>();
@@ -90,12 +93,9 @@ impl Shader {
                     unsafe {
                         gl::GetShaderiv(opengl_id.get(), gl::INFO_LOG_LENGTH, &mut log_length);
                     }
-                    let log_capacity = usize::try_from(log_length).map_err(|_| {
-                        drop_shader();
-                        simple_error!("Invalid shader info log length: {log_length}")
-                    })?;
+                    let log_capacity = usize::try_from(log_length)
+                        .map_err(|err| simple_error!("Invalid shader info log length: {}. {}", log_length, err.to_string()))?;
                     if log_capacity == 0 {
-                        drop_shader();
                         return Err(simple_error!("Failed to compile shader for unknown reason"));
                     }
 
@@ -111,14 +111,9 @@ impl Shader {
                     }
 
                     let written_length = usize::try_from(written_length)
-                        .map_err(|_| {
-                            drop_shader();
-                            simple_error!("Invalid written shader info log length")
-                        })?
+                        .map_err(|err| simple_error!("Invalid written shader info log length: {}", err.to_string()))?
                         .min(log.len());
                     let log = String::from_utf8_lossy(&log[..written_length]).into_owned();
-
-                    drop_shader();
 
                     return Err(simple_error!(log));
                 }
@@ -128,6 +123,8 @@ impl Shader {
                     .get_handlers_registry_mut()
                     .get_shaders_mapper_mut()
                     .set_native_descriptor(id, opengl_id);
+
+                rollbacker.clear();
 
                 Ok(())
             });

@@ -13,6 +13,7 @@ use super::target::{MipmappedTextureTarget, TextureUnit};
 use crate::graphics::{MipMappedTexture, Picture};
 use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
+use crate::utils::Rollbacker;
 
 /// "Обычная" текстура: реализуется простой алгоритм загрузки в OpenGL
 #[derive(Debug)]
@@ -136,8 +137,8 @@ impl RegularTexture {
                 let opengl_id = NonZeroU32::new(opengl_id)
                     .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
 
-                // "Shortcut" для удаления текстуры при ошибках
-                let drop_texture = || unsafe { gl::DeleteTextures(1, &opengl_id.get()) };
+                let mut rollbacker = Rollbacker::new();
+                rollbacker.add_step(move || unsafe { gl::DeleteTextures(1, &opengl_id.get()) });
 
                 // Делаем текстуру текущей (на время выполнения метода)
                 let mut binding_guard = TextureBindingGuard::try_new(
@@ -145,17 +146,10 @@ impl RegularTexture {
                     target.into(),
                     opengl_id,
                     TextureUnit::UNITS[0],
-                )
-                .map_err(|err| {
-                    drop_texture();
-                    err
-                })?;
+                )?;
 
                 // Конвертируем пиксели в "сырой" набор байт
-                let pixels: &[u8] = bytemuck::try_cast_slice(&flipped_pixels).map_err(|err| {
-                    drop_texture();
-                    simple_error!(err.to_string())
-                })?;
+                let pixels: &[u8] = bytemuck::try_cast_slice(&flipped_pixels).map_err(|err| simple_error!(err.to_string()))?;
 
                 // Загружаем пиксели в текстуру
                 unsafe {
@@ -176,20 +170,13 @@ impl RegularTexture {
                 configure(&BaseTextureParametersWizard::new(
                     binding_guard.get_context(),
                     target,
-                ))
-                .map_err(|err| {
-                    drop_texture();
-                    err
-                })?;
+                ))?;
 
                 // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
                 // то дескриптор текстуры должен автоматически удалиться
                 {
                     let errors_manager = binding_guard.get_context().get_errors_manager();
-                    errors_manager.check_errors().map_err(|err| {
-                        drop_texture();
-                        err
-                    })
+                    errors_manager.check_errors()
                 }?;
 
                 binding_guard
@@ -197,6 +184,8 @@ impl RegularTexture {
                     .get_handlers_registry_mut()
                     .get_textures_mapper_mut()
                     .set_native_descriptor(id, TextureDescriptor::new(opengl_id, target.into()));
+
+                rollbacker.clear();
 
                 Ok(())
             });
@@ -306,8 +295,8 @@ impl RegularTexture {
                 let opengl_id = NonZeroU32::new(opengl_id)
                     .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
 
-                // "Shortcut" для удаления текстуры при ошибках
-                let drop_texture = || unsafe { gl::DeleteTextures(1, &opengl_id.get()) };
+                let mut rollbacker = Rollbacker::new();
+                rollbacker.add_step(move || unsafe { gl::DeleteTextures(1, &opengl_id.get()) });
 
                 // Делаем текстуру текущей (на время выполнения метода)
                 let mut binding_guard = TextureBindingGuard::try_new(
@@ -315,11 +304,7 @@ impl RegularTexture {
                     target.into(),
                     opengl_id,
                     TextureUnit::UNITS[0],
-                )
-                .map_err(|err| {
-                    drop_texture();
-                    err
-                })?;
+                )?;
 
                 // Загружаем пиксели в текстуру
                 let (mut level_width, mut level_height) = (gl_width, gl_height);
@@ -346,20 +331,13 @@ impl RegularTexture {
                 configure(&MipmappedTextureParametersWizard::new(
                     binding_guard.get_context(),
                     target,
-                ))
-                .map_err(|err| {
-                    drop_texture();
-                    err
-                })?;
+                ))?;
 
                 // Проверяем на ошибки OpenGL: если при загрузке произошли ошибки,
                 // то дескриптор текстуры должен автоматически удалиться
                 {
                     let errors_manager = binding_guard.get_context().get_errors_manager();
-                    errors_manager.check_errors().map_err(|err| {
-                        drop_texture();
-                        err
-                    })
+                    errors_manager.check_errors()
                 }?;
 
                 binding_guard
@@ -367,6 +345,8 @@ impl RegularTexture {
                     .get_handlers_registry_mut()
                     .get_textures_mapper_mut()
                     .set_native_descriptor(id, TextureDescriptor::new(opengl_id, target.into()));
+
+                rollbacker.clear();
 
                 Ok(())
             });

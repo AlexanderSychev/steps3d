@@ -2,13 +2,11 @@
 
 use super::super::context::OpenGlContext;
 use super::super::limits::Limits;
-use super::super::queue::RenderQueueCommandProducer;
 use super::super::typings::{gl_enum_to_i32, impl_gl_enum_traits};
 use super::target::{SupportsMipmaps, SupportsTextureParameters, TextureTarget};
 use palette::{LinSrgba, Srgba};
 use simple_error::{SimpleError, SimpleResult, simple_error};
 use std::collections::HashMap;
-use std::num::NonZeroU32;
 use strum::FromRepr;
 
 /// Макрос, реализующий передачу перечисляемого целого значения в OpenGL.
