@@ -8,8 +8,9 @@ use super::log::DebugLogSeverity;
 use super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::scene_cache::OpenGlSceneCache;
 use super::shader::GpuLight;
-use super::shader::{Shader, ShaderProgram, ShaderType};
+use super::shader::{Shader, ShaderProgram, ShaderType, ProgramBindGuard};
 use super::texture::TextureUnit;
+use super::viewport::ViewportRect;
 use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
 use glam::{Mat3, Mat4, Vec3};
 use palette::{LinSrgba, Srgba};
@@ -24,12 +25,23 @@ struct RenderItemSnapshot {
     texture_id: Option<TextureId>,
     /// Модельная матрица
     model: Mat4,
-    /// Матрица "модель-вид-проекция"
-    model_view_projection: Mat4,
     /// Нормальная матрица (для преобразования нормалей)
     normal_matrix: Mat3,
     /// Цвет материала (базовый цвет)
     base_color: Srgba<u8>,
+    /// Признак зеркального отображения по оси X
+    mirror: bool,
+}
+
+struct ScenePass {
+    /// Матрица "вид-проекция"
+    view_projection: Mat4,
+    /// Размеры области просмотра
+    viewport: ViewportRect,
+    /// Флаг отражения
+    include_mirrors: bool,
+    /// Флаг очистки
+    clear: bool,
 }
 
 /// Настройки рендеринга
@@ -54,7 +66,9 @@ pub struct RenderPipeline {
     /// Отправитель команд в OpenGL
     render_producer: RenderQueueCommandProducer,
     /// Главная шейдерная программа
-    shader_program: ShaderProgram,
+    main_shader_program: ShaderProgram,
+    /// Шейдер зеркала
+    mirror_shader_program: ShaderProgram,
     /// Кэш сцены
     scene_cache: Arc<Mutex<OpenGlSceneCache>>,
     /// Потокобезопасные настройки рендера
@@ -119,8 +133,8 @@ impl RenderPipeline {
                 Ok(())
             });
 
-        // 2. Компилируем и линкуем шейдерную программу
-        let shader_program = {
+        // Главный шейдер
+        let main_shader_program = {
             let vertex = Shader::try_new_from_file(
                 render_producer.clone(),
                 ShaderType::VertexShader,
@@ -134,6 +148,21 @@ impl RenderPipeline {
             ShaderProgram::try_new(render_producer.clone(), &[vertex, fragment])?
         };
 
+        // Зеркальный шейдер
+        let mirror_shader_program = {
+            let vertex = Shader::try_new_from_file(
+                render_producer.clone(),
+                ShaderType::VertexShader,
+                "./resources/shaders/mirror/vertex.glsl",
+            )?;
+            let fragment = Shader::try_new_from_file(
+                render_producer.clone(),
+                ShaderType::FragmentShader,
+                "./resources/shaders/mirror/fragment.glsl",
+            )?;
+            ShaderProgram::try_new(render_producer.clone(), &[vertex, fragment])?
+        };
+
         // 3. Создаём кэш ресурсов сцены
         let scene_cache = Arc::new(Mutex::new(OpenGlSceneCache::try_new(
             render_producer.clone(),
@@ -142,7 +171,8 @@ impl RenderPipeline {
         Ok(Self {
             init_handle,
             render_producer,
-            shader_program,
+            main_shader_program,
+            mirror_shader_program,
             scene_cache,
             settings: RwLock::new(RenderSettings::default()),
             default_material: Material::default(),
@@ -235,16 +265,15 @@ impl RenderPipeline {
                 let material = mat_id
                     .and_then(|id| scene.get_material(id))
                     .unwrap_or(&self.default_material);
-                let mvp = view_projection * model;
                 let normal_matrix = Mat3::from_mat4(model).inverse().transpose();
 
                 RenderItemSnapshot {
                     mesh_id,
                     texture_id: material.diffuse_texture,
                     model,
-                    model_view_projection: mvp,
                     normal_matrix,
                     base_color: material.base_color,
+                    mirror: material.mirror,
                 }
             })
             .collect();
@@ -254,7 +283,7 @@ impl RenderPipeline {
 
         // Ставим весь проход кадра в очередь как единую команду
         let handle = self
-            .shader_program
+            .main_shader_program
             .with_bound(move |shader_guard| -> SimpleResult<()> {
                 // 1. Очищаем буферы цвета и глубины перед отрисовкой
                 shader_guard
@@ -280,9 +309,10 @@ impl RenderPipeline {
                         continue;
                     };
 
+                    let mvp = view_projection * item.model;
                     shader_guard.set_uniform("model", &item.model)?;
                     shader_guard
-                        .set_uniform("model_view_projection", &item.model_view_projection)?;
+                        .set_uniform("model_view_projection", &mvp)?;
                     shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
                     shader_guard.set_uniform("object_color", &item.base_color)?;
 
@@ -300,8 +330,16 @@ impl RenderPipeline {
     fn get_core_init_status(&self) -> GpuInitStatus {
         GpuInitStatus::aggregate(&[
             GpuInitStatus::from(&self.init_handle),
-            self.shader_program.get_init_status(),
+            self.main_shader_program.get_init_status(),
         ])
+    }
+
+    fn draw_scene_pass(
+        shader_guard: &mut ProgramBindGuard,
+        items: &[RenderItemSnapshot],
+        pass: &ScenePass,
+    ) -> SimpleResult<()> {
+        Ok(())
     }
 
     /// Получить агрегированный статус инициализации конвейера и ресурсов сцены.
