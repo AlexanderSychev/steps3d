@@ -1,9 +1,11 @@
 //! Работа с буферами кадра OpenGL
 
 mod frame_buffer;
+mod read_draw;
 mod render_buffer;
 
 pub use frame_buffer::*;
+pub use read_draw::*;
 pub use render_buffer::*;
 
 use super::context::OpenGlContext;

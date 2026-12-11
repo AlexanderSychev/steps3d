@@ -9,6 +9,7 @@ use super::super::texture::{
     TextureMagFilter, TextureUnit,
 };
 use super::super::typings::impl_gl_enum_traits;
+use super::read_draw::{DrawBufferMode, ReadBufferMode};
 use super::render_buffer::{
     RenderBufferAttachment, RenderBufferBindable, RenderBufferDepthStorageType,
 };
@@ -229,6 +230,12 @@ pub struct FrameBufferConfig {
     pub frame_attachment: FrameBufferTextureAttachment,
     /// Тип используемого буфера отрисовки
     pub render_buffer_attachment: RenderBufferAttachment,
+    /// Режим записи в цветовой буфер. Если настройка отсутствует (`None`), автоматически
+    /// выбирается единственный цветовой attachment или `GL_NONE`, если их нет.
+    pub draw_buffer_mode: Option<DrawBufferMode>,
+    /// Режим чтения из цветового буфера. Если настройка отсутствует (`None`), автоматически
+    /// выбирается единственный цветовой attachment или `GL_NONE`, если их нет.
+    pub read_buffer_mode: Option<ReadBufferMode>,
 }
 impl Default for FrameBufferConfig {
     fn default() -> Self {
@@ -237,8 +244,99 @@ impl Default for FrameBufferConfig {
             render_buffer_attachment: RenderBufferAttachment::Depth(
                 RenderBufferDepthStorageType::default(),
             ),
+            draw_buffer_mode: None,
+            read_buffer_mode: None,
         }
     }
+}
+
+fn color_attachment_indices(config: FrameBufferConfig) -> Vec<u32> {
+    let mut indices = Vec::with_capacity(2);
+    if let FrameBufferTextureAttachment::Color { index, .. } = config.frame_attachment {
+        indices.push(index);
+    }
+    if let RenderBufferAttachment::Color { index, .. } = config.render_buffer_attachment {
+        indices.push(index);
+    }
+    indices
+}
+
+fn resolve_color_buffer_index(
+    requested_index: Option<Option<u32>>,
+    attached_indices: &[u32],
+    buffer_name: &str,
+) -> SimpleResult<Option<u32>> {
+    let index = match requested_index {
+        Some(index) => index,
+        None => match attached_indices {
+            [] => None,
+            [index] => Some(*index),
+            _ => {
+                return Err(simple_error!(
+                    "Multiple color attachments are configured; specify the {} mode explicitly",
+                    buffer_name
+                ));
+            }
+        },
+    };
+
+    if let Some(index) = index {
+        if !attached_indices.contains(&index) {
+            return Err(simple_error!(
+                "The {} mode selects color attachment {}, but it is not attached",
+                buffer_name,
+                index
+            ));
+        }
+    }
+
+    Ok(index)
+}
+
+fn resolve_draw_buffer_mode(
+    requested_mode: Option<DrawBufferMode>,
+    attached_indices: &[u32],
+) -> SimpleResult<DrawBufferMode> {
+    let requested_index = match requested_mode {
+        None => None,
+        Some(DrawBufferMode::None) => Some(None),
+        Some(DrawBufferMode::ColorAttachment(index)) => Some(Some(index)),
+        Some(_) => {
+            return Err(simple_error!(
+                "Window-system draw buffer modes cannot be used with a framebuffer object"
+            ));
+        }
+    };
+
+    Ok(
+        match resolve_color_buffer_index(requested_index, attached_indices, "draw buffer")? {
+            Some(index) => DrawBufferMode::ColorAttachment(index),
+            None => DrawBufferMode::None,
+        },
+    )
+}
+
+fn resolve_read_buffer_mode(
+    requested_mode: Option<ReadBufferMode>,
+    attached_indices: &[u32],
+) -> SimpleResult<ReadBufferMode> {
+    let requested_index = match requested_mode {
+        None => None,
+        Some(ReadBufferMode::None) => Some(None),
+        Some(ReadBufferMode::ColorAttachment(index)) => Some(Some(index)),
+        Some(_) => {
+            return Err(simple_error!(
+                "Window-system read buffer modes cannot be used with a framebuffer object"
+            ));
+        }
+    };
+
+    Ok(
+        match resolve_color_buffer_index(requested_index, attached_indices, "read buffer")? {
+            Some(index) => ReadBufferMode::ColorAttachment(index),
+            None => ReadBufferMode::None,
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,7 +492,9 @@ impl FrameBuffer {
         }
 
         if width == 0 || height == 0 {
-            return Err(simple_error!("Frame buffer width and height must be greater than zero"));
+            return Err(simple_error!(
+                "Frame buffer width and height must be greater than zero"
+            ));
         }
 
         let id = FrameBufferId::next();
@@ -479,8 +579,13 @@ impl FrameBuffer {
         let gl_width = i32::try_from(width).map_err(|err| simple_error!(err.to_string()))?;
         let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
 
-        // Параметры формата текстуры
+        // Параметры формата текстуры и режимы чтения/записи для этого FBO.
         let texture_image_parameters = config.frame_attachment.get_opengl_image_parameters()?;
+        let color_attachments = color_attachment_indices(config);
+        let draw_buffer_mode =
+            resolve_draw_buffer_mode(config.draw_buffer_mode, &color_attachments)?;
+        let read_buffer_mode =
+            resolve_read_buffer_mode(config.read_buffer_mode, &color_attachments)?;
 
         let frame_buffer_target = FrameBufferTarget::DrawFramebuffer;
         let texture_target = MipmappedTextureTarget::Texture2d;
@@ -492,6 +597,8 @@ impl FrameBuffer {
 
                 config.frame_attachment.validate(context)?;
                 config.render_buffer_attachment.validate(context)?;
+                draw_buffer_mode.validate(context)?;
+                read_buffer_mode.validate(context)?;
 
                 let max_texture_size = {
                     let limits = context.get_limits();
@@ -538,6 +645,12 @@ impl FrameBuffer {
                     frame_buffer_id.get(),
                     Some(frame_buffer_target),
                 )?;
+                // ReadBuffer действует на отдельную привязку READ_FRAMEBUFFER.
+                let mut read_buffer_bind_guard = CommonBindingGuard::<Self>::try_new(
+                    buffer_bind_guard.get_context_mut(),
+                    frame_buffer_id.get(),
+                    Some(FrameBufferTarget::ReadFramebuffer),
+                )?;
 
                 // Этап 2. Создаем и привязываем текстуру
 
@@ -556,7 +669,7 @@ impl FrameBuffer {
 
                 // Делаем текстуру текущей (на время выполнения метода)
                 let mut texture_binding_guard = TextureBindingGuard::try_new(
-                    buffer_bind_guard.get_context_mut(),
+                    read_buffer_bind_guard.get_context_mut(),
                     texture_target.into(),
                     texture_id,
                     TextureUnit::UNITS[0],
@@ -634,24 +747,36 @@ impl FrameBuffer {
                     );
                 }
 
-                // Этап 4: Проверяем, что буфер кадра "собрался" корректно
+                // Этап 4: Настраиваем выбор цветового буфера для чтения и записи.
+                // Оба режима являются состоянием соответствующего привязанного FBO.
+                draw_buffer_mode.apply(render_buffer_binding.get_context())?;
+                read_buffer_mode.apply(render_buffer_binding.get_context())?;
+
+                // Этап 5: Проверяем, что буфер кадра "собрался" корректно
                 {
-                    let status = unsafe {
-                        gl::CheckFramebufferStatus(frame_buffer_target as u32)
-                    };
+                    let status = unsafe { gl::CheckFramebufferStatus(frame_buffer_target as u32) };
                     if status != gl::FRAMEBUFFER_COMPLETE {
                         let head = format!("Frame buffer error {:#x}", status);
-                        let tail = format!("Frame buffer attachment: {:?}. Render buffer attachment: {:?}", config.frame_attachment, config.render_buffer_attachment);
+                        let tail = format!(
+                            "Frame buffer attachment: {:?}. Render buffer attachment: {:?}. \
+                             Draw buffer mode: {:?}. Read buffer mode: {:?}",
+                            config.frame_attachment,
+                            config.render_buffer_attachment,
+                            draw_buffer_mode,
+                            read_buffer_mode
+                        );
                         let str_status = match status {
                             gl::FRAMEBUFFER_UNDEFINED => "undefined buffer",
-                            gl::FRAMEBUFFER_INCOMPLETE_ATTACHMENT => "incomplete frame buffer attachment",
+                            gl::FRAMEBUFFER_INCOMPLETE_ATTACHMENT => {
+                                "incomplete frame buffer attachment"
+                            }
                             gl::FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT => "missing attachment",
                             gl::FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER => "incomplete draw buffer",
                             gl::FRAMEBUFFER_INCOMPLETE_READ_BUFFER => "incomplete read buffer",
                             gl::FRAMEBUFFER_INCOMPLETE_MULTISAMPLE => "incomplete multisample",
                             gl::FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS => "incomplete layer targets",
                             gl::FRAMEBUFFER_UNSUPPORTED => "unsupported",
-                            _ => "unknown"
+                            _ => "unknown",
                         };
                         Err(simple_error!("{}: {}. {}", head, str_status, tail))
                     } else {
@@ -790,5 +915,43 @@ mod tests {
                 super::super::render_buffer::RenderBufferStencilStorageType::default(),
             ),
         ));
+    }
+
+    #[test]
+    fn framebuffer_buffer_modes_are_inferred_from_color_attachments() {
+        assert_eq!(
+            resolve_draw_buffer_mode(None, &[2]).unwrap(),
+            DrawBufferMode::ColorAttachment(2),
+        );
+        assert_eq!(
+            resolve_read_buffer_mode(None, &[2]).unwrap(),
+            ReadBufferMode::ColorAttachment(2),
+        );
+        assert_eq!(
+            resolve_draw_buffer_mode(None, &[]).unwrap(),
+            DrawBufferMode::None,
+        );
+        assert_eq!(
+            resolve_read_buffer_mode(None, &[]).unwrap(),
+            ReadBufferMode::None,
+        );
+        assert!(resolve_draw_buffer_mode(None, &[0, 1]).is_err());
+        assert!(resolve_read_buffer_mode(None, &[0, 1]).is_err());
+        assert_eq!(
+            resolve_draw_buffer_mode(Some(DrawBufferMode::ColorAttachment(1)), &[0, 1]).unwrap(),
+            DrawBufferMode::ColorAttachment(1),
+        );
+        assert_eq!(
+            resolve_read_buffer_mode(Some(ReadBufferMode::ColorAttachment(1)), &[0, 1]).unwrap(),
+            ReadBufferMode::ColorAttachment(1),
+        );
+    }
+
+    #[test]
+    fn framebuffer_buffer_modes_must_select_an_attached_color_target() {
+        assert!(resolve_draw_buffer_mode(Some(DrawBufferMode::ColorAttachment(1)), &[0],).is_err());
+        assert!(resolve_read_buffer_mode(Some(ReadBufferMode::ColorAttachment(1)), &[0],).is_err());
+        assert!(resolve_draw_buffer_mode(Some(DrawBufferMode::Back), &[0]).is_err());
+        assert!(resolve_read_buffer_mode(Some(ReadBufferMode::Back), &[0]).is_err());
     }
 }
