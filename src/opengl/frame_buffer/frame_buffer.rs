@@ -536,6 +536,98 @@ impl FrameBuffer {
         Ok(())
     }
 
+    /// Сделать буфер текущим
+    pub fn bind<'guard, 'native>(
+        &self,
+        context: &'guard mut OpenGlContext<'native>,
+        target: FrameBufferTarget,
+    ) -> SimpleResult<CommonBindingGuard<'guard, 'native, Self>> {
+        context.ensure_same(self.render_producer.get_context_id())?;
+        context.ensure_current()?;
+        Self::try_ensure_initialized(&self.id, &self.init_handle.clone())?;
+
+        let descriptor = context
+            .get_handlers_registry()
+            .get_frame_buffers_mapper()
+            .get_native_descriptor(self.id)
+            .ok_or_else(|| simple_error!("Frame buffer {} not found", self.id))?;
+
+        CommonBindingGuard::try_new(
+            context,
+            descriptor.get_frame_buffer_id().get(),
+            Some(target),
+        )
+    }
+
+    /// Выполнить операции, пока буфер кадра привязан
+    pub fn with_bound<R, F>(
+        &self,
+        target: FrameBufferTarget,
+        callback: F,
+    ) -> RenderTaskHandle<SimpleResult<R>>
+    where
+        R: Send + Sync + 'static,
+        F: FnOnce(&mut OpenGlContext) -> SimpleResult<R> + Send + 'static,
+    {
+        let id = self.id;
+        let init_handle = self.init_handle.clone();
+        let context_id = self.render_producer.get_context_id();
+        self.render_producer
+            .publish(move |context: &mut OpenGlContext| -> SimpleResult<R> {
+                context.ensure_same(context_id)?;
+                context.ensure_current()?;
+                Self::try_ensure_initialized(&id, &init_handle)?;
+
+                let descriptor = context
+                    .get_handlers_registry()
+                    .get_frame_buffers_mapper()
+                    .get_native_descriptor(id)
+                    .ok_or_else(|| simple_error!("Frame buffer {} not found", id))?;
+
+                let mut binding_guard = CommonBindingGuard::<Self>::try_new(
+                    context,
+                    descriptor.get_frame_buffer_id().get(),
+                    Some(target),
+                )?;
+
+                callback(binding_guard.get_context_mut())
+            })
+    }
+
+    /// Сделать текстуру буфера текущей
+    pub fn bind_texture<'guard, 'native>(
+        &self,
+        context: &'guard mut OpenGlContext<'native>,
+        unit: TextureUnit,
+    ) -> SimpleResult<TextureBindingGuard<'guard, 'native>> {
+        context.ensure_same(self.render_producer.get_context_id())?;
+        context.ensure_current()?;
+        Self::try_ensure_initialized(&self.id, &self.init_handle)?;
+
+        let descriptor = context
+            .get_handlers_registry()
+            .get_frame_buffers_mapper()
+            .get_native_descriptor(self.id)
+            .ok_or_else(|| simple_error!("Frame buffer {} not found", self.id))?;
+
+        TextureBindingGuard::try_new(
+            context,
+            MipmappedTextureTarget::Texture2d.into(),
+            descriptor.get_texture_id(),
+            unit,
+        )
+    }
+
+    /// Получить ширину кадра для буфера
+    pub fn get_width(&self) -> usize {
+        self.width
+    }
+
+    /// Получить высоту кадра для буфера
+    pub fn get_height(&self) -> usize {
+        self.height
+    }
+
     /// Получить дескриптор инициализации буфера кадра
     pub(super) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
         self.init_handle.clone()
