@@ -4,8 +4,8 @@ use super::super::context::OpenGlContext;
 use super::super::handles::OpenGlContextId;
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::typings::impl_gl_enum_traits;
-use crate::utils::Rollbacker;
 use crate::opengl::ShaderId;
+use crate::utils::Rollbacker;
 use simple_error::{SimpleResult, simple_error};
 use std::fs::read_to_string;
 use std::num::NonZeroU32;
@@ -93,8 +93,13 @@ impl Shader {
                     unsafe {
                         gl::GetShaderiv(opengl_id.get(), gl::INFO_LOG_LENGTH, &mut log_length);
                     }
-                    let log_capacity = usize::try_from(log_length)
-                        .map_err(|err| simple_error!("Invalid shader info log length: {}. {}", log_length, err.to_string()))?;
+                    let log_capacity = usize::try_from(log_length).map_err(|err| {
+                        simple_error!(
+                            "Invalid shader info log length: {}. {}",
+                            log_length,
+                            err.to_string()
+                        )
+                    })?;
                     if log_capacity == 0 {
                         return Err(simple_error!("Failed to compile shader for unknown reason"));
                     }
@@ -111,7 +116,12 @@ impl Shader {
                     }
 
                     let written_length = usize::try_from(written_length)
-                        .map_err(|err| simple_error!("Invalid written shader info log length: {}", err.to_string()))?
+                        .map_err(|err| {
+                            simple_error!(
+                                "Invalid written shader info log length: {}",
+                                err.to_string()
+                            )
+                        })?
                         .min(log.len());
                     let log = String::from_utf8_lossy(&log[..written_length]).into_owned();
 

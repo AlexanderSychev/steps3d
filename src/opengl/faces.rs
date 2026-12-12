@@ -32,6 +32,33 @@ pub enum CullFaceMode {
 
 impl_gl_enum_traits!(FrontFaceDirection, CullFaceMode);
 
+/// RAII-структура для временного изменения направления лицевых граней
+pub struct FacesManagerTemporaryDirectionGuard<'manager> {
+    manager: &'manager mut FacesManager,
+    previous: FrontFaceDirection,
+    next: FrontFaceDirection,
+}
+impl<'manager> FacesManagerTemporaryDirectionGuard<'manager> {
+    fn new(manager: &'manager mut FacesManager, next: FrontFaceDirection) -> Self {
+        let previous = manager.direction;
+        if previous != next {
+            manager.set_direction(next);
+        }
+        Self {
+            manager,
+            previous,
+            next,
+        }
+    }
+}
+impl Drop for FacesManagerTemporaryDirectionGuard<'_> {
+    fn drop(&mut self) {
+        if self.next != self.previous {
+            self.manager.set_direction(self.previous);
+        }
+    }
+}
+
 /// Менеджер настроек граней
 #[derive(Debug, CopyGetters)]
 pub struct FacesManager {
@@ -69,6 +96,14 @@ impl FacesManager {
         }?;
 
         Ok(Self { direction, mode })
+    }
+
+    /// Временно задать направление лицевых граней с автоматическим возвратом прежнего значения
+    pub fn set_direction_temporary<'manager>(
+        &'manager mut self,
+        direction: FrontFaceDirection,
+    ) -> FacesManagerTemporaryDirectionGuard<'manager> {
+        FacesManagerTemporaryDirectionGuard::new(self, direction)
     }
 
     /// Задать текущее направление лицевых граней

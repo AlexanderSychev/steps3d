@@ -5,9 +5,9 @@ use super::super::handles::{ShaderId, ShaderProgramDescriptor, ShaderProgramId};
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::shader_object::Shader;
 use super::uniform::{UniformData, UniformMetadata};
+use crate::utils::Rollbacker;
 use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
-use crate::utils::Rollbacker;
 
 /// Управляющая структура для шейдерных программ контекста OpenGL.
 #[derive(Debug)]
@@ -309,7 +309,10 @@ impl ShaderProgram {
                     }
                     let written_length = usize::try_from(written_length)
                         .map_err(|err| {
-                            simple_error!("Invalid written shader program info log length: {}", err.to_string())
+                            simple_error!(
+                                "Invalid written shader program info log length: {}",
+                                err.to_string()
+                            )
                         })?
                         .min(log.len());
                     let log = String::from_utf8_lossy(&log[..written_length]).into_owned();

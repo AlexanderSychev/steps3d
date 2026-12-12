@@ -11,9 +11,9 @@ use super::parameter::{
 };
 use super::target::{MipmappedTextureTarget, TextureUnit};
 use crate::graphics::{MipMappedTexture, Picture};
+use crate::utils::Rollbacker;
 use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
-use crate::utils::Rollbacker;
 
 /// "Обычная" текстура: реализуется простой алгоритм загрузки в OpenGL
 #[derive(Debug)]
@@ -149,7 +149,8 @@ impl RegularTexture {
                 )?;
 
                 // Конвертируем пиксели в "сырой" набор байт
-                let pixels: &[u8] = bytemuck::try_cast_slice(&flipped_pixels).map_err(|err| simple_error!(err.to_string()))?;
+                let pixels: &[u8] = bytemuck::try_cast_slice(&flipped_pixels)
+                    .map_err(|err| simple_error!(err.to_string()))?;
 
                 // Загружаем пиксели в текстуру
                 unsafe {
