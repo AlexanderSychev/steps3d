@@ -3,21 +3,24 @@
 use super::capability::Capability;
 use super::context::OpenGlContext;
 use super::faces::{CullFaceMode, FrontFaceDirection};
-use super::frame_buffer::FrameBufferType;
+use super::frame_buffer::{FrameBuffer, FrameBufferTarget, FrameBufferType};
 use super::log::DebugLogSeverity;
 use super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::scene_cache::OpenGlSceneCache;
 use super::shader::GpuLight;
-use super::shader::{Shader, ShaderProgram, ShaderType, ProgramBindGuard};
-use super::texture::TextureUnit;
+use super::shader::{ProgramBindGuard, Shader, ShaderProgram, ShaderType};
+use super::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
 use super::viewport::ViewportRect;
-use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
+use crate::graphics::{
+    MIRROR_Z, Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
+};
 use glam::{Mat3, Mat4, Vec3};
 use palette::{LinSrgba, Srgba};
 use simple_error::{SimpleResult, simple_error};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// Снимок данных одной сетки для отрисовки в кадре
+#[derive(Debug, Clone)]
 struct RenderItemSnapshot {
     /// Дескриптор сетки
     mesh_id: MeshId,
@@ -29,8 +32,12 @@ struct RenderItemSnapshot {
     normal_matrix: Mat3,
     /// Цвет материала (базовый цвет)
     base_color: Srgba<u8>,
-    /// Признак зеркального отображения по оси X
+    /// Флаг зеркального отражения
     mirror: bool,
+    /// Множитель цветовых координат для отражения
+    mirror_multiplier: f32,
+    /// Прозрачность поверхности
+    opacity: f32,
 }
 
 struct ScenePass {
@@ -75,6 +82,8 @@ pub struct RenderPipeline {
     settings: RwLock<RenderSettings>,
     /// Материал по умолчанию (для узлов без назначенного материала)
     default_material: Material,
+    /// Буфер кадра для зеркальных отражений
+    mirror_frame_buffer: FrameBuffer,
 }
 impl RenderPipeline {
     /// Создать конвейер отрисовки
@@ -163,6 +172,9 @@ impl RenderPipeline {
             ShaderProgram::try_new(render_producer.clone(), &[vertex, fragment])?
         };
 
+        let mirror_frame_buffer =
+            FrameBuffer::try_new(render_producer.clone(), width, height, None)?;
+
         // 3. Создаём кэш ресурсов сцены
         let scene_cache = Arc::new(Mutex::new(OpenGlSceneCache::try_new(
             render_producer.clone(),
@@ -176,6 +188,7 @@ impl RenderPipeline {
             scene_cache,
             settings: RwLock::new(RenderSettings::default()),
             default_material: Material::default(),
+            mirror_frame_buffer,
         })
     }
 
@@ -189,11 +202,16 @@ impl RenderPipeline {
     }
 
     /// Обновить размер области вывода (Viewport)
-    pub fn resize(&self, width: u32, height: u32) -> RenderTaskHandle<SimpleResult<()>> {
-        self.render_producer
+    pub fn resize(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> SimpleResult<RenderTaskHandle<SimpleResult<()>>> {
+        Ok(self
+            .render_producer
             .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
                 context.get_viewport_manager_mut().resize(width, height)
-            })
+            }))
     }
 
     /// Изменить цвет фонового (рассеянного) освещения из любого потока
@@ -239,7 +257,7 @@ impl RenderPipeline {
         // Вычисляем матрицы камеры
         let view = scene.get_camera_view_matrix(camera_node_id)?;
         let projection = scene.get_camera_projection_matrix(camera_node_id)?;
-        let view_projection = projection * view;
+        // let view_projection = projection * view;
 
         // Собираем источники света
         let gpu_lights = GpuLight::collect_from_scene(scene);
@@ -274,45 +292,57 @@ impl RenderPipeline {
                     normal_matrix,
                     base_color: material.base_color,
                     mirror: material.mirror,
+                    mirror_multiplier: material.mirror_multiplier,
+                    opacity: material.opacity,
                 }
             })
             .collect();
 
         let ambient_color = self.get_ambient_color()?;
-        let cache_for_frame = Arc::clone(&self.scene_cache);
 
-        // Ставим весь проход кадра в очередь как единую команду
-        let handle = self
-            .main_shader_program
-            .with_bound(move |shader_guard| -> SimpleResult<()> {
-                // 1. Очищаем буферы цвета и глубины перед отрисовкой
-                shader_guard
+        // Рисуем отражение
+        let main_shader_program_id = self.main_shader_program.get_id();
+        let gpu_lights_reflect = gpu_lights.clone();
+        let scene_cache_reflect = Arc::clone(&self.scene_cache);
+        let render_items_reflect = render_items.clone();
+        let _reflection_handle = self.mirror_frame_buffer.with_bound(
+            FrameBufferTarget::DrawFramebuffer,
+            move |frame_buffer_guard| -> SimpleResult<()> {
+                frame_buffer_guard
                     .get_context()
                     .get_frame_buffer_cleaner()
                     .clean(
-                        shader_guard.get_context(),
+                        frame_buffer_guard.get_context(),
                         Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
                     )?;
 
-                // 2. Загружаем общие для всего кадра uniform-переменные (свет, текстурный слот)
+                let mut shader_guard = ProgramBindGuard::try_new(
+                    frame_buffer_guard.get_context_mut(),
+                    main_shader_program_id,
+                )?;
                 shader_guard.set_uniform("ambient_color", &ambient_color)?;
-                GpuLight::upload_all(&gpu_lights, shader_guard)?;
+                GpuLight::upload_all(&gpu_lights_reflect, &mut shader_guard)?;
                 shader_guard.set_uniform("diffuse_texture", &unit)?;
 
-                // 3. Отрисовываем все объекты сцены
-                let cache = cache_for_frame
+                let cache = scene_cache_reflect
                     .lock()
                     .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
 
-                for item in render_items {
+                for item in render_items_reflect {
+                    if item.mirror {
+                        // Игнорируем объекты с отражением
+                        continue;
+                    }
+
                     let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
                         continue;
                     };
 
+                    let mirror_view = view * MIRROR_Z;
+                    let view_projection = projection * mirror_view;
                     let mvp = view_projection * item.model;
                     shader_guard.set_uniform("model", &item.model)?;
-                    shader_guard
-                        .set_uniform("model_view_projection", &mvp)?;
+                    shader_guard.set_uniform("model_view_projection", &mvp)?;
                     shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
                     shader_guard.set_uniform("object_color", &item.base_color)?;
 
@@ -322,24 +352,127 @@ impl RenderPipeline {
                 }
 
                 Ok(())
-            });
+            },
+        );
 
-        Ok(handle)
+        // Рисуем основную сцену
+        let scene_cache_main = Arc::clone(&self.scene_cache);
+        let gpu_lights_main = gpu_lights.clone();
+        let render_items_main = render_items.clone();
+        let _main_handle =
+            self.main_shader_program
+                .with_bound(move |shader_guard| -> SimpleResult<()> {
+                    // 1. Очищаем буферы цвета и глубины перед отрисовкой
+                    shader_guard
+                        .get_context()
+                        .get_frame_buffer_cleaner()
+                        .clean(
+                            shader_guard.get_context(),
+                            Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
+                        )?;
+
+                    // 2. Загружаем общие для всего кадра uniform-переменные (свет, текстурный слот)
+                    shader_guard.set_uniform("ambient_color", &ambient_color)?;
+                    GpuLight::upload_all(&gpu_lights_main, shader_guard)?;
+                    shader_guard.set_uniform("diffuse_texture", &unit)?;
+
+                    // 3. Отрисовываем все объекты сцены
+                    let cache = scene_cache_main
+                        .lock()
+                        .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
+
+                    for item in render_items_main {
+                        if item.mirror {
+                            // Игнорируем объекты с отражением
+                            continue;
+                        }
+
+                        let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
+                            continue;
+                        };
+
+                        let view_projection = projection * view;
+                        let mvp = view_projection * item.model;
+                        shader_guard.set_uniform("model", &item.model)?;
+                        shader_guard.set_uniform("model_view_projection", &mvp)?;
+                        shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
+                        shader_guard.set_uniform("object_color", &item.base_color)?;
+
+                        let texture = cache.get_texture_or_fallback(item.texture_id);
+                        let bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
+                        gl_mesh.draw(bound_texture.get_context(), None)?;
+                    }
+
+                    Ok(())
+                });
+
+        let scene_cache_mirror = Arc::clone(&self.scene_cache);
+        let render_items_mirror = render_items.clone();
+        let mirror_frame_buffer_id = self.mirror_frame_buffer.get_id();
+        let mirror_handle =
+            self.mirror_shader_program
+                .with_bound(move |shader_guard| -> SimpleResult<()> {
+                    // Получаем идентификатор текстуры для будущей привязки
+                    let texture_id = shader_guard
+                        .get_context()
+                        .get_handlers_registry()
+                        .get_frame_buffers_mapper()
+                        .get_native_descriptor(mirror_frame_buffer_id)
+                        .map(|descriptor| descriptor.get_texture_id())
+                        .ok_or_else(|| {
+                            simple_error!("Frame buffer {} not found", mirror_frame_buffer_id)
+                        })?;
+
+                    // 3. Отрисовываем все объекты сцены
+                    let cache = scene_cache_mirror
+                        .lock()
+                        .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
+
+                    for item in render_items_mirror {
+                        if !item.mirror {
+                            // Игнорируем объекты без отражением
+                            continue;
+                        }
+
+                        let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
+                            continue;
+                        };
+
+                        let mirror_view = view * MIRROR_Z;
+                        let view_projection = projection * view;
+                        let reflection_view_projection = projection * mirror_view;
+
+                        shader_guard.set_uniform("model", &item.model)?;
+                        shader_guard.set_uniform("view_projection", &view_projection)?;
+                        shader_guard.set_uniform(
+                            "reflection_view_projection",
+                            &reflection_view_projection,
+                        )?;
+                        shader_guard.set_uniform("multiplier", &item.mirror_multiplier)?;
+                        shader_guard.set_uniform("opacity", &item.opacity)?;
+
+                        let bound_texture = TextureBindingGuard::try_new(
+                            shader_guard.get_context_mut(),
+                            MipmappedTextureTarget::Texture2d.into(),
+                            texture_id,
+                            unit,
+                        )?;
+                        gl_mesh.draw(bound_texture.get_context(), None)?;
+                    }
+
+                    Ok(())
+                });
+
+        Ok(mirror_handle)
     }
 
     fn get_core_init_status(&self) -> GpuInitStatus {
         GpuInitStatus::aggregate(&[
             GpuInitStatus::from(&self.init_handle),
             self.main_shader_program.get_init_status(),
+            self.mirror_shader_program.get_init_status(),
+            self.mirror_frame_buffer.get_init_status(),
         ])
-    }
-
-    fn draw_scene_pass(
-        shader_guard: &mut ProgramBindGuard,
-        items: &[RenderItemSnapshot],
-        pass: &ScenePass,
-    ) -> SimpleResult<()> {
-        Ok(())
     }
 
     /// Получить агрегированный статус инициализации конвейера и ресурсов сцены.

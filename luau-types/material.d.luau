@@ -48,7 +48,26 @@ declare extern type Material with
   base_color: Color
   --[[ Текстура ]]
   diffuse_texture: Texture?
+  --[[ Флаг зеркального отражения ]]
+  mirror: boolean
+  --[[ Множитель цветовых координат для отражения ]]
+  mirror_multiplier: number
+  --[[ Прозрачность ]]
+  opacity: number
 end
+
+type NewMaterialOptions = {
+  --[[ Базовый цвет ]]
+  base_color: Color?,
+  --[[ Текстура ]]
+  diffuse_texture: Texture?,
+  --[[ Флаг зеркального отражения ]]
+  mirror: boolean?,
+  --[[ Множитель цветовых координат для отражения (1.0 по-умолчанию) ]]
+  mirror_multiplier: number?,
+  --[[ Прозрачность (непрозрачный по-умолчанию) ]]
+  opacity: number?,
+};
 
 --[[ Модуль для работы с текстурами ]]
 export type TextureModule = {
@@ -88,5 +107,5 @@ export type MaterialModule = {
     @param color Цвет
     @param texture Текстура
   ]]
-  new: (color: Color?, texture: Texture?) -> Material
+  new: (options: NewMaterialOptions?) -> Material
 }

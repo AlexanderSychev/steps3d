@@ -121,7 +121,7 @@ fn main() -> SimpleResult<()> {
                         && width > 0
                         && height > 0
                     {
-                        renderer.resize(width, height);
+                        renderer.resize(width, height)?;
                         let mut state_guard = app_state
                             .write()
                             .map_err(|_| simple_error!("Application state lock poisoned"))?;

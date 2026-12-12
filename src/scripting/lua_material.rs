@@ -36,26 +36,41 @@ impl LuaStaticMethods for LuaMaterial {
         let state_for_new = Arc::clone(&state);
         material_subtable.set(
             "new",
-            lua.create_function(
-                move |_, (maybe_color, maybe_texture): (Option<LuaColor>, Option<LuaTexture>)| {
-                    let base_color: Srgba<u8> = maybe_color
-                        .map(|color| Srgba::<u8>::from(color))
-                        .unwrap_or(Srgba::new(255, 255, 255, 255));
-                    let diffuse_texture = maybe_texture.map(|texture| texture.get_id());
+            lua.create_function(move |_, maybe_params: Option<Table>| {
+                let material = if let Some(params) = maybe_params {
+                    // Берем значения из таблицы
+                    let maybe_base_color = params.get::<Option<LuaColor>>("base_color")?;
+                    let maybe_diffuse_texture =
+                        params.get::<Option<LuaTexture>>("diffuse_texture")?;
+                    let maybe_mirror = params.get::<Option<bool>>("mirror")?;
+                    let maybe_mirror_multiplier = params.get::<Option<f32>>("mirror_multiplier")?;
+                    let maybe_opacity = params.get::<Option<f32>>("opacity")?;
 
-                    let mut app_state = state_for_new
-                        .write()
-                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+                    Material {
+                        mirror: maybe_mirror.unwrap_or(false),
+                        mirror_multiplier: maybe_mirror_multiplier
+                            .map(|value| value.clamp(0.0, 1.0))
+                            .unwrap_or(1.0),
+                        base_color: maybe_base_color
+                            .map(|color| Srgba::<u8>::from(color))
+                            .unwrap_or(Srgba::new(255, 255, 255, 255)),
+                        diffuse_texture: maybe_diffuse_texture.map(|texture| texture.get_id()),
+                        opacity: maybe_opacity
+                            .map(|value| value.clamp(0.0, 1.0))
+                            .unwrap_or(1.0),
+                    }
+                } else {
+                    Material::default()
+                };
 
-                    let material_id = app_state.get_scene_mut().register_material(Material {
-                        mirror: false,
-                        base_color,
-                        diffuse_texture,
-                    });
+                let mut app_state = state_for_new
+                    .write()
+                    .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
 
-                    Ok(LuaMaterial::new(material_id, Arc::clone(&state)))
-                },
-            )?,
+                let material_id = app_state.get_scene_mut().register_material(material);
+
+                Ok(LuaMaterial::new(material_id, Arc::clone(&state)))
+            })?,
         )?;
         Ok(material_subtable)
     }
@@ -120,6 +135,78 @@ impl UserData for LuaMaterial {
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
             material.diffuse_texture = texture.map(|t| t.get_id());
 
+            Ok(())
+        });
+
+        fields.add_field_method_get("mirror", |_, this| {
+            let state = this
+                .state
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = state
+                .get_scene()
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            Ok(material.mirror)
+        });
+        fields.add_field_method_set("mirror", |_, this, mirror: bool| {
+            let mut state = this
+                .state
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = state
+                .get_scene_mut()
+                .get_material_mut(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            material.mirror = mirror;
+            Ok(())
+        });
+
+        fields.add_field_method_get("mirror_multiplier", |_, this| {
+            let state = this
+                .state
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = state
+                .get_scene()
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            Ok(material.mirror_multiplier)
+        });
+        fields.add_field_method_set("mirror_multiplier", |_, this, mirror_multiplier: f32| {
+            let mut state = this
+                .state
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = state
+                .get_scene_mut()
+                .get_material_mut(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            material.mirror_multiplier = mirror_multiplier.clamp(0.0, 1.0);
+            Ok(())
+        });
+
+        fields.add_field_method_get("opacity", |_, this| {
+            let state = this
+                .state
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = state
+                .get_scene()
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            Ok(material.opacity)
+        });
+        fields.add_field_method_set("opacity", |_, this, opacity: f32| {
+            let mut state = this
+                .state
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = state
+                .get_scene_mut()
+                .get_material_mut(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            material.opacity = opacity.clamp(0.0, 1.0);
             Ok(())
         });
     }

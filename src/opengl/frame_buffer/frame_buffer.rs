@@ -394,9 +394,9 @@ pub struct FrameBuffer {
     /// Идентификатор буфера кадра
     id: FrameBufferId,
     /// Ширина кадра в пикселях
-    width: usize,
+    width: u32,
     /// Высота кадра в пикселях
-    height: usize,
+    height: u32,
     /// Конфигурация буфера
     config: FrameBufferConfig,
     /// Отправитель команд OpenGL
@@ -480,8 +480,8 @@ impl Bindable for FrameBuffer {
 impl FrameBuffer {
     pub fn try_new(
         render_producer: RenderQueueCommandProducer,
-        width: usize,
-        height: usize,
+        width: u32,
+        height: u32,
         maybe_options: Option<FrameBufferConfig>,
     ) -> SimpleResult<Self> {
         let config: FrameBufferConfig = maybe_options.unwrap_or_default();
@@ -511,7 +511,7 @@ impl FrameBuffer {
     }
 
     /// Изменить размер кадра для буфера отрисовки
-    pub fn resize(&mut self, width: usize, height: usize) -> SimpleResult<()> {
+    pub fn resize(&mut self, width: u32, height: u32) -> SimpleResult<()> {
         // Если размеры не поменялись, то ничего делать не надо
         if self.width == width && self.height == height {
             return Ok(());
@@ -567,7 +567,7 @@ impl FrameBuffer {
     ) -> RenderTaskHandle<SimpleResult<R>>
     where
         R: Send + Sync + 'static,
-        F: FnOnce(&mut OpenGlContext) -> SimpleResult<R> + Send + 'static,
+        F: FnOnce(&mut CommonBindingGuard<Self>) -> SimpleResult<R> + Send + 'static,
     {
         let id = self.id;
         let init_handle = self.init_handle.clone();
@@ -590,7 +590,7 @@ impl FrameBuffer {
                     Some(target),
                 )?;
 
-                callback(binding_guard.get_context_mut())
+                callback(&mut binding_guard)
             })
     }
 
@@ -618,13 +618,17 @@ impl FrameBuffer {
         )
     }
 
+    pub fn get_id(&self) -> FrameBufferId {
+        self.id
+    }
+
     /// Получить ширину кадра для буфера
-    pub fn get_width(&self) -> usize {
+    pub fn get_width(&self) -> u32 {
         self.width
     }
 
     /// Получить высоту кадра для буфера
-    pub fn get_height(&self) -> usize {
+    pub fn get_height(&self) -> u32 {
         self.height
     }
 
@@ -661,8 +665,8 @@ impl FrameBuffer {
     fn schedule_init(
         id: FrameBufferId,
         render_producer: RenderQueueCommandProducer,
-        width: usize,
-        height: usize,
+        width: u32,
+        height: u32,
         config: FrameBufferConfig,
     ) -> SimpleResult<RenderTaskHandle<SimpleResult<()>>> {
         let context_id = render_producer.get_context_id();

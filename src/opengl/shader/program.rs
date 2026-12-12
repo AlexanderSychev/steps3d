@@ -75,13 +75,33 @@ impl ProgramManager {
 /// поддерживается. Если контекст перестанет быть текущим, uniform-операции
 /// вернут ошибку, а `Drop` не сможет восстановить стек привязок.
 pub struct ProgramBindGuard<'guard, 'native> {
+    /// Идентификатор привязанной программы
+    program_id: ShaderProgramId,
     /// Ссылка на контекст OpenGL
     context: &'guard mut OpenGlContext<'native>,
     /// Дескриптор шейдерной программы
     descriptor: ShaderProgramDescriptor,
 }
-
 impl<'guard, 'native> ProgramBindGuard<'guard, 'native> {
+    pub fn try_new(
+        context: &'guard mut OpenGlContext<'native>,
+        program_id: ShaderProgramId,
+    ) -> SimpleResult<Self> {
+        context.ensure_current()?;
+
+        let descriptor = context
+            .get_handlers_registry()
+            .get_shader_programs_mapper()
+            .get_native_descriptor_cloned(program_id)
+            .ok_or_else(|| simple_error!("Shader program #{:?} not initialized yet", program_id))?;
+
+        Ok(Self {
+            descriptor,
+            context,
+            program_id,
+        })
+    }
+
     /// Получить общий доступ к контексту, пока программа остаётся привязанной.
     pub fn get_context(&self) -> &OpenGlContext<'native> {
         self.context
@@ -90,6 +110,11 @@ impl<'guard, 'native> ProgramBindGuard<'guard, 'native> {
     /// Получить изменяемый доступ к контексту (например, для вызова draw_elements)
     pub fn get_context_mut(&mut self) -> &mut OpenGlContext<'native> {
         self.context
+    }
+
+    /// Получить идентификатор привязанной программы
+    pub fn get_id(&self) -> ShaderProgramId {
+        self.program_id
     }
 
     /// Установить значение **одиночной** uniform-переменной для текущей привязанной программы
@@ -359,10 +384,16 @@ impl ShaderProgram {
                 let mut guard = ProgramBindGuard {
                     descriptor,
                     context,
+                    program_id,
                 };
 
                 callback(&mut guard)
             })
+    }
+
+    /// Получить идентификатор программы
+    pub fn get_id(&self) -> ShaderProgramId {
+        self.id
     }
 
     /// Получить статус инициализации шейдерной программы

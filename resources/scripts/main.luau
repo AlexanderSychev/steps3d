@@ -23,16 +23,26 @@ Logger.debug("Cranberry Engine: инициализация сцены из Luau.
 
 -- 1. Ресурсы и материалы
 local crate_tex = cranberry.Texture.new_from_file("./resources/textures/crate.png")
-local crate_mat = cranberry.Material.new(nil, crate_tex)
+local crate_mat = cranberry.Material.new({ diffuse_texture = crate_tex })
 
 local floor_tex = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall.png")
-local floor_mat = cranberry.Material.new(cranberry.Color.new(180, 175, 165), floor_tex)
+local floor_mat = cranberry.Material.new({
+  base_color = cranberry.Color.new(180, 175, 165),
+  diffuse_texture = floor_tex,
+})
 
-local sphere_mat = cranberry.Material.new(cranberry.Color.new(140, 210, 255), nil)
-local hero_mat = cranberry.Material.new(cranberry.Color.new(255, 255, 180), crate_tex)
+local sphere_mat = cranberry.Material.new({
+  base_color = cranberry.Color.new(140, 210, 255),
+})
+local hero_mat = cranberry.Material.new({
+  base_color = cranberry.Color.new(255, 255, 180),
+  diffuse_texture = crate_tex,
+})
 
 local checkerboard_texture = cranberry.Texture.new(2, 2, WHITE)
-local checkerboard_material = cranberry.Material.new(nil, checkerboard_texture)
+local checkerboard_material = cranberry.Material.new({
+  diffuse_texture = checkerboard_texture,
+})
 
 -- 2. Геометрия сцены
 local checkerboard_cube = cranberry.Mesh.new_cube(checkerboard_material)
