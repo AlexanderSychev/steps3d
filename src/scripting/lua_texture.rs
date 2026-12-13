@@ -38,7 +38,7 @@ impl FromLua for LuaMipmapFilter {
 }
 
 /// Обертка над текстурой для Luau-скриптов
-#[derive(Debug, Clone, CopyGetters)]
+#[derive(Clone, CopyGetters)]
 pub struct LuaTexture {
     /// Дескриптор текстуры
     #[getset(get_copy = "pub with_prefix")]
@@ -46,11 +46,21 @@ pub struct LuaTexture {
     /// Ссылка на состояние Luau-приложения
     #[getset(skip)]
     state: SharedLuaApplicationState,
+    /// Ссылка на рендерер
+    renderer: Arc<RenderPipeline>,
 }
 impl LuaTexture {
     /// Создать обертку
-    pub fn new(id: TextureId, state: SharedLuaApplicationState) -> Self {
-        Self { id, state }
+    pub fn new(
+        id: TextureId,
+        state: SharedLuaApplicationState,
+        renderer: Arc<RenderPipeline>,
+    ) -> Self {
+        Self {
+            id,
+            state,
+            renderer,
+        }
     }
 }
 impl LuaStaticMethods for LuaTexture {
@@ -108,7 +118,11 @@ impl LuaStaticMethods for LuaTexture {
                                     .map_err(|e| mlua::Error::external(e.to_string()))?;
                             }
 
-                            Ok(LuaTexture::new(tex_id, Arc::clone(&state_for_new)))
+                            Ok(LuaTexture::new(
+                                tex_id,
+                                Arc::clone(&state_for_new),
+                                Arc::clone(&renderer),
+                            ))
                         }
                     },
                 )?,
@@ -157,7 +171,11 @@ impl LuaStaticMethods for LuaTexture {
                                     .map_err(|e| mlua::Error::external(e.to_string()))?;
                                 id
                             };
-                            Ok(LuaTexture::new(tex_id, Arc::clone(&state_for_new)))
+                            Ok(LuaTexture::new(
+                                tex_id,
+                                Arc::clone(&state_for_new),
+                                Arc::clone(&renderer),
+                            ))
                         }
                     },
                 )?,
@@ -250,33 +268,86 @@ impl UserData for LuaTexture {
             },
         );
 
-        methods.add_method("bulk_set_pixel", |_, this, lua_pixels: Table| {
-            // Собираем измененные пиксели до блокировки
-            use palette::Srgba;
-            let mut pixels: Vec<(usize, usize, Srgba<u8>)> = vec![];
-            for maybe_row in lua_pixels.sequence_values::<Table>() {
-                let row = maybe_row?;
-                let x = row.get::<usize>("x")?;
-                let y = row.get::<usize>("y")?;
-                let color = row.get::<LuaColor>("color")?;
-                pixels.push((x, y, color.into()));
-            }
-            if pixels.len() == 0 {
-                return Ok(false);
-            }
+        methods.add_async_method("bulk_set_pixel", |_, this, lua_pixels: Table| {
+            let state = Arc::clone(&this.state);
+            let texture_id = this.id;
+            let renderer = Arc::clone(&this.renderer); // См. примечание ниже
 
-            let mut state = this
-                .state
-                .write()
-                .map_err(|_| mlua::Error::external("Scene lock poisoned"))?;
-            let texture = state
-                .get_scene_mut()
-                .get_texture_mut(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
-            let has_changes = texture.bulk_set_pixel(&pixels);
+            async move {
+                // 1. Парсим таблицу Lua (должно происходить до перехода в spawn_blocking)
+                use palette::Srgba;
+                let mut updates: Vec<(usize, usize, Srgba<u8>)> = Vec::new();
+                for maybe_row in lua_pixels.sequence_values::<Table>() {
+                    let row = maybe_row?;
+                    let x = row.get::<usize>("x")?;
+                    let y = row.get::<usize>("y")?;
+                    let color = row.get::<LuaColor>("color")?;
+                    updates.push((x, y, color.into()));
+                }
 
-            Ok(has_changes)
-        })
+                if updates.is_empty() {
+                    return Ok(false);
+                }
+
+                // 2. Короткая блокировка чтения: забираем копию 0-го MIP-уровня и текущую ревизию
+                let (width, height, filter, base_revision, base_pixels) = {
+                    let guard = state
+                        .read()
+                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".into()))?;
+                    let texture = guard
+                        .get_scene()
+                        .get_texture(texture_id)
+                        .ok_or_else(|| LuaError::RuntimeError("Texture not found".into()))?;
+                    texture.clone_base_for_update()
+                }; // <-- RwLockReadGuard сброшен
+
+                // 3. Тяжёлый расчёт пикселей и Lanczos3 MIP-уровней в пуле потоков Tokio/Rayon
+                let maybe_new_mips = tokio::task::spawn_blocking(move || {
+                    MipMappedTexture::compute_updated_mips(
+                        width,
+                        height,
+                        filter,
+                        base_pixels,
+                        &updates,
+                    )
+                })
+                .await
+                .map_err(LuaError::external)?;
+
+                let Some(new_mips) = maybe_new_mips else {
+                    return Ok(false); // Пиксели не изменились
+                };
+
+                // 4. Короткая блокировка записи: применяем новые MIP-уровни и ставим в очередь GPU
+                let upload_handle = {
+                    let mut guard = state
+                        .write()
+                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".into()))?;
+                    let texture = guard
+                        .get_scene_mut()
+                        .get_texture_mut(texture_id)
+                        .ok_or_else(|| LuaError::RuntimeError("Texture not found".into()))?;
+
+                    texture
+                        .apply_computed_mips(base_revision, new_mips)
+                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+
+                    renderer
+                        .sync_texture(guard.get_scene(), texture_id)
+                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?
+                }; // <-- RwLockWriteGuard сброшен
+
+                // 5. Асинхронно ждём отправки обновлённой текстуры в OpenGL
+                if let Some(handle) = upload_handle {
+                    handle
+                        .await
+                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?
+                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                }
+
+                Ok(true)
+            }
+        });
     }
 }
 impl FromLua for LuaTexture {

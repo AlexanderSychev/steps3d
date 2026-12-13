@@ -454,6 +454,67 @@ impl TryFrom<Picture> for MipMappedTexture {
     }
 }
 impl MipMappedTexture {
+    /// Сделать копию базового (0-го) MIP-уровня и параметров для фоновой обработки
+    pub fn clone_base_for_update(&self) -> (usize, usize, FilterType, Revision, Vec<Srgba<u8>>) {
+        (
+            self.width,
+            self.height,
+            self.filter,
+            self.revision,
+            self.pixels[0].clone(),
+        )
+    }
+
+    /// Посчитать новые MIP-уровни вне блокировки сцены (вызывать в spawn_blocking)
+    pub fn compute_updated_mips(
+        width: usize,
+        height: usize,
+        filter: FilterType,
+        mut base_pixels: Vec<Srgba<u8>>,
+        updates: &[(usize, usize, Srgba<u8>)],
+    ) -> Option<Vec<Vec<Srgba<u8>>>> {
+        if updates.is_empty() {
+            return None;
+        }
+
+        let mut changed = false;
+        for &(x, y, color) in updates {
+            if x < width && y < height {
+                let idx = y * width + x;
+                if base_pixels[idx] != color {
+                    base_pixels[idx] = color;
+                    changed = true;
+                }
+            }
+        }
+
+        if !changed {
+            return None;
+        }
+
+        let mips = MipMappedTextureGenerator::Pixels(base_pixels)
+            .generate_mip_levels(width, height, filter);
+        Some(mips)
+    }
+
+    /// Применить заранее посчитанные MIP-уровни.
+    /// Возвращает `Err`, если текстуру успели изменить параллельно (несовпадение ревизий).
+    pub fn apply_computed_mips(
+        &mut self,
+        expected_revision: Revision,
+        new_mips: Vec<Vec<Srgba<u8>>>,
+    ) -> SimpleResult<()> {
+        if self.revision != expected_revision {
+            return Err(simple_error!(
+                "Texture was modified concurrently while computing mips"
+            ));
+        }
+
+        self.pixels = new_mips;
+        self.revision.bump();
+        Ok(())
+    }
+
     /// Создать текстуру из изображения
     pub fn try_from_picture(
         picture: Picture,

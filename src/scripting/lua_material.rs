@@ -11,7 +11,7 @@ use palette::Srgba;
 use std::sync::Arc;
 
 /// Обертка над материалом для Luau-скриптов
-#[derive(Debug, Clone, CopyGetters)]
+#[derive(Clone, CopyGetters)]
 pub struct LuaMaterial {
     /// Идентификатор материала
     #[getset(get_copy = "pub with_prefix")]
@@ -19,18 +19,28 @@ pub struct LuaMaterial {
     /// Ссылка на состояние Luau-приложения
     #[getset(skip)]
     state: SharedLuaApplicationState,
+    /// Ссылка на рендерер
+    renderer: Arc<RenderPipeline>,
 }
 impl LuaMaterial {
     /// Создать обертку
-    pub fn new(id: MaterialId, state: SharedLuaApplicationState) -> Self {
-        Self { id, state }
+    pub fn new(
+        id: MaterialId,
+        state: SharedLuaApplicationState,
+        renderer: Arc<RenderPipeline>,
+    ) -> Self {
+        Self {
+            id,
+            state,
+            renderer,
+        }
     }
 }
 impl LuaStaticMethods for LuaMaterial {
     fn create_static_methods(
         lua: &Lua,
         state: SharedLuaApplicationState,
-        _renderer: Arc<RenderPipeline>,
+        renderer: Arc<RenderPipeline>,
     ) -> LuaResult<Table> {
         let material_subtable = lua.create_table()?;
         let state_for_new = Arc::clone(&state);
@@ -69,7 +79,11 @@ impl LuaStaticMethods for LuaMaterial {
 
                 let material_id = app_state.get_scene_mut().register_material(material);
 
-                Ok(LuaMaterial::new(material_id, Arc::clone(&state)))
+                Ok(LuaMaterial::new(
+                    material_id,
+                    Arc::clone(&state),
+                    Arc::clone(&renderer),
+                ))
             })?,
         )?;
         Ok(material_subtable)
@@ -116,7 +130,11 @@ impl UserData for LuaMaterial {
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
             if let Some(texture_id) = material.diffuse_texture {
                 return if state.get_scene().has_texture(texture_id) {
-                    Ok(Some(LuaTexture::new(texture_id, Arc::clone(&this.state))))
+                    Ok(Some(LuaTexture::new(
+                        texture_id,
+                        Arc::clone(&this.state),
+                        Arc::clone(&this.renderer),
+                    )))
                 } else {
                     Err(LuaError::RuntimeError(String::from("Texture not found")))
                 };
