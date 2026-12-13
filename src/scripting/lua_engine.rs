@@ -2,13 +2,14 @@
 
 use super::lua_camera::LuaCamera;
 use super::lua_color::LuaColor;
+use super::lua_errors::simple_error_to_lua_error;
 use super::lua_input_state::LuaInput;
 use super::lua_light::LuaLight;
 use super::lua_material::LuaMaterial;
 use super::lua_mesh::LuaMesh;
 use super::lua_pivot::LuaPivot;
 use super::lua_texture::LuaTexture;
-use super::lua_utils::create_utils_table;
+use super::lua_utils::{ScriptTaskGroup, create_utils_table};
 use crate::graphics::{NodeId, Scene};
 use crate::opengl::RenderPipeline;
 use crate::sdl::SdlInputState;
@@ -17,6 +18,8 @@ use glam::Vec3;
 use mlua::{Lua, Result as LuaResult, Table, VmState};
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, RwLock};
@@ -158,9 +161,9 @@ pub fn spawn_script_engine(
     state: SharedLuaApplicationState,
     renderer: Arc<RenderPipeline>,
     script_source: String,
-    frame_rx: watch::Receiver<f64>,
+    frame_tx: watch::Sender<f64>,
 ) -> SimpleResult<ScriptEngineHandle> {
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (exit_tx, exit_rx) = mpsc::channel();
     let cancel_requested = Arc::new(AtomicBool::new(false));
     let worker_cancel_requested = Arc::clone(&cancel_requested);
@@ -171,29 +174,27 @@ pub fn spawn_script_engine(
             let exit = match Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => {
                     let local = LocalSet::new();
-                    local.block_on(&rt, async move {
-                        tokio::select! {
-                            res = run_luau_vm(
-                                state,
-                                renderer,
-                                &script_source,
-                                Arc::clone(&worker_cancel_requested),
-                                frame_rx,
-                            ) => {
-                                match res {
-                                    Ok(()) if worker_cancel_requested.load(Ordering::Acquire) => {
-                                        ScriptExit::Stopped
-                                    }
-                                    Ok(()) => ScriptExit::Finished,
-                                    Err(_) if worker_cancel_requested.load(Ordering::Acquire) => {
-                                        ScriptExit::Stopped
-                                    }
-                                    Err(err) => ScriptExit::Failed(err.to_string()),
-                                }
-                            }
-                            _ = shutdown_rx.changed() => ScriptExit::Stopped,
+                    let result = local.block_on(
+                        &rt,
+                        run_luau_vm(
+                            state,
+                            renderer,
+                            &script_source,
+                            Arc::clone(&worker_cancel_requested),
+                            frame_tx,
+                            shutdown_rx,
+                        ),
+                    );
+                    match result {
+                        Ok(()) if worker_cancel_requested.load(Ordering::Acquire) => {
+                            ScriptExit::Stopped
                         }
-                    })
+                        Ok(()) => ScriptExit::Finished,
+                        Err(_) if worker_cancel_requested.load(Ordering::Acquire) => {
+                            ScriptExit::Stopped
+                        }
+                        Err(err) => ScriptExit::Failed(err.to_string()),
+                    }
                 }
                 Err(err) => ScriptExit::Failed(format!("Failed to start Tokio runtime: {err}")),
             };
@@ -210,9 +211,13 @@ pub fn spawn_script_engine(
     })
 }
 
-fn install_luau_shutdown_interrupt(lua: &Lua, cancel_requested: Arc<AtomicBool>) {
+fn install_luau_shutdown_interrupt(
+    lua: &Lua,
+    cancel_requested: Arc<AtomicBool>,
+    cancel_children: Arc<AtomicBool>,
+) {
     lua.set_interrupt(move |_| {
-        if cancel_requested.load(Ordering::Acquire) {
+        if cancel_requested.load(Ordering::Acquire) || cancel_children.load(Ordering::Acquire) {
             Err(mlua::Error::RuntimeError(
                 "Script execution cancelled".to_string(),
             ))
@@ -251,12 +256,19 @@ async fn run_luau_vm(
     renderer: Arc<RenderPipeline>,
     script_source: &str,
     cancel_requested: Arc<AtomicBool>,
-    frame_rx: watch::Receiver<f64>,
+    frame_tx: watch::Sender<f64>,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) -> LuaResult<()> {
     use palette::Srgba;
 
     let lua = Lua::new();
-    install_luau_shutdown_interrupt(&lua, cancel_requested.clone());
+    let cancel_children = Arc::new(AtomicBool::new(false));
+    let task_group = Rc::new(RefCell::new(ScriptTaskGroup::new()));
+    install_luau_shutdown_interrupt(
+        &lua,
+        Arc::clone(&cancel_requested),
+        Arc::clone(&cancel_children),
+    );
     let cranberry = lua.create_table()?;
 
     // 1. Асинхронная пауза (уступает управление Tokio)
@@ -279,10 +291,17 @@ async fn run_luau_vm(
     let renderer_background = Arc::clone(&renderer);
     cranberry.set(
         "set_background_color",
-        lua.create_function(move |_, color: LuaColor| {
-            let color: LinSrgba<f32> = Srgba::<u8>::from(color).into_linear();
-            let _ = renderer_background.set_background_color(color);
-            Ok(())
+        lua.create_async_function(move |_, color: LuaColor| {
+            let renderer = Arc::clone(&renderer_background);
+            async move {
+                let color: LinSrgba<f32> = Srgba::<u8>::from(color).into_linear();
+                renderer
+                    .set_background_color(color)
+                    .await
+                    .map_err(simple_error_to_lua_error)?
+                    .map_err(simple_error_to_lua_error)?;
+                Ok(())
+            }
         })?,
     )?;
 
@@ -292,7 +311,9 @@ async fn run_luau_vm(
             &lua,
             Arc::clone(&renderer),
             cancel_requested.clone(),
-            frame_rx,
+            frame_tx,
+            Rc::clone(&task_group),
+            Arc::clone(&cancel_children),
         )?,
     )?;
     cranberry.set(
@@ -344,7 +365,15 @@ async fn run_luau_vm(
     // Регистрируем модуль в глобальной области видимости Luau
     lua.globals().set("cranberry", cranberry)?;
 
-    lua.load(script_source).exec_async().await?;
+    let script_result = tokio::select! {
+        result = lua.load(script_source).exec_async() => result,
+        _ = shutdown_rx.changed() => Err(mlua::Error::RuntimeError(
+            "Script execution cancelled".to_string(),
+        )),
+    };
+
+    ScriptTaskGroup::cancel_and_join(task_group, cancel_children).await;
+    script_result?;
     Ok(())
 }
 
@@ -391,7 +420,11 @@ mod tests {
     fn shutdown_interrupt_stops_non_yielding_luau_loop() {
         let lua = Lua::new();
         let cancel_requested = Arc::new(AtomicBool::new(false));
-        install_luau_shutdown_interrupt(&lua, Arc::clone(&cancel_requested));
+        install_luau_shutdown_interrupt(
+            &lua,
+            Arc::clone(&cancel_requested),
+            Arc::new(AtomicBool::new(false)),
+        );
 
         let cancel_from_other_thread = Arc::clone(&cancel_requested);
         let shutdown_thread = thread::spawn(move || {

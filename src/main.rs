@@ -56,7 +56,7 @@ fn main() -> SimpleResult<()> {
     context.consume_commands()?;
 
     // 1. Создаём канал синхронизации кадров (хранит последнее dt в секундах)
-    let (frame_tx, frame_rx) = tokio::sync::watch::channel(0.0_f64);
+    let (frame_tx, _frame_rx) = tokio::sync::watch::channel(0.0_f64);
 
     // Запуск фонового скриптового движка Luau + Tokio
     let script_source = std::fs::read_to_string("./resources/scripts/main.luau")
@@ -65,7 +65,7 @@ fn main() -> SimpleResult<()> {
         Arc::clone(&app_state),
         Arc::clone(&renderer),
         script_source,
-        frame_rx,
+        frame_tx.clone(),
     )?;
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
