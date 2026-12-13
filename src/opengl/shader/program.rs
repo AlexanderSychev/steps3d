@@ -403,6 +403,11 @@ impl ShaderProgram {
         self.id
     }
 
+    /// Получить дескриптор задачи инициализации шейдерной программы
+    pub(in crate::opengl) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
+        self.init_handle.clone()
+    }
+
     /// Получить статус инициализации шейдерной программы
     pub fn get_init_status(&self) -> GpuInitStatus {
         GpuInitStatus::from(&self.init_handle)

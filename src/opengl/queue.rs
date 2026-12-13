@@ -3,8 +3,11 @@
 use super::context::OpenGlContext;
 use super::handles::OpenGlContextId;
 use simple_error::{SimpleResult, simple_error};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll, Waker};
 
 /// Команда для рендерера OpenGL
 pub trait RenderCommand: Send + 'static {
@@ -28,28 +31,90 @@ where
     }
 }
 
-/// Дескриптор задания для рендерера
+/// Внутреннее общее состояние задачи рендерера
+#[derive(Debug)]
+struct TaskState<T> {
+    result: OnceLock<SimpleResult<T>>,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+impl<T> TaskState<T> {
+    fn new() -> Self {
+        Self {
+            result: OnceLock::new(),
+            wakers: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Записать результат и разбудить все ожидающие Future
+    fn complete(&self, res: SimpleResult<T>) {
+        if self.result.set(res).is_ok() {
+            let wakers = {
+                let mut registered = self
+                    .wakers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                std::mem::take(&mut *registered)
+            };
+            for waker in wakers {
+                waker.wake();
+            }
+        }
+    }
+}
+
+/// Дескриптор задания для рендерера.
+/// Поддерживает как синхронный поллинг (`try_get`), так и асинхронное ожидание (`.await`).
 #[derive(Debug, Clone)]
 pub struct RenderTaskHandle<T> {
-    result: Arc<OnceLock<SimpleResult<T>>>,
+    state: Arc<TaskState<T>>,
 }
 
 impl<T> RenderTaskHandle<T> {
-    /// Неблокирующая проверка результата
+    /// Неблокирующая проверка результата (полностью совместима с существующим кодом)
     pub fn try_get(&self) -> Option<&SimpleResult<T>> {
-        self.result.get()
+        self.state.result.get()
     }
 
-    /// Блокирующее ожидание результата (только для фоновых потоков!)
+    /// Блокирующее ожидание результата (только для синхронных фоновых потоков!)
     pub fn wait(&self) -> &SimpleResult<T> {
-        self.result.wait()
+        self.state.result.wait()
     }
 
     /// Вспомогательный конструктор для сразу проваленной задачи
     fn failed(message: &str) -> Self {
-        let slot = Arc::new(OnceLock::new());
-        let _ = slot.set(Err(simple_error!(message)));
-        Self { result: slot }
+        let state = Arc::new(TaskState::new());
+        state.complete(Err(simple_error!(message)));
+        Self { state }
+    }
+}
+
+/// Позволяет ожидать завершения команды OpenGL через `.await`.
+/// Возвращает `SimpleResult<T>`, клонируя результат (если `T: Clone`).
+impl<T: Clone> Future for RenderTaskHandle<T> {
+    type Output = SimpleResult<T>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // 1. Быстрый путь: результат уже готов
+        if let Some(res) = self.state.result.get() {
+            return Poll::Ready(res.clone());
+        }
+
+        // Регистрируем Waker и повторно проверяем результат под той же блокировкой,
+        // что использует complete() при извлечении ожидающих задач. Это исключает
+        // потерю пробуждения между проверкой и возвратом Pending.
+        let mut wakers = self
+            .state
+            .wakers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(res) = self.state.result.get() {
+            return Poll::Ready(res.clone());
+        }
+        if !wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
+            wakers.push(cx.waker().clone());
+        }
+        Poll::Pending
     }
 }
 
@@ -70,13 +135,11 @@ where
 /// Отправитель команд OpenGL. В отличие от контекста, может быть использован из любого потока.
 #[derive(Debug, Clone)]
 pub struct RenderQueueCommandProducer {
-    /// Идентификатор контекста OpenGL
     context_id: OpenGlContextId,
-    /// Межпотоковый отправитель команд (что-то вроде "канала" из Go)
     producer: Sender<Box<dyn ErasedRenderCommand>>,
 }
+
 impl RenderQueueCommandProducer {
-    /// Создать нового отправителя
     pub(in crate::opengl) fn new(
         context_id: OpenGlContextId,
         producer: Sender<Box<dyn ErasedRenderCommand>>,
@@ -87,25 +150,22 @@ impl RenderQueueCommandProducer {
         }
     }
 
-    /// Получить идентификатор контекста OpenGL
     pub fn get_context_id(&self) -> OpenGlContextId {
         self.context_id
     }
 
-    /// Отправить команду в очередь. Возвращает булев флаг успешности отправки.
-    /// Неуспешная отправка означает, что контекст-приемник уже "умер".
+    /// Отправить команду в очередь. Возвращает хендл, который можно опрашивать или ожидать через `.await`.
     pub fn publish<C>(&self, command: C) -> RenderTaskHandle<C::Output>
     where
         C: RenderCommand,
     {
-        let slot = Arc::new(OnceLock::new());
-        let slot_for_worker = Arc::clone(&slot);
+        let state = Arc::new(TaskState::new());
+        let state_for_worker = Arc::clone(&state);
         let boxed_cmd = Box::new(command);
 
-        // Стираем тип C::Output, сохраняя результат в OnceLock
         let erased = Box::new(move |context: &mut OpenGlContext| {
             let output = boxed_cmd.execute(context);
-            let _ = slot_for_worker.set(Ok(output));
+            state_for_worker.complete(Ok(output));
         });
 
         if let Err(err) = self.producer.send(erased) {
@@ -117,22 +177,19 @@ impl RenderQueueCommandProducer {
             return RenderTaskHandle::failed("OpenGL context has been destroyed");
         }
 
-        RenderTaskHandle { result: slot }
+        RenderTaskHandle { state }
     }
 }
 
 /// Очередь команд рендеринга
 #[derive(Debug)]
 pub struct RenderQueue {
-    /// Идентификатор контекста OpenGL
     context_id: OpenGlContextId,
-    /// Межпотоковый получатель команд
     consumer: Receiver<Box<dyn ErasedRenderCommand>>,
-    /// Межпотоковый отправитель команд
     producer: Sender<Box<dyn ErasedRenderCommand>>,
 }
+
 impl RenderQueue {
-    /// Создать новую очередь команд
     pub(in crate::opengl) fn new(context_id: OpenGlContextId) -> Self {
         let (producer, consumer) = std::sync::mpsc::channel();
         Self {
@@ -142,12 +199,10 @@ impl RenderQueue {
         }
     }
 
-    /// Создать и вернуть отправителя команд
     pub(in crate::opengl) fn take_producer(&self) -> RenderQueueCommandProducer {
         RenderQueueCommandProducer::new(self.context_id, self.producer.clone())
     }
 
-    /// Проверить, что очередь принадлежит указанному контексту
     pub(in crate::opengl) fn ensure_context(
         &self,
         context_id: OpenGlContextId,
@@ -163,7 +218,6 @@ impl RenderQueue {
         }
     }
 
-    /// Извлечь следующую команду, если очередь не пуста
     pub(in crate::opengl) fn try_recv_command(&self) -> Option<Box<dyn ErasedRenderCommand>> {
         self.consumer.try_recv().ok()
     }
@@ -172,11 +226,8 @@ impl RenderQueue {
 /// Снимок статуса инициализации GPU-ресурса или группы ресурсов.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuInitStatus {
-    /// Операция ещё не завершена: команда может ждать в очереди или выполняться.
     Pending,
-    /// Инициализация завершилась успешно.
     Ready,
-    /// Одна или несколько уже завершившихся операций завершились ошибкой.
     Failed(Vec<String>),
 }
 
@@ -192,9 +243,6 @@ impl From<&RenderTaskHandle<SimpleResult<()>>> for GpuInitStatus {
 }
 
 impl GpuInitStatus {
-    /// Агрегирует снимки статусов. Пустой набор считается готовым.
-    /// Ошибка имеет приоритет над Pending: группа уже не сможет целиком стать Ready.
-    /// В `Failed` входят только ошибки, наблюдаемые в этих снимках.
     pub fn aggregate(statuses: &[Self]) -> Self {
         let mut failures = Vec::new();
         let mut has_pending = false;
@@ -224,15 +272,15 @@ mod gpu_init_status_tests {
     fn handle_with_result(
         result: SimpleResult<SimpleResult<()>>,
     ) -> RenderTaskHandle<SimpleResult<()>> {
-        let slot = Arc::new(OnceLock::new());
-        let _ = slot.set(result);
-        RenderTaskHandle { result: slot }
+        let state = Arc::new(TaskState::new());
+        state.complete(result);
+        RenderTaskHandle { state }
     }
 
     #[test]
     fn status_distinguishes_pending_queue_and_initialization_errors() {
         let pending = RenderTaskHandle {
-            result: Arc::new(OnceLock::new()),
+            state: Arc::new(TaskState::new()),
         };
         let queue_error = handle_with_result(Err(simple_error!("queue is closed")));
         let init_error = handle_with_result(Ok(Err(simple_error!("invalid texture size"))));
@@ -250,6 +298,45 @@ mod gpu_init_status_tests {
             GpuInitStatus::from(&handle_with_result(Ok(Ok(())))),
             GpuInitStatus::Ready
         );
+    }
+
+    #[test]
+    fn awaiting_task_wakes_registered_executor() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::{Wake, Waker};
+
+        #[derive(Debug)]
+        struct WakeCounter(AtomicUsize);
+
+        impl Wake for WakeCounter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let state = Arc::new(TaskState::new());
+        let mut handle = RenderTaskHandle {
+            state: Arc::clone(&state),
+        };
+        let counter = Arc::new(WakeCounter(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        let mut context = Context::from_waker(&waker);
+
+        assert!(matches!(
+            Pin::new(&mut handle).poll(&mut context),
+            Poll::Pending
+        ));
+        state.complete(Ok(()));
+
+        assert!(counter.0.load(Ordering::SeqCst) > 0);
+        assert!(matches!(
+            Pin::new(&mut handle).poll(&mut context),
+            Poll::Ready(Ok(()))
+        ));
     }
 
     #[test]

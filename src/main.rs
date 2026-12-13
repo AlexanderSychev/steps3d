@@ -55,6 +55,9 @@ fn main() -> SimpleResult<()> {
     )?);
     context.consume_commands()?;
 
+    // 1. Создаём канал синхронизации кадров (хранит последнее dt в секундах)
+    let (frame_tx, frame_rx) = tokio::sync::watch::channel(0.0_f64);
+
     // Запуск фонового скриптового движка Luau + Tokio
     let script_source = std::fs::read_to_string("./resources/scripts/main.luau")
         .map_err(|err| simple_error!("Failed to load main.luau: {err}"))?;
@@ -62,6 +65,7 @@ fn main() -> SimpleResult<()> {
         Arc::clone(&app_state),
         Arc::clone(&renderer),
         script_source,
+        frame_rx,
     )?;
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
@@ -69,9 +73,12 @@ fn main() -> SimpleResult<()> {
     let mut script_finished = false;
     let mut script_error = None;
     let mut pending_resize_handles = Vec::new();
+    let mut last_frame_instant = Instant::now(); // Для точного замера dt между кадрами
 
     'running: loop {
         let frame_start = Instant::now();
+        let dt = frame_start.duration_since(last_frame_instant).as_secs_f64();
+        last_frame_instant = frame_start;
 
         // Неблокирующе проверяем, завершился ли фоновый скрипт.
         if !script_finished {
@@ -196,6 +203,8 @@ fn main() -> SimpleResult<()> {
         }
         window.swap_buffers();
 
+        let _ = frame_tx.send(dt);
+
         // Удерживаем частоту ~60 FPS
         let remaining = TARGET_FRAME_TIME.saturating_sub(frame_start.elapsed());
         if !remaining.is_zero() {
@@ -204,6 +213,7 @@ fn main() -> SimpleResult<()> {
     }
 
     // 5. Корректное завершение (Graceful Shutdown)
+    drop(frame_tx);
     let worker_shutdown_result = script_worker.shutdown();
     drop(renderer);
     drop(app_state);

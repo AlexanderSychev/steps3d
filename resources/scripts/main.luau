@@ -7,18 +7,6 @@ local Key = cranberry.input.KeyboardButton
 local deg2rad = cranberry.utils.degrees_to_radians
 local Logger = cranberry.utils.Logger
 
-local function wait_for_gpu()
-	while true do
-		local status = cranberry.utils.get_gpu_init_status()
-		if status.state == "ready" then
-			return
-		elseif status.state == "failed" then
-			error(table.concat(status.errors, "\n"))
-		end
-		cranberry.wait(0.016)
-	end
-end
-
 Logger.debug("Cranberry Engine: инициализация сцены из Luau...")
 
 -- 1. Ресурсы и материалы
@@ -94,10 +82,10 @@ local camera = cranberry.Camera.new({
 	active = true,
 })
 
-wait_for_gpu()
+cranberry.utils.await_gpu_ready()
 
 -- === ПОТОК 1: Моргающая шахматная текстура ===
-cranberry.spawn(function()
+cranberry.utils.spawn(function()
 	local function redraw(mirror: boolean)
 		checkerboard_texture:bulk_set_pixel({
 			{ x = 0, y = 0, color = if mirror then WHITE else BLACK },
@@ -116,7 +104,7 @@ cranberry.spawn(function()
 end)
 
 -- === ПОТОК 2: Вращение центрального куба ===
-cranberry.spawn(function()
+cranberry.utils.spawn(function()
 	local last_time = cranberry.utils.time()
 	while true do
 		local now = cranberry.utils.time()
@@ -124,12 +112,12 @@ cranberry.spawn(function()
 		last_time = now
 
 		cube:turn(0.5 * dt, 0.8 * dt, 0.0)
-		cranberry.wait(0.016)
+		cranberry.utils.wait_frame()
 	end
 end)
 
 -- === ПОТОК 3: Отложенный спавн и орбита второго куба ===
-cranberry.spawn(function()
+cranberry.utils.spawn(function()
 	cranberry.wait(1.5)
 
 	local orbit_pivot = cranberry.Pivot.new()
@@ -151,30 +139,30 @@ cranberry.spawn(function()
 		hero_cube:set_position(1.2, math.sin(elapsed * 2.5) * 0.35, 0.0)
 		hero_cube:turn(1.2 * dt, 2.4 * dt, 0.6 * dt)
 
-		cranberry.wait(0.016)
+		cranberry.utils.wait_frame()
 	end
 end)
 
 -- === ПОТОК 4: Пульсация фонового освещения ===
-cranberry.spawn(function()
+cranberry.utils.spawn(function()
 	local pulse_color = cranberry.Color.new(15, 13, 38)
 	while true do
 		local t = cranberry.utils.time()
 		pulse_color.red = math.round((0.06 + (math.sin(t * 2.0) + 1.0) * 0.05) * 255)
 		cranberry.set_ambient_color(pulse_color)
-		cranberry.wait(0.016)
+		cranberry.utils.wait_frame()
 	end
 end)
 
 -- Резиновая уточка (.gltf-модель)
--- cranberry.spawn(function()
+-- cranberry.utils.spawn(function()
 --   local duck_model = cranberry.Pivot.new_from_gltf("./resources/models/Duck.glb")
 --   local duck = duck_model.roots[1]
 --   duck:set_position(0.0, 0.0, 8.0)
 -- end)
 
 -- Фонарный столб (.gltf-модель)
-cranberry.spawn(function()
+cranberry.utils.spawn(function()
   local lantern_model = cranberry.Pivot.new_from_gltf("./resources/models/Lantern.glb")
   local lantern = lantern_model.roots[1]
   lantern:set_position(-3.0, -1.2, 3.0)
@@ -219,5 +207,5 @@ while true do
 		camera:translate_local(dx, dy, dz)
 	end
 
-	cranberry.wait(0.016)
+  cranberry.utils.wait_frame()
 end

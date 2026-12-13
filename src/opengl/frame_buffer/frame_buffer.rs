@@ -663,7 +663,7 @@ impl FrameBuffer {
     }
 
     /// Получить дескриптор инициализации буфера кадра
-    pub(super) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
+    pub(in crate::opengl) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
         self.init_handle.clone()
     }
 

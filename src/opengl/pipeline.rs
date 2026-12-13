@@ -195,6 +195,22 @@ impl RenderPipeline {
         })
     }
 
+    /// Асинхронно дождаться готовности обязательных ресурсов конвейера.
+    pub async fn wait_core_initialized(&self) -> SimpleResult<()> {
+        self.init_handle.clone().await??;
+        self.main_shader_program.get_init_handle().await??;
+        self.mirror_shader_program.get_init_handle().await??;
+
+        let mirror_frame_buffer_init_handle = self
+            .mirror_frame_buffer
+            .lock()
+            .map_err(|_| simple_error!("Mirror framebuffer mutex poisoned"))?
+            .get_init_handle();
+        mirror_frame_buffer_init_handle.await??;
+
+        Ok(())
+    }
+
     /// Синхронизировать новые и удалённые меши/текстуры сцены с GPU
     pub fn sync_scene(&self, scene: &Scene) -> SimpleResult<()> {
         let mut cache = self

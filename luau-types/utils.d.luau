@@ -28,7 +28,14 @@ export type LoggerModule = {
 --[[ Дополнительные утилиты ]]
 export type UtilsModule = {
   --[[ Получить статус инициализации GPU ]]
-  get_gpu_init_status: () -> GpuInitStatus,
+  await_gpu_ready: () -> (),
+  --[[ Ожидать следующий кадр ]]
+  wait_frame: () -> (),
+  --[[
+    Запустить независимую фоновую корутину (задачу)
+    @param callback Функция с циклом поведения объекта
+  ]]
+  spawn: (callback: () -> ()) -> (),
   --[[ Получить текущее время в секундах с плавающей точкой (используется таймер Rust) ]]
   time: () -> number,
   --[[

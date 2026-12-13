@@ -8,7 +8,7 @@ use super::lua_material::LuaMaterial;
 use super::lua_mesh::LuaMesh;
 use super::lua_pivot::LuaPivot;
 use super::lua_texture::LuaTexture;
-use super::lua_utils::{LuaRingCounter, create_logger};
+use super::lua_utils::create_utils_table;
 use crate::graphics::{NodeId, Scene};
 use crate::opengl::RenderPipeline;
 use crate::sdl::SdlInputState;
@@ -158,6 +158,7 @@ pub fn spawn_script_engine(
     state: SharedLuaApplicationState,
     renderer: Arc<RenderPipeline>,
     script_source: String,
+    frame_rx: watch::Receiver<f64>,
 ) -> SimpleResult<ScriptEngineHandle> {
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let (exit_tx, exit_rx) = mpsc::channel();
@@ -177,6 +178,7 @@ pub fn spawn_script_engine(
                                 renderer,
                                 &script_source,
                                 Arc::clone(&worker_cancel_requested),
+                                frame_rx,
                             ) => {
                                 match res {
                                     Ok(()) if worker_cancel_requested.load(Ordering::Acquire) => {
@@ -249,11 +251,12 @@ async fn run_luau_vm(
     renderer: Arc<RenderPipeline>,
     script_source: &str,
     cancel_requested: Arc<AtomicBool>,
+    frame_rx: watch::Receiver<f64>,
 ) -> LuaResult<()> {
     use palette::Srgba;
 
     let lua = Lua::new();
-    install_luau_shutdown_interrupt(&lua, cancel_requested);
+    install_luau_shutdown_interrupt(&lua, cancel_requested.clone());
     let cranberry = lua.create_table()?;
 
     // 1. Асинхронная пауза (уступает управление Tokio)
@@ -283,66 +286,15 @@ async fn run_luau_vm(
         })?,
     )?;
 
-    // Утилитарные функции
-    let utils_subtable = lua.create_table()?;
-    let start_instant = std::time::Instant::now();
-    let renderer_gpu_status = Arc::clone(&renderer);
-    utils_subtable.set(
-        "get_gpu_init_status",
-        lua.create_function(move |lua, ()| {
-            use crate::opengl::GpuInitStatus;
-
-            let status = renderer_gpu_status.get_init_status();
-
-            let result = lua.create_table()?;
-            match status {
-                GpuInitStatus::Pending => {
-                    result.set("state", "pending")?;
-                    result.set("errors", lua.create_table()?)?;
-                }
-                GpuInitStatus::Ready => {
-                    result.set("state", "ready")?;
-                    result.set("errors", lua.create_table()?)?;
-                }
-                GpuInitStatus::Failed(errors) => {
-                    result.set("state", "failed")?;
-                    result.set("errors", errors)?;
-                }
-            }
-
-            Ok(result)
-        })?,
-    )?;
     cranberry.set(
-        "spawn",
-        lua.create_function(|_, func: mlua::Function| {
-            tokio::task::spawn_local(async move {
-                if let Err(err) = func.call_async::<()>(()).await {
-                    log::error!("Luau spawned task error: {:?}", err);
-                }
-            });
-            Ok(())
-        })?,
+        "utils",
+        create_utils_table(
+            &lua,
+            Arc::clone(&renderer),
+            cancel_requested.clone(),
+            frame_rx,
+        )?,
     )?;
-    utils_subtable.set("Logger", create_logger(&lua)?)?;
-    utils_subtable.set(
-        "RingCounter",
-        LuaRingCounter::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
-    )?;
-    utils_subtable.set(
-        "time",
-        lua.create_function(move |_, ()| Ok(start_instant.elapsed().as_secs_f64()))?,
-    )?;
-    utils_subtable.set(
-        "degrees_to_radians",
-        lua.create_function(|_, degrees: f64| Ok(degrees.to_radians()))?,
-    )?;
-    utils_subtable.set(
-        "radians_to_degrees",
-        lua.create_function(|_, radians: f64| Ok(radians.to_degrees()))?,
-    )?;
-    cranberry.set("utils", utils_subtable)?;
-
     cranberry.set(
         "Mesh",
         LuaMesh::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
