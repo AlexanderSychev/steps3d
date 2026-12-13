@@ -336,14 +336,6 @@ pub(super) fn create_utils_table(
         "time",
         lua.create_function(move |_, ()| Ok(start_instant.elapsed().as_secs_f64()))?,
     )?;
-    utils.set(
-        "degrees_to_radians",
-        lua.create_function(|_, degrees: f64| Ok(degrees.to_radians()))?,
-    )?;
-    utils.set(
-        "radians_to_degrees",
-        lua.create_function(|_, radians: f64| Ok(radians.to_degrees()))?,
-    )?;
 
     Ok(utils)
 }

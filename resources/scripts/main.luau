@@ -4,7 +4,6 @@ local BLACK = cranberry.Color.new(0, 0, 0)
 local WHITE = cranberry.Color.new(255, 255, 255)
 
 local Key = cranberry.input.KeyboardButton
-local deg2rad = cranberry.utils.degrees_to_radians
 local Logger = cranberry.utils.Logger
 
 Logger.debug("Cranberry Engine: инициализация сцены из Luau...")
@@ -44,7 +43,7 @@ cube:set_position(0.0, 0.0, 5.0)
 
 local floor = cranberry.Mesh.new_quad(floor_mat, 10.0, 10.0)
 floor:set_position(0.0, -1.2, 5.0)
-floor:rotate(deg2rad(90.0), 0.0, 0.0)
+floor:rotate(math.rad(90.0), 0.0, 0.0)
 
 local sphere = cranberry.Mesh.new_sphere(0.6, 24, 32, sphere_mat)
 sphere:set_position(-1.8, -0.4, 5.5)
@@ -58,7 +57,7 @@ local dir_light = cranberry.Light.new({
 	intensity = 0.4,
 	color = cranberry.Color.new(255, 240, 210),
 })
-dir_light:rotate(deg2rad(35.0), deg2rad(45.0), 0.0)
+dir_light:rotate(math.rad(35.0), math.rad(45.0), 0.0)
 
 local point_light = cranberry.Light.new({
 	type = "point",
@@ -72,16 +71,16 @@ local spot_light = cranberry.Light.new({
 	type = "spot",
 	intensity = 6.0,
 	range = 10.0,
-	inner_angle = deg2rad(20.0),
-	outer_angle = deg2rad(35.0),
+	inner_angle = math.rad(20.0),
+	outer_angle = math.rad(35.0),
 	color = cranberry.Color.new(255, 90, 90),
 })
 spot_light:set_position(2.2, 0.5, 3.5)
-spot_light:rotate(0.0, deg2rad(-45.0), 0.0)
+spot_light:rotate(0.0, math.rad(-45.0), 0.0)
 
 -- 4. Камера
 local camera = cranberry.Camera.new({
-	field_of_view = deg2rad(60.0),
+	field_of_view = math.rad(60.0),
 	active = true,
 })
 
@@ -174,7 +173,7 @@ end)
 local camera_yaw = 0.0
 local camera_pitch = 0.0
 local MOUSE_SENSITIVITY = 0.0025
-local MAX_PITCH = deg2rad(89.0)
+local MAX_PITCH = math.rad(89.0)
 local last_time = cranberry.utils.time()
 
 while true do
