@@ -68,6 +68,7 @@ fn main() -> SimpleResult<()> {
     let mut event_pump = window.event_pump()?;
     let mut script_finished = false;
     let mut script_error = None;
+    let mut pending_resize_handles = Vec::new();
 
     'running: loop {
         let frame_start = Instant::now();
@@ -121,7 +122,7 @@ fn main() -> SimpleResult<()> {
                         && width > 0
                         && height > 0
                     {
-                        renderer.resize(width, height)?;
+                        pending_resize_handles.push(renderer.resize(width, height));
                         let mut state_guard = app_state
                             .write()
                             .map_err(|_| simple_error!("Application state lock poisoned"))?;
@@ -175,6 +176,16 @@ fn main() -> SimpleResult<()> {
 
         // 4. Исполнение очереди OpenGL и показ кадра на главном потоке
         context.consume_commands()?;
+        let mut unfinished_resize_handles = Vec::new();
+        for handle in pending_resize_handles.drain(..) {
+            match handle.try_get() {
+                None => unfinished_resize_handles.push(handle),
+                Some(Err(err)) | Some(Ok(Err(err))) => return Err(err.clone()),
+                Some(Ok(Ok(()))) => {}
+            }
+        }
+        pending_resize_handles = unfinished_resize_handles;
+
         if let Some(handle) = frame_handle
             && let Some(result) = handle.try_get()
         {

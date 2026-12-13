@@ -86,7 +86,7 @@ pub struct RenderPipeline {
     /// Материал по умолчанию (для узлов без назначенного материала)
     default_material: Material,
     /// Буфер кадра для зеркальных отражений
-    mirror_frame_buffer: FrameBuffer,
+    mirror_frame_buffer: Arc<Mutex<FrameBuffer>>,
 }
 impl RenderPipeline {
     /// Создать конвейер отрисовки
@@ -191,7 +191,7 @@ impl RenderPipeline {
             scene_cache,
             settings: RwLock::new(RenderSettings::default()),
             default_material: Material::default(),
-            mirror_frame_buffer,
+            mirror_frame_buffer: Arc::new(Mutex::new(mirror_frame_buffer)),
         })
     }
 
@@ -204,18 +204,26 @@ impl RenderPipeline {
         cache.sync(scene)
     }
 
-    /// Обновить размер области вывода (Viewport)
-    pub fn resize(
-        &self,
-        width: u32,
-        height: u32,
-    ) -> SimpleResult<()> {
-        self
-            .render_producer
+    /// Изменить размер общего буфера зеркальных отражений и области вывода.
+    ///
+    /// Обе операции выполняются одной командой очереди, чтобы кадры, поставленные
+    /// после resize, использовали согласованные размеры FBO и viewport.
+    pub fn resize(&self, width: u32, height: u32) -> RenderTaskHandle<SimpleResult<()>> {
+        let mirror_frame_buffer = Arc::clone(&self.mirror_frame_buffer);
+        self.render_producer
             .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                // Свёрнутое окно может сообщить нулевой размер; сохраняем прежние ресурсы
+                // и viewport до получения следующих ненулевых размеров.
+                if width == 0 || height == 0 {
+                    return Ok(());
+                }
+
+                mirror_frame_buffer
+                    .lock()
+                    .map_err(|_| simple_error!("Mirror framebuffer mutex poisoned"))?
+                    .resize(context, width, height)?;
                 context.get_viewport_manager_mut().resize(width, height)
-            });
-        Ok(())
+            })
     }
 
     /// Изменить цвет фонового (рассеянного) освещения из любого потока
@@ -323,7 +331,11 @@ impl RenderPipeline {
 
         let main_shader_program_id = self.main_shader_program.get_id();
         let mirror_shader_program_id = self.mirror_shader_program.get_id();
-        let mirror_frame_buffer_id = self.mirror_frame_buffer.get_id();
+        let mirror_frame_buffer_id = self
+            .mirror_frame_buffer
+            .lock()
+            .map_err(|_| simple_error!("Mirror framebuffer mutex poisoned"))?
+            .get_id();
         let scene_cache_frame = Arc::clone(&self.scene_cache);
 
         // Коллбэк отрисовки всех незеркальных объектов
@@ -540,7 +552,12 @@ impl RenderPipeline {
             GpuInitStatus::from(&self.init_handle),
             self.main_shader_program.get_init_status(),
             self.mirror_shader_program.get_init_status(),
-            self.mirror_frame_buffer.get_init_status(),
+            self.mirror_frame_buffer
+                .lock()
+                .map(|frame_buffer| frame_buffer.get_init_status())
+                .unwrap_or_else(|_| {
+                    GpuInitStatus::Failed(vec!["Mirror framebuffer mutex poisoned".to_string()])
+                }),
         ])
     }
 
