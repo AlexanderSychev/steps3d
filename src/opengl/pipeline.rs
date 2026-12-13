@@ -11,14 +11,11 @@ use super::scene_cache::OpenGlSceneCache;
 use super::shader::GpuLight;
 use super::shader::{ProgramBindGuard, Shader, ShaderProgram, ShaderType};
 use super::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
-use super::viewport::ViewportRect;
-use crate::graphics::{
-    MIRROR_Z, Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
-};
+use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use palette::{LinSrgba, Srgba};
 use simple_error::{SimpleResult, simple_error};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 const LOCAL_PLANE: Vec4 = Vec4::new(0.0, 0.0, 1.0, 0.0);
 
@@ -55,17 +52,6 @@ struct RenderItemSnapshot {
     mirror_multiplier: f32,
     /// Прозрачность поверхности
     opacity: f32,
-}
-
-struct ScenePass {
-    /// Матрица "вид-проекция"
-    view_projection: Mat4,
-    /// Размеры области просмотра
-    viewport: ViewportRect,
-    /// Флаг отражения
-    include_mirrors: bool,
-    /// Флаг очистки
-    clear: bool,
 }
 
 /// Настройки рендеринга
@@ -332,8 +318,6 @@ impl RenderPipeline {
             }
         }
 
-        let render_items: Vec<RenderItemSnapshot> = vec![];
-
         let ambient_color = self.get_ambient_color()?;
 
         let main_shader_program_id = self.main_shader_program.get_id();
@@ -346,14 +330,9 @@ impl RenderPipeline {
                                      gpu_lights: &[GpuLight],
                                      items: &[RenderItemSnapshot],
                                      cache: &OpenGlSceneCache,
-                                     view_projection: Mat4|
+                                     view_projection: Mat4,
+                                     maybe_clip_plane: Option<Vec4>|
               -> SimpleResult<()> {
-            // Очищаем основной буфер кадра
-            context.get_frame_buffer_cleaner().clean(
-                &context,
-                Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
-            )?;
-
             // Привязываем шейдер
             let mut shader_guard = ProgramBindGuard::try_new(context, main_shader_program_id)?;
 
@@ -375,9 +354,33 @@ impl RenderPipeline {
                 shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
                 shader_guard.set_uniform("object_color", &item.base_color)?;
 
+                let mut use_clip_plane = false;
+                if let Some(clip_plane) = maybe_clip_plane {
+                    use_clip_plane = true;
+                    shader_guard.set_uniform("clip_plane", &clip_plane)?;
+                }
+                shader_guard.set_uniform("use_clip_plane", &use_clip_plane)?;
+
                 let texture = cache.get_texture_or_fallback(item.texture_id);
-                let bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
-                gl_mesh.draw(bound_texture.get_context(), None)?;
+                let mut bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
+
+                if use_clip_plane {
+                    bound_texture
+                        .get_context_mut()
+                        .get_capability_manager_mut()
+                        .enable(Capability::ClipDistance0);
+                }
+
+                let result = gl_mesh.draw(bound_texture.get_context(), None);
+
+                if use_clip_plane {
+                    bound_texture
+                        .get_context_mut()
+                        .get_capability_manager_mut()
+                        .disable(Capability::ClipDistance0);
+                }
+
+                result?;
             }
 
             Ok(())
@@ -391,11 +394,14 @@ impl RenderPipeline {
               -> SimpleResult<()> {
             let reflection = reflection_matrix(mirror.world_plane);
             let reflection_view_projection = projection * view * reflection;
+            // Плоскость отсечения
+            let camera_world = view.inverse().transform_point3(Vec3::ZERO);
+            let mut clip_plane = mirror.world_plane;
+            if clip_plane.truncate().dot(camera_world) + clip_plane.w < 0.0 {
+                clip_plane = -clip_plane;
+            }
 
-            let ctx = std::cell::RefCell::new(context);
-
-            let mirror_frame_buffer_opengl_id = ctx
-                .borrow()
+            let mirror_frame_buffer_opengl_id = context
                 .get_handlers_registry()
                 .get_frame_buffers_mapper()
                 .get_native_descriptor_cloned(mirror_frame_buffer_id)
@@ -404,44 +410,61 @@ impl RenderPipeline {
                     simple_error!("Frame buffer {} not found", mirror_frame_buffer_id)
                 })?;
 
-            let mut frame_buffer_binding_ctx = ctx.borrow_mut();
-            let frame_buffer_binding: CommonBindingGuard<FrameBuffer> =
+            // Привязываем зеркальный буфер кадра для отрисовки
+            let mut frame_buffer_binding: CommonBindingGuard<FrameBuffer> =
                 CommonBindingGuard::try_new(
-                    &mut frame_buffer_binding_ctx,
+                    context,
                     mirror_frame_buffer_opengl_id.get(),
                     Some(FrameBufferTarget::DrawFramebuffer),
                 )?;
 
-            let mut temporary_ccw_direction_guard_ctx = ctx.borrow_mut();
-            let temporary_ccw_direction_guard = temporary_ccw_direction_guard_ctx
-                .get_faces_manager_mut()
-                .set_direction_temporary(FrontFaceDirection::CounterClockwise);
-
-            // Очищаем буфер кадра
-            frame_buffer_binding
+            // Запоминаем предыдущее направление обхода граней
+            let previous_direction = frame_buffer_binding
                 .get_context()
-                .get_frame_buffer_cleaner()
-                .clean(
-                    frame_buffer_binding.get_context(),
-                    Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
-                )?;
+                .get_faces_manager()
+                .get_direction();
 
-            let mirror_view = view * reflection;
-            draw_non_mirrors(
-                &mut ctx.borrow_mut(),
-                &gpu_lights,
-                &items,
-                &cache,
-                mirror_view * projection,
-            )?;
+            // Устанавливаем направление обхода граней для отражения
+            frame_buffer_binding
+                .get_context_mut()
+                .get_faces_manager_mut()
+                .set_direction(FrontFaceDirection::CounterClockwise);
+
+            let result = (|| {
+                // Очищаем зеркальный буфер кадра
+                frame_buffer_binding
+                    .get_context()
+                    .get_frame_buffer_cleaner()
+                    .clean(
+                        frame_buffer_binding.get_context(),
+                        Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
+                    )?;
+
+                // Рисуем отраженные незеркальные объекты
+                draw_non_mirrors(
+                    frame_buffer_binding.get_context_mut(),
+                    &gpu_lights,
+                    &items,
+                    &cache,
+                    projection * view * reflection,
+                    Some(clip_plane),
+                )
+            })();
+
+            // Восстанавливаем направление обхода граней после отрисовки отражения
+            frame_buffer_binding
+                .get_context_mut()
+                .get_faces_manager_mut()
+                .set_direction(previous_direction);
+
+            // Перехватываем ошибки отрисовки
+            result?;
 
             // Отвязывем буфер кадра
             drop(frame_buffer_binding);
-            drop(temporary_ccw_direction_guard);
 
             // Получаем идентификатор текстуры
-            let texture_id = ctx
-                .borrow()
+            let texture_id = context
                 .get_handlers_registry()
                 .get_frame_buffers_mapper()
                 .get_native_descriptor(mirror_frame_buffer_id)
@@ -450,9 +473,7 @@ impl RenderPipeline {
                     simple_error!("Frame buffer {} not found", mirror_frame_buffer_id)
                 })?;
 
-            let mut shader_guard_ctx = ctx.borrow_mut();
-            let mut shader_guard =
-                ProgramBindGuard::try_new(&mut shader_guard_ctx, mirror_shader_program_id)?;
+            let mut shader_guard = ProgramBindGuard::try_new(context, mirror_shader_program_id)?;
 
             let Some(gl_mesh) = cache.get_mesh(mirror.mesh_id) else {
                 return Ok(());
@@ -466,58 +487,42 @@ impl RenderPipeline {
             shader_guard.set_uniform("multiplier", &mirror.mirror_multiplier)?;
             shader_guard.set_uniform("opacity", &mirror.opacity)?;
 
-            let bound_texture = TextureBindingGuard::try_new(
+            let mut bound_texture = TextureBindingGuard::try_new(
                 shader_guard.get_context_mut(),
                 MipmappedTextureTarget::Texture2d.into(),
                 texture_id,
                 unit,
             )?;
-            gl_mesh.draw(bound_texture.get_context(), None)?;
-
-            Ok(())
+            gl_mesh.draw(bound_texture.get_context(), None)
         };
 
         let frame_handle =
             self.render_producer
                 .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-                    // Обертка для контекста, чтобы не угадывать "мысли" borrow checker-а
-                    let ctx = std::cell::RefCell::new(context);
-
-                    // Рисуем отражение
-                    let mirror_frame_buffer_opengl_id = ctx
-                        .borrow()
-                        .get_handlers_registry()
-                        .get_frame_buffers_mapper()
-                        .get_native_descriptor_cloned(mirror_frame_buffer_id)
-                        .map(|descriptor| descriptor.get_frame_buffer_id())
-                        .ok_or_else(|| {
-                            simple_error!("Frame buffer {} not found", mirror_frame_buffer_id)
-                        })?;
-
                     // Берем кэш сцены с блокировкой
                     let cache: std::sync::MutexGuard<'_, OpenGlSceneCache> = scene_cache_frame
                         .lock()
                         .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
 
+                    // Очищаем основной буфер кадра
+                    context.get_frame_buffer_cleaner().clean(
+                        &context,
+                        Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
+                    )?;
                     draw_non_mirrors(
-                        &mut ctx.borrow_mut(),
+                        context,
                         &gpu_lights,
                         &regular_render_items,
                         &cache,
-                        view * projection,
+                        projection * view,
+                        None,
                     )?;
 
                     // Для каждого объекта-зеркала:
                     //   1. Рисуем все не-зеркала в буфер кадра;
                     //   2. Рисуем зеркало;
                     for item in &mirror_render_items {
-                        draw_mirror(
-                            &mut ctx.borrow_mut(),
-                            &item,
-                            &gpu_lights,
-                            &regular_render_items,
-                            &cache,
-                        )?;
+                        draw_mirror(context, &item, &gpu_lights, &regular_render_items, &cache)?;
                     }
 
                     Ok(())
