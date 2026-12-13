@@ -6,10 +6,10 @@ use image::{DynamicImage, ImageReader, Rgba, RgbaImage, imageops::FilterType};
 use palette::Srgba;
 use rayon::prelude::*;
 use simple_error::{SimpleResult, simple_error};
-use std::path::Path;
-use std::sync::OnceLock;
 use std::fs::read;
 use std::io::Cursor;
+use std::path::Path;
+use std::sync::OnceLock;
 
 /// Изображение в памяти
 #[derive(Debug, Clone, CopyGetters, Getters)]
@@ -481,10 +481,7 @@ impl MipMappedTexture {
     }
 
     /// Создать текстуру из набора байт с автоматическим созданием MIP-уровней
-    pub fn try_from_bytes(
-        bytes: &[u8],
-        maybe_filter: Option<FilterType>,
-    ) -> SimpleResult<Self> {
+    pub fn try_from_bytes(bytes: &[u8], maybe_filter: Option<FilterType>) -> SimpleResult<Self> {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
         let reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()

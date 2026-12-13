@@ -73,9 +73,9 @@ impl LuaStaticMethods for LuaTexture {
                         let state_for_new = Arc::clone(&state);
                         async move {
                             // 1. Асинхронное чтение файла с диска (не занимает пул blocking)
-                            let bytes = tokio::fs::read(&path)
-                                .await
-                                .map_err(|e| mlua::Error::external(format!("Failed to read '{path}': {e}")))?;
+                            let bytes = tokio::fs::read(&path).await.map_err(|e| {
+                                mlua::Error::external(format!("Failed to read '{path}': {e}"))
+                            })?;
 
                             // 2. Декодирование изображения и генерация MIP-уровней в фоновом пуле CPU
                             let mip_tex = tokio::task::spawn_blocking(move || {

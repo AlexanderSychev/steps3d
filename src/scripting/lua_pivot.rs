@@ -7,8 +7,8 @@ use super::lua_texture::LuaMipmapFilter;
 use crate::graphics::{NodeId, PreparedGltfModel};
 use crate::opengl::RenderPipeline;
 use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, UserData, UserDataMethods};
-use std::sync::Arc;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Обертка над опорной точкой для Luau-скриптов
 #[derive(Debug, Clone)]
@@ -68,13 +68,11 @@ impl LuaStaticMethods for LuaPivot {
                         let renderer = Arc::clone(&renderer);
                         async move {
                             // 1. Асинхронно читаем корневой .glb / .gltf файл с диска
-                            let file_bytes = tokio::fs::read(&path)
-                                .await
-                                .map_err(|e| LuaError::external(format!("Failed to read '{path}': {e}")))?;
+                            let file_bytes = tokio::fs::read(&path).await.map_err(|e| {
+                                LuaError::external(format!("Failed to read '{path}': {e}"))
+                            })?;
 
-                            let base_path = PathBuf::from(&path)
-                                .parent()
-                                .map(|p| p.to_path_buf());
+                            let base_path = PathBuf::from(&path).parent().map(|p| p.to_path_buf());
 
                             // 2. Парсинг геометрии и генерация MIP-уровней в фоновом пуле CPU
                             let prepared = tokio::task::spawn_blocking(move || {

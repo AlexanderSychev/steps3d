@@ -212,9 +212,12 @@ impl OpenGlSceneCache {
         &self,
         id: TextureId,
     ) -> Option<RenderTaskHandle<SimpleResult<()>>> {
-        self.textures
-            .get(&id)
-            .and_then(|entry| entry.pending_upload.as_ref().map(|(_, handle)| handle.clone()))
+        self.textures.get(&id).and_then(|entry| {
+            entry
+                .pending_upload
+                .as_ref()
+                .map(|(_, handle)| handle.clone())
+        })
     }
 
     pub fn collect_upload_handles(
@@ -230,7 +233,11 @@ impl OpenGlSceneCache {
             }
         }
         for id in texture_ids {
-            if let Some((_, handle)) = self.textures.get(id).and_then(|e| e.pending_upload.as_ref()) {
+            if let Some((_, handle)) = self
+                .textures
+                .get(id)
+                .and_then(|e| e.pending_upload.as_ref())
+            {
                 handles.push(handle.clone());
             }
         }

@@ -12,8 +12,8 @@ use image::imageops::FilterType;
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::collections::HashMap;
-use std::path::Path;
 use std::fs::read;
+use std::path::Path;
 
 fn gltf_uv_to_engine(uv: [f32; 2]) -> Vec2 {
     // Textures are uploaded with their pixel rows flipped for OpenGL, while glTF's
@@ -155,8 +155,8 @@ impl PreparedGltfModel {
             .as_ref()
             .map(AsRef::as_ref)
             .unwrap_or_else(|| Path::new("./"));
-        let gltf::Gltf { document, blob } =
-            gltf::Gltf::from_slice(slice).map_err(|err| simple_error!("Failed to parse glTF: {err}"))?;
+        let gltf::Gltf { document, blob } = gltf::Gltf::from_slice(slice)
+            .map_err(|err| simple_error!("Failed to parse glTF: {err}"))?;
         let buffers = gltf::import_buffers(&document, Some(base_path), blob)
             .map_err(|err| simple_error!("Failed to import glTF buffers: {err}"))?;
         timer.finish();
@@ -655,12 +655,18 @@ mod tests {
         let model = model.instantiate_into(&mut scene).unwrap();
 
         assert_eq!(model.root_ids.len(), 1);
-        assert_eq!(scene.get_node(model.root_ids[0]).unwrap().get_parent(), None);
+        assert_eq!(
+            scene.get_node(model.root_ids[0]).unwrap().get_parent(),
+            None
+        );
         let child = scene
             .iter()
             .find_map(|(id, node)| (node.get_parent() == Some(model.root_ids[0])).then_some(id))
             .expect("child node should retain its hierarchy");
-        assert_eq!(scene.get_node(child).unwrap().get_parent(), Some(model.root_ids[0]));
+        assert_eq!(
+            scene.get_node(child).unwrap().get_parent(),
+            Some(model.root_ids[0])
+        );
     }
 
     #[test]
@@ -678,7 +684,8 @@ mod tests {
 
         assert_eq!(model.root_ids.len(), 2);
         assert!(
-            model.root_ids
+            model
+                .root_ids
                 .iter()
                 .all(|root| scene.get_node(*root).unwrap().get_parent().is_none())
         );
