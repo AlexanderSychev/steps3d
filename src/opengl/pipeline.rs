@@ -209,12 +209,13 @@ impl RenderPipeline {
         &self,
         width: u32,
         height: u32,
-    ) -> SimpleResult<RenderTaskHandle<SimpleResult<()>>> {
-        Ok(self
+    ) -> SimpleResult<()> {
+        self
             .render_producer
             .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
                 context.get_viewport_manager_mut().resize(width, height)
-            }))
+            });
+        Ok(())
     }
 
     /// Изменить цвет фонового (рассеянного) освещения из любого потока

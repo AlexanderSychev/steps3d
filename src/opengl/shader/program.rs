@@ -95,6 +95,10 @@ impl<'guard, 'native> ProgramBindGuard<'guard, 'native> {
             .get_native_descriptor_cloned(program_id)
             .ok_or_else(|| simple_error!("Shader program #{:?} not initialized yet", program_id))?;
 
+        context
+            .get_program_manager_mut()
+            .push_program(descriptor.get_opengl_id())?;
+
         Ok(Self {
             descriptor,
             context,

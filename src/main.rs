@@ -176,9 +176,12 @@ fn main() -> SimpleResult<()> {
         // 4. Исполнение очереди OpenGL и показ кадра на главном потоке
         context.consume_commands()?;
         if let Some(handle) = frame_handle
-            && let Some(Err(err)) = handle.try_get()
+            && let Some(result) = handle.try_get()
         {
-            return Err(err.clone());
+            match result {
+                Err(err) | Ok(Err(err)) => return Err(err.clone()),
+                Ok(Ok(())) => {}
+            }
         }
         window.swap_buffers();
 
