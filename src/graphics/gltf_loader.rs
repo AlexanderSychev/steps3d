@@ -13,6 +13,7 @@ use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::collections::HashMap;
 use std::path::Path;
+use std::fs::read;
 
 fn gltf_uv_to_engine(uv: [f32; 2]) -> Vec2 {
     // Textures are uploaded with their pixel rows flipped for OpenGL, while glTF's
@@ -62,6 +63,13 @@ struct PreparedNode {
     scale: Vec3,
     mesh_index: Option<usize>,
     children: Vec<usize>,
+}
+
+/// Результат добавления glTF-модели в сцену
+pub struct InstantiatedGltfModel {
+    pub root_ids: Vec<NodeId>,
+    pub mesh_ids: Vec<MeshId>,
+    pub texture_ids: Vec<TextureId>,
 }
 
 fn prepare_selected_nodes(
@@ -123,18 +131,32 @@ pub struct PreparedGltfModel {
 }
 
 impl PreparedGltfModel {
-    /// Загрузить и подготовить модель с диска (безопасно вызывать в spawn_blocking)
+    /// Загрузить и подготовить модель с диска
     pub fn load_from_file<P: AsRef<Path>>(
         path: P,
         maybe_filter: Option<FilterType>,
     ) -> SimpleResult<Self> {
+        let base_path = path.as_ref().parent().unwrap_or_else(|| Path::new("./"));
+        let bytes = read(&path).map_err(|err| simple_error!(err.to_string()))?;
+        Self::load_from_slice(&bytes, Some(base_path), maybe_filter)
+    }
+
+    /// Загрузить и подготовить модель из памяти
+    pub fn load_from_slice<P: AsRef<Path>>(
+        slice: &[u8],
+        base_path: Option<P>,
+        maybe_filter: Option<FilterType>,
+    ) -> SimpleResult<Self> {
         let full_timer = ExecutionTimer::new("load_from_file");
 
-        let path = path.as_ref();
-        let base_path = path.parent().unwrap_or_else(|| Path::new("./"));
         let timer = ExecutionTimer::new("import document and buffers");
+
+        let base_path: &Path = base_path
+            .as_ref()
+            .map(AsRef::as_ref)
+            .unwrap_or_else(|| Path::new("./"));
         let gltf::Gltf { document, blob } =
-            gltf::Gltf::open(path).map_err(|err| simple_error!("Failed to parse glTF: {err}"))?;
+            gltf::Gltf::from_slice(slice).map_err(|err| simple_error!("Failed to parse glTF: {err}"))?;
         let buffers = gltf::import_buffers(&document, Some(base_path), blob)
             .map_err(|err| simple_error!("Failed to import glTF buffers: {err}"))?;
         timer.finish();
@@ -353,7 +375,7 @@ impl PreparedGltfModel {
     }
 
     /// Добавить выбранную сцену модели в Scene и вернуть ее независимые корневые узлы.
-    pub fn instantiate_into(self, scene: &mut Scene) -> SimpleResult<Vec<NodeId>> {
+    pub fn instantiate_into(self, scene: &mut Scene) -> SimpleResult<InstantiatedGltfModel> {
         let texture_ids: Vec<TextureId> = self
             .textures
             .into_iter()
@@ -377,10 +399,12 @@ impl PreparedGltfModel {
 
         let mut registered_meshes: Vec<Vec<(MeshId, Option<MaterialId>)>> =
             Vec::with_capacity(self.meshes.len());
+        let mut all_mesh_ids = Vec::new();
         for prim_list in self.meshes {
             let mut reg_prims = Vec::with_capacity(prim_list.len());
             for prim in prim_list {
                 let mesh_id = scene.register_mesh(prim.mesh);
+                all_mesh_ids.push(mesh_id);
                 let mat_id = prim
                     .material_index
                     .and_then(|idx| material_ids.get(idx).copied());
@@ -423,11 +447,18 @@ impl PreparedGltfModel {
                 }
             }
         }
-        Ok(self
+
+        let root_ids = self
             .root_node_indices
             .iter()
             .filter_map(|root_index| created_nodes.get(root_index).copied())
-            .collect())
+            .collect();
+
+        Ok(InstantiatedGltfModel {
+            root_ids,
+            mesh_ids: all_mesh_ids,
+            texture_ids,
+        })
     }
 }
 
@@ -621,15 +652,15 @@ mod tests {
         };
         let mut scene = Scene::default();
 
-        let roots = model.instantiate_into(&mut scene).unwrap();
+        let model = model.instantiate_into(&mut scene).unwrap();
 
-        assert_eq!(roots.len(), 1);
-        assert_eq!(scene.get_node(roots[0]).unwrap().get_parent(), None);
+        assert_eq!(model.root_ids.len(), 1);
+        assert_eq!(scene.get_node(model.root_ids[0]).unwrap().get_parent(), None);
         let child = scene
             .iter()
-            .find_map(|(id, node)| (node.get_parent() == Some(roots[0])).then_some(id))
+            .find_map(|(id, node)| (node.get_parent() == Some(model.root_ids[0])).then_some(id))
             .expect("child node should retain its hierarchy");
-        assert_eq!(scene.get_node(child).unwrap().get_parent(), Some(roots[0]));
+        assert_eq!(scene.get_node(child).unwrap().get_parent(), Some(model.root_ids[0]));
     }
 
     #[test]
@@ -643,11 +674,11 @@ mod tests {
         };
         let mut scene = Scene::default();
 
-        let roots = model.instantiate_into(&mut scene).unwrap();
+        let model = model.instantiate_into(&mut scene).unwrap();
 
-        assert_eq!(roots.len(), 2);
+        assert_eq!(model.root_ids.len(), 2);
         assert!(
-            roots
+            model.root_ids
                 .iter()
                 .all(|root| scene.get_node(*root).unwrap().get_parent().is_none())
         );

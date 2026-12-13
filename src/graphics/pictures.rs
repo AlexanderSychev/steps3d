@@ -8,6 +8,8 @@ use rayon::prelude::*;
 use simple_error::{SimpleResult, simple_error};
 use std::path::Path;
 use std::sync::OnceLock;
+use std::fs::read;
+use std::io::Cursor;
 
 /// Изображение в памяти
 #[derive(Debug, Clone, CopyGetters, Getters)]
@@ -473,9 +475,20 @@ impl MipMappedTexture {
     pub fn try_from_file<P: AsRef<Path>>(
         path: P,
         maybe_filter: Option<FilterType>,
-    ) -> SimpleResult<MipMappedTexture> {
+    ) -> SimpleResult<Self> {
+        let bytes = read(path).map_err(|err| simple_error!(err.to_string()))?;
+        Self::try_from_bytes(&bytes, maybe_filter)
+    }
+
+    /// Создать текстуру из набора байт с автоматическим созданием MIP-уровней
+    pub fn try_from_bytes(
+        bytes: &[u8],
+        maybe_filter: Option<FilterType>,
+    ) -> SimpleResult<Self> {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
-        let reader = ImageReader::open(path).map_err(|err| simple_error!(err.to_string()))?;
+        let reader = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|err| simple_error!(err.to_string()))?;
         let picture = reader
             .decode()
             .map_err(|err| simple_error!(err.to_string()))?;

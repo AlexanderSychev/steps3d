@@ -211,6 +211,35 @@ impl RenderPipeline {
         Ok(())
     }
 
+    /// Синхронизировать сцену и вернуть хендл загрузки конкретной текстуры (если она в процессе)
+    pub fn sync_texture(
+        &self,
+        scene: &Scene,
+        texture_id: TextureId,
+    ) -> SimpleResult<Option<RenderTaskHandle<SimpleResult<()>>>> {
+        let mut cache = self
+            .scene_cache
+            .lock()
+            .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
+        cache.sync(scene)?;
+        Ok(cache.get_texture_upload_handle(texture_id))
+    }
+
+    /// Синхронизировать сцену и вернуть хендлы загрузки указанных мешей и текстур
+    pub fn sync_resources(
+        &self,
+        scene: &Scene,
+        mesh_ids: &[MeshId],
+        texture_ids: &[TextureId],
+    ) -> SimpleResult<Vec<RenderTaskHandle<SimpleResult<()>>>> {
+        let mut cache = self
+            .scene_cache
+            .lock()
+            .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
+        cache.sync(scene)?;
+        Ok(cache.collect_upload_handles(mesh_ids, texture_ids))
+    }
+
     /// Синхронизировать новые и удалённые меши/текстуры сцены с GPU
     pub fn sync_scene(&self, scene: &Scene) -> SimpleResult<()> {
         let mut cache = self

@@ -207,6 +207,37 @@ impl OpenGlSceneCache {
         Ok(())
     }
 
+    /// Получить дескриптор инициализации текущей pending-загрузки текстуры (если она ещё грузится в GPU)
+    pub fn get_texture_upload_handle(
+        &self,
+        id: TextureId,
+    ) -> Option<RenderTaskHandle<SimpleResult<()>>> {
+        self.textures
+            .get(&id)
+            .and_then(|entry| entry.pending_upload.as_ref().map(|(_, handle)| handle.clone()))
+    }
+
+    pub fn collect_upload_handles(
+        &self,
+        mesh_ids: &[MeshId],
+        texture_ids: &[TextureId],
+    ) -> Vec<RenderTaskHandle<SimpleResult<()>>> {
+        let mut handles = Vec::with_capacity(mesh_ids.len() + texture_ids.len());
+
+        for id in mesh_ids {
+            if let Some((_, handle)) = self.meshes.get(id).and_then(|e| e.pending_upload.as_ref()) {
+                handles.push(handle.clone());
+            }
+        }
+        for id in texture_ids {
+            if let Some((_, handle)) = self.textures.get(id).and_then(|e| e.pending_upload.as_ref()) {
+                handles.push(handle.clone());
+            }
+        }
+
+        handles
+    }
+
     /// Получить агрегированный статус инициализации всех GPU-ресурсов кэша.
     /// Включает fallback-текстуру, используемую для материалов без текстуры.
     pub fn get_init_status(&self) -> GpuInitStatus {

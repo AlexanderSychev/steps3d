@@ -72,9 +72,15 @@ impl LuaStaticMethods for LuaTexture {
                         let renderer = Arc::clone(&renderer);
                         let state_for_new = Arc::clone(&state);
                         async move {
+                            // 1. Асинхронное чтение файла с диска (не занимает пул blocking)
+                            let bytes = tokio::fs::read(&path)
+                                .await
+                                .map_err(|e| mlua::Error::external(format!("Failed to read '{path}': {e}")))?;
+
+                            // 2. Декодирование изображения и генерация MIP-уровней в фоновом пуле CPU
                             let mip_tex = tokio::task::spawn_blocking(move || {
-                                MipMappedTexture::try_from_file(
-                                    &path,
+                                MipMappedTexture::try_from_bytes(
+                                    &bytes,
                                     maybe_filter.map(|value| value.into()),
                                 )
                             })
@@ -82,16 +88,26 @@ impl LuaStaticMethods for LuaTexture {
                             .map_err(mlua::Error::external)?
                             .map_err(|e| mlua::Error::external(e.to_string()))?;
 
-                            let tex_id: TextureId = {
+                            // 3. Регистрация в сцене и постановка в очередь OpenGL (короткая блокировка)
+                            let (tex_id, upload_handle) = {
                                 let mut app_state = state_for_new.write().map_err(|_| {
                                     LuaError::RuntimeError("State lock poisoned".to_string())
                                 })?;
                                 let id = app_state.get_scene_mut().register_texture(mip_tex);
-                                renderer
-                                    .sync_scene(app_state.get_scene())
+                                let handle = renderer
+                                    .sync_texture(app_state.get_scene(), id)
                                     .map_err(|e| mlua::Error::external(e.to_string()))?;
-                                id
-                            };
+                                (id, handle)
+                            }; // <-- RwLockWriteGuard гарантированно сброшен до .await!
+
+                            // 4. Асинхронно ждём фактической загрузки текстуры в видеопамять
+                            if let Some(handle) = upload_handle {
+                                handle
+                                    .await
+                                    .map_err(|e| mlua::Error::external(e.to_string()))?
+                                    .map_err(|e| mlua::Error::external(e.to_string()))?;
+                            }
+
                             Ok(LuaTexture::new(tex_id, Arc::clone(&state_for_new)))
                         }
                     },

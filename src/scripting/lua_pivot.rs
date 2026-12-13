@@ -8,6 +8,7 @@ use crate::graphics::{NodeId, PreparedGltfModel};
 use crate::opengl::RenderPipeline;
 use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, UserData, UserDataMethods};
 use std::sync::Arc;
+use std::path::PathBuf;
 
 /// Обертка над опорной точкой для Luau-скриптов
 #[derive(Debug, Clone)]
@@ -66,10 +67,20 @@ impl LuaStaticMethods for LuaPivot {
                         let state = Arc::clone(&state);
                         let renderer = Arc::clone(&renderer);
                         async move {
-                            // 1. Парсинг файла и генерация MIP-уровней в фоновом пуле Tokio
+                            // 1. Асинхронно читаем корневой .glb / .gltf файл с диска
+                            let file_bytes = tokio::fs::read(&path)
+                                .await
+                                .map_err(|e| LuaError::external(format!("Failed to read '{path}': {e}")))?;
+
+                            let base_path = PathBuf::from(&path)
+                                .parent()
+                                .map(|p| p.to_path_buf());
+
+                            // 2. Парсинг геометрии и генерация MIP-уровней в фоновом пуле CPU
                             let prepared = tokio::task::spawn_blocking(move || {
-                                PreparedGltfModel::load_from_file(
-                                    &path,
+                                PreparedGltfModel::load_from_slice(
+                                    &file_bytes,
+                                    base_path,
                                     maybe_filter.map(|value| value.into()),
                                 )
                             })
@@ -77,22 +88,35 @@ impl LuaStaticMethods for LuaPivot {
                             .map_err(LuaError::external)?
                             .map_err(simple_error_to_lua_error)?;
 
-                            // 2. Регистрация в Scene и отправка текстур/мешей в OpenGL
-                            let root_ids = {
+                            // 3. Короткая блокировка: добавляем в сцену и ставим в очередь OpenGL
+                            let (root_ids, upload_handles) = {
                                 let mut app_state = state.write().map_err(|_| {
                                     LuaError::RuntimeError("State lock poisoned".into())
                                 })?;
-                                let roots = prepared
+                                let instantiated = prepared
                                     .instantiate_into(app_state.get_scene_mut())
                                     .map_err(simple_error_to_lua_error)?;
-                                renderer
-                                    .sync_scene(app_state.get_scene())
-                                    .map_err(simple_error_to_lua_error)?;
-                                roots
-                            };
 
-                            // Keep the Lua return shape stable for one or many model roots:
-                            // { roots = { LuaPivot, ... } }.
+                                let handles = renderer
+                                    .sync_resources(
+                                        app_state.get_scene(),
+                                        &instantiated.mesh_ids,
+                                        &instantiated.texture_ids,
+                                    )
+                                    .map_err(simple_error_to_lua_error)?;
+
+                                (instantiated.root_ids, handles)
+                            }; // <-- RwLockWriteGuard освобождён до .await
+
+                            // 4. Параллельно ждём завершения всех команд загрузки в OpenGL
+                            for handle in upload_handles {
+                                handle
+                                    .await
+                                    .map_err(simple_error_to_lua_error)?
+                                    .map_err(simple_error_to_lua_error)?;
+                            }
+
+                            // 5. Возвращаем в Luau уже полностью готовую модель на GPU
                             let roots = lua.create_table()?;
                             for (index, root_id) in root_ids.into_iter().enumerate() {
                                 roots.raw_set(

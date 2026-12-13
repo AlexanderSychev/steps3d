@@ -9,6 +9,9 @@ local Logger = cranberry.utils.Logger
 
 Logger.debug("Cranberry Engine: инициализация сцены из Luau...")
 
+-- Ждем готовности рендерера
+cranberry.utils.await_gpu_ready()
+
 -- 1. Ресурсы и материалы
 local crate_tex = cranberry.Texture.new_from_file("./resources/textures/crate.png")
 local crate_mat = cranberry.Material.new({ diffuse_texture = crate_tex })
@@ -81,8 +84,6 @@ local camera = cranberry.Camera.new({
 	field_of_view = deg2rad(60.0),
 	active = true,
 })
-
-cranberry.utils.await_gpu_ready()
 
 -- === ПОТОК 1: Моргающая шахматная текстура ===
 cranberry.utils.spawn(function()
