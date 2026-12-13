@@ -25,10 +25,10 @@ Logger.debug("Cranberry Engine: инициализация сцены из Luau.
 local crate_tex = cranberry.Texture.new_from_file("./resources/textures/crate.png")
 local crate_mat = cranberry.Material.new({ diffuse_texture = crate_tex })
 
-local floor_tex = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall.png")
 local floor_mat = cranberry.Material.new({
   base_color = cranberry.Color.new(180, 175, 165),
-  diffuse_texture = floor_tex,
+  mirror = true,
+  mirror_multiplier = 0.7
 })
 
 local sphere_mat = cranberry.Material.new({

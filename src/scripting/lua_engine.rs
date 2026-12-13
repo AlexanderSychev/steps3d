@@ -273,6 +273,15 @@ async fn run_luau_vm(
                 .map_err(|e| mlua::Error::external(e.to_string()))
         })?,
     )?;
+    let renderer_background = Arc::clone(&renderer);
+    cranberry.set(
+        "set_background_color",
+        lua.create_function(move |_, color: LuaColor| {
+            let color: LinSrgba<f32> = Srgba::<u8>::from(color).into_linear();
+            let _ = renderer_background.set_background_color(color);
+            Ok(())
+        })?,
+    )?;
 
     // Утилитарные функции
     let utils_subtable = lua.create_table()?;

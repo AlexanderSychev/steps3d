@@ -341,6 +341,13 @@ impl RenderPipeline {
             GpuLight::upload_all(&gpu_lights, &mut shader_guard)?;
             shader_guard.set_uniform("diffuse_texture", &unit)?;
 
+            let mut use_clip_plane = false;
+            if let Some(clip_plane) = maybe_clip_plane {
+                use_clip_plane = true;
+                shader_guard.set_uniform("clip_plane", &clip_plane)?;
+            }
+            shader_guard.set_uniform("use_clip_plane", &use_clip_plane)?;
+
             // Рисуем объекты
             for item in items {
                 let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
@@ -354,16 +361,13 @@ impl RenderPipeline {
                 shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
                 shader_guard.set_uniform("object_color", &item.base_color)?;
 
-                let mut use_clip_plane = false;
-                if let Some(clip_plane) = maybe_clip_plane {
-                    use_clip_plane = true;
-                    shader_guard.set_uniform("clip_plane", &clip_plane)?;
-                }
-                shader_guard.set_uniform("use_clip_plane", &use_clip_plane)?;
-
                 let texture = cache.get_texture_or_fallback(item.texture_id);
                 let mut bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
 
+                let previous_clip_state = bound_texture
+                    .get_context()
+                    .get_capability_manager()
+                    .is_capability_enabled(Capability::ClipDistance0);
                 if use_clip_plane {
                     bound_texture
                         .get_context_mut()
@@ -377,7 +381,7 @@ impl RenderPipeline {
                     bound_texture
                         .get_context_mut()
                         .get_capability_manager_mut()
-                        .disable(Capability::ClipDistance0);
+                        .set_capability(Capability::ClipDistance0, previous_clip_state);
                 }
 
                 result?;
@@ -487,7 +491,7 @@ impl RenderPipeline {
             shader_guard.set_uniform("multiplier", &mirror.mirror_multiplier)?;
             shader_guard.set_uniform("opacity", &mirror.opacity)?;
 
-            let mut bound_texture = TextureBindingGuard::try_new(
+            let bound_texture = TextureBindingGuard::try_new(
                 shader_guard.get_context_mut(),
                 MipmappedTextureTarget::Texture2d.into(),
                 texture_id,
