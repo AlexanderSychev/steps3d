@@ -1,6 +1,7 @@
 //! Различные вспомогательные функции и объекты
 
 use std::time::Instant;
+use strum::{Display as StrumDisplay, VariantArray};
 
 /// Таймер для измерения времени выполнения операций
 #[derive(Debug)]
@@ -60,5 +61,66 @@ impl<'a> Rollbacker<'a> {
 impl Drop for Rollbacker<'_> {
     fn drop(&mut self) {
         self.rollback();
+    }
+}
+
+/// Функции плавного изменения значения с использованием выбранной кривой
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray, StrumDisplay)]
+pub enum Easing {
+    /// Линейная интерполяция
+    Linear,
+    /// Квадратичная кривая с ускорением
+    QuadIn,
+    /// Квадратичная кривая с замедлением
+    QuadOut,
+    /// Квадратичная кривая с ускорением и замедлением
+    QuadInOut,
+    /// Кубическая кривая с ускорением
+    CubicIn,
+    /// Кубическая кривая с замедлением
+    CubicOut,
+    /// Кубическая кривая с ускорением и замедлением
+    CubicInOut,
+    /// Синусоидальная кривая с ускорением
+    SineInOut,
+    /// Кривая с отскоком в конце
+    BackOut,
+}
+impl Easing {
+    /// Вычисляет значение плавной интерполяции для заданного прогресса `t`
+    #[inline]
+    pub fn sample(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => t,
+
+            Self::QuadIn => t * t,
+            Self::QuadOut => 1.0 - (1.0 - t) * (1.0 - t),
+            Self::QuadInOut => {
+                if t < 0.5 {
+                    2.0 * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(2) * 0.5
+                }
+            }
+
+            Self::CubicIn => t * t * t,
+            Self::CubicOut => 1.0 - (1.0 - t).powi(3),
+            Self::CubicInOut => {
+                if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+                }
+            }
+
+            Self::SineInOut => -((std::f32::consts::PI * t).cos() - 1.0) * 0.5,
+
+            Self::BackOut => {
+                const C1: f32 = 1.70158;
+                const C3: f32 = C1 + 1.0;
+                1.0 + C3 * (t - 1.0).powi(3) + C1 * (t - 1.0).powi(2)
+            }
+        }
     }
 }

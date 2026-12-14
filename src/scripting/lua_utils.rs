@@ -1,6 +1,7 @@
 //! Утилиты для Lua-скриптов
 use super::lua_errors::simple_error_to_lua_error;
 use crate::opengl::RenderPipeline;
+use crate::utils::Easing;
 use getset::CopyGetters;
 use mlua::{Function, Lua, Result as LuaResult, Table, UserData, UserDataFields, UserDataMethods};
 use std::cell::RefCell;
@@ -8,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+use strum::VariantArray;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, spawn_local};
 
@@ -336,6 +338,16 @@ pub(super) fn create_utils_table(
         "time",
         lua.create_function(move |_, ()| Ok(start_instant.elapsed().as_secs_f64()))?,
     )?;
+
+    let easing_table = lua.create_table()?;
+    for easing in Easing::VARIANTS {
+        let easing = *easing;
+        easing_table.set(
+            easing.to_string(),
+            lua.create_function(move |_, value: f32| Ok(easing.sample(value)))?,
+        )?;
+    }
+    utils.set("Easing", easing_table)?;
 
     Ok(utils)
 }
