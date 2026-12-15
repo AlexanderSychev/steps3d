@@ -1,8 +1,8 @@
 //! Шейдерная программа
 
 use super::super::context::OpenGlContext;
-use super::super::handles::{ShaderId, ShaderProgramDescriptor, ShaderProgramId};
-use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
+use super::super::handles::{OpenGlContextId, ShaderId, ShaderProgramDescriptor, ShaderProgramId};
+use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::shader_object::Shader;
 use super::uniform::{UniformData, UniformMetadata};
 use crate::utils::Rollbacker;
@@ -215,165 +215,173 @@ pub struct ShaderProgram {
     id: ShaderProgramId,
     /// Связь с контекстом OpenGL
     render_producer: RenderQueueCommandProducer,
-    /// Дескриптор инициализации шейдера
-    init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 impl ShaderProgram {
+    /// Инициализация шейдерной программы в контексте OpenGL
+    fn init(
+        context: &mut OpenGlContext<'_>,
+        shaders_ids: &[(ShaderId, OpenGlContextId)],
+    ) -> SimpleResult<ShaderProgramId> {
+        context.ensure_current()?;
+
+        // Валидация шейдеров
+        if shaders_ids.is_empty() {
+            return Err(simple_error!("Program must contain at least one shader"));
+        }
+        for (_, context_id) in shaders_ids {
+            context.ensure_same(*context_id)?;
+        }
+
+        let id = ShaderProgramId::next();
+
+        // Создаем дескриптор шейдерной программы
+        let opengl_id = unsafe { gl::CreateProgram() };
+        let opengl_id = NonZeroU32::new(opengl_id)
+            .ok_or_else(|| simple_error!("Failed to create shader program"))?;
+
+        let mut rollbacker = Rollbacker::new();
+        rollbacker.add_step(move || unsafe {
+            gl::DeleteProgram(opengl_id.get());
+        });
+
+        let attach_shader = |shader_id: &ShaderId| -> SimpleResult<()> {
+            let maybe_shader_opengl_id = context
+                .get_handlers_registry()
+                .get_shaders_mapper()
+                .get_native_descriptor(*shader_id);
+            match maybe_shader_opengl_id {
+                Some(shader_opengl_id) => unsafe {
+                    gl::AttachShader(opengl_id.get(), shader_opengl_id.get());
+                    Ok(())
+                },
+                None => Err(simple_error!(
+                    "Shader program #{:?} not initalized",
+                    shader_id
+                )),
+            }
+        };
+
+        // Добавляем шейдеры в программу
+        for (shader_id, _) in shaders_ids {
+            attach_shader(shader_id)?;
+        }
+
+        // Линкуем программу
+        let mut link_status = 0;
+        unsafe {
+            gl::LinkProgram(opengl_id.get());
+            gl::GetProgramiv(opengl_id.get(), gl::LINK_STATUS, &mut link_status);
+        }
+
+        // Если линковка не прошла успешно, то получаем ошибку
+        if link_status == 0 {
+            let mut log_length = 0;
+            unsafe {
+                gl::GetProgramiv(opengl_id.get(), gl::INFO_LOG_LENGTH, &mut log_length);
+            }
+            let log_capacity = usize::try_from(log_length).map_err(|err| {
+                simple_error!(
+                    "Invalid shader program info log length: {}",
+                    err.to_string()
+                )
+            })?;
+            if log_capacity == 0 {
+                return Err(simple_error!(
+                    "Failed to link shader program for unknown reason"
+                ));
+            }
+
+            let mut log = vec![0u8; log_capacity];
+            let mut written_length = 0;
+            unsafe {
+                gl::GetProgramInfoLog(
+                    opengl_id.get(),
+                    log_length,
+                    &mut written_length,
+                    log.as_mut_ptr().cast::<gl::types::GLchar>(),
+                );
+            }
+            let written_length = usize::try_from(written_length)
+                .map_err(|err| {
+                    simple_error!(
+                        "Invalid written shader program info log length: {}",
+                        err.to_string()
+                    )
+                })?
+                .min(log.len());
+            let log = String::from_utf8_lossy(&log[..written_length]).into_owned();
+
+            return Err(simple_error!(log));
+        }
+
+        // Открепляем шейдеры от программы
+        for (shader_id, _) in shaders_ids {
+            if let Some(shader_id) = context
+                .get_handlers_registry()
+                .get_shaders_mapper()
+                .get_native_descriptor(*shader_id)
+            {
+                unsafe {
+                    gl::DetachShader(opengl_id.get(), shader_id.get());
+                }
+            }
+        }
+
+        // Собираем кэш локаций всех активных uniform-переменных
+        let uniform_metadata = UniformMetadata::get_for_program(opengl_id)?;
+
+        // Записываем дескриптор в реестр контекста
+        context
+            .get_handlers_registry_mut()
+            .get_shader_programs_mapper_mut()
+            .set_native_descriptor(
+                id,
+                ShaderProgramDescriptor::new(opengl_id, uniform_metadata),
+            );
+
+        // Шейдерная программа успешно создалась, ничего откатывать не нужно
+        rollbacker.clear();
+
+        Ok(id)
+    }
+
+    /// Создать шейдерную программу асинхронно
+    pub async fn try_new_async(
+        render_producer: RenderQueueCommandProducer,
+        shaders: &[Shader],
+    ) -> SimpleResult<Self> {
+        let shaders_ids: Vec<(ShaderId, OpenGlContextId)> = shaders
+            .iter()
+            .map(|shader| (shader.get_id(), shader.get_context_id()))
+            .collect();
+        let task = render_producer.publish(
+            move |context: &mut OpenGlContext<'_>| -> SimpleResult<ShaderProgramId> {
+                Self::init(context, &shaders_ids)
+            },
+        );
+        let id = task.await??;
+
+        Ok(Self {
+            id,
+            render_producer: render_producer.clone(),
+        })
+    }
+
+    /// Создать шейдерную программу в текущем контексте OpenGL
     pub fn try_new_in_context(
         context: &mut OpenGlContext<'_>,
         shaders: &[Shader],
     ) -> SimpleResult<Self> {
-        if shaders.is_empty() {
-            return Err(simple_error!("Program must contain at least one shader"));
-        }
-        if shaders
+        let shaders_ids: Vec<(ShaderId, OpenGlContextId)> = shaders
             .iter()
-            .any(|shader| shader.get_context_id() != render_producer.get_context_id())
-        {
-            return Err(simple_error!("All shaders must belong to the same context"));
-        }
-    }
-
-    /// Создать шейдерную программу
-    pub fn try_new(
-        render_producer: RenderQueueCommandProducer,
-        shaders: &[Shader],
-    ) -> SimpleResult<Self> {
-        if shaders.is_empty() {
-            return Err(simple_error!("Program must contain at least one shader"));
-        }
-        if shaders
-            .iter()
-            .any(|shader| shader.get_context_id() != render_producer.get_context_id())
-        {
-            return Err(simple_error!("All shaders must belong to the same context"));
-        }
-
-        let id = ShaderProgramId::next();
-        let shaders_ids: Vec<(ShaderId, RenderTaskHandle<SimpleResult<()>>)> = shaders
-            .iter()
-            .map(|shader| (shader.get_id(), shader.get_init_handle()))
+            .map(|shader| (shader.get_id(), shader.get_context_id()))
             .collect();
 
-        let init_handle =
-            render_producer.publish(move |context: &mut OpenGlContext<'_>| -> SimpleResult<()> {
-                // Создаем дескриптор шейдерной программы
-                let opengl_id = unsafe { gl::CreateProgram() };
-                let opengl_id = NonZeroU32::new(opengl_id)
-                    .ok_or_else(|| simple_error!("Failed to create shader program"))?;
-
-                // "Shortcut" для удаления программы при ошибках
-                let mut rollbacker = Rollbacker::new();
-                rollbacker.add_step(move || unsafe {
-                    gl::DeleteProgram(opengl_id.get());
-                });
-
-                let attach_shader = |shader_id: &ShaderId| -> SimpleResult<()> {
-                    let maybe_shader_opengl_id = context
-                        .get_handlers_registry()
-                        .get_shaders_mapper()
-                        .get_native_descriptor(*shader_id);
-                    match maybe_shader_opengl_id {
-                        Some(shader_opengl_id) => unsafe {
-                            gl::AttachShader(opengl_id.get(), shader_opengl_id.get());
-                            Ok(())
-                        },
-                        None => Err(simple_error!(
-                            "Shader program #{:?} not initalized",
-                            shader_id
-                        )),
-                    }
-                };
-
-                // Добавляем шейдеры в программу
-                for (shader_id, init_handle) in &shaders_ids {
-                    Shader::try_ensure_initialized(shader_id, init_handle)?;
-                    attach_shader(shader_id)?;
-                }
-
-                // Линкуем программу
-                let mut link_status = 0;
-                unsafe {
-                    gl::LinkProgram(opengl_id.get());
-                    gl::GetProgramiv(opengl_id.get(), gl::LINK_STATUS, &mut link_status);
-                }
-
-                // Если линковка не прошла успешно, то получаем ошибку
-                if link_status == 0 {
-                    let mut log_length = 0;
-                    unsafe {
-                        gl::GetProgramiv(opengl_id.get(), gl::INFO_LOG_LENGTH, &mut log_length);
-                    }
-                    let log_capacity = usize::try_from(log_length).map_err(|err| {
-                        simple_error!(
-                            "Invalid shader program info log length: {}",
-                            err.to_string()
-                        )
-                    })?;
-                    if log_capacity == 0 {
-                        return Err(simple_error!(
-                            "Failed to link shader program for unknown reason"
-                        ));
-                    }
-
-                    let mut log = vec![0u8; log_capacity];
-                    let mut written_length = 0;
-                    unsafe {
-                        gl::GetProgramInfoLog(
-                            opengl_id.get(),
-                            log_length,
-                            &mut written_length,
-                            log.as_mut_ptr().cast::<gl::types::GLchar>(),
-                        );
-                    }
-                    let written_length = usize::try_from(written_length)
-                        .map_err(|err| {
-                            simple_error!(
-                                "Invalid written shader program info log length: {}",
-                                err.to_string()
-                            )
-                        })?
-                        .min(log.len());
-                    let log = String::from_utf8_lossy(&log[..written_length]).into_owned();
-
-                    return Err(simple_error!(log));
-                }
-
-                // Открепляем шейдеры от программы
-                for (shader_id, _) in &shaders_ids {
-                    if let Some(shader_id) = context
-                        .get_handlers_registry()
-                        .get_shaders_mapper()
-                        .get_native_descriptor(*shader_id)
-                    {
-                        unsafe {
-                            gl::DetachShader(opengl_id.get(), shader_id.get());
-                        }
-                    }
-                }
-
-                // Собираем кэш локаций всех активных uniform-переменных
-                let uniform_metadata = UniformMetadata::get_for_program(opengl_id)?;
-
-                // Записываем дескриптор в реестр контекста
-                context
-                    .get_handlers_registry_mut()
-                    .get_shader_programs_mapper_mut()
-                    .set_native_descriptor(
-                        id,
-                        ShaderProgramDescriptor::new(opengl_id, uniform_metadata),
-                    );
-
-                // Шейдерная программа успешно создалась, ничего откатывать не нужно
-                rollbacker.clear();
-
-                Ok(())
-            });
+        let id = Self::init(context, &shaders_ids)?;
 
         Ok(Self {
             id,
-            render_producer,
-            init_handle,
+            render_producer: context.render_command_producer(),
         })
     }
 
@@ -386,17 +394,14 @@ impl ShaderProgram {
         F: FnOnce(&mut ProgramBindGuard) -> SimpleResult<R> + Send + 'static,
     {
         let program_id = self.id;
-        let init_handle = self.init_handle.clone();
         self.render_producer
             .publish(move |context: &mut OpenGlContext| -> SimpleResult<R> {
-                Self::try_ensure_initialized(program_id, init_handle)?;
-
                 let descriptor = context
                     .get_handlers_registry()
                     .get_shader_programs_mapper()
                     .get_native_descriptor_cloned(program_id)
                     .ok_or_else(|| {
-                        simple_error!("Shader program #{:?} not initialized yet", program_id)
+                        simple_error!("Shader program {} not initialized yet", program_id)
                     })?;
 
                 context
@@ -416,43 +421,6 @@ impl ShaderProgram {
     /// Получить идентификатор программы
     pub fn get_id(&self) -> ShaderProgramId {
         self.id
-    }
-
-    /// Получить дескриптор задачи инициализации шейдерной программы
-    pub(in crate::opengl) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
-        self.init_handle.clone()
-    }
-
-    /// Получить статус инициализации шейдерной программы
-    pub fn get_init_status(&self) -> GpuInitStatus {
-        GpuInitStatus::from(&self.init_handle)
-    }
-
-    /// Проверить, что шейдерная программа инициализирована
-    fn try_ensure_initialized(
-        program_id: ShaderProgramId,
-        init_handle: RenderTaskHandle<SimpleResult<()>>,
-    ) -> SimpleResult<()> {
-        let result = init_handle.try_get().ok_or_else(|| {
-            simple_error!("Shader program #{:?} is not initialized yet", program_id)
-        })?;
-
-        result
-            .as_ref()
-            .map_err(|err| {
-                simple_error!(
-                    "Shader program #{:?} initialization task failed: {err}",
-                    program_id
-                )
-            })?
-            .as_ref()
-            .map_err(|err| {
-                simple_error!(
-                    "Shader program #{:?} initialization failed: {err}",
-                    program_id
-                )
-            })?;
-        Ok(())
     }
 }
 impl Drop for ShaderProgram {
