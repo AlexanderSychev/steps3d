@@ -219,6 +219,21 @@ pub struct ShaderProgram {
     init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 impl ShaderProgram {
+    pub fn try_new_in_context(
+        context: &mut OpenGlContext<'_>,
+        shaders: &[Shader],
+    ) -> SimpleResult<Self> {
+        if shaders.is_empty() {
+            return Err(simple_error!("Program must contain at least one shader"));
+        }
+        if shaders
+            .iter()
+            .any(|shader| shader.get_context_id() != render_producer.get_context_id())
+        {
+            return Err(simple_error!("All shaders must belong to the same context"));
+        }
+    }
+
     /// Создать шейдерную программу
     pub fn try_new(
         render_producer: RenderQueueCommandProducer,

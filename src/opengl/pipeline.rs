@@ -147,12 +147,12 @@ impl RenderPipeline {
 
         // Главный шейдер
         let main_shader_program = {
-            let vertex = Shader::try_new_from_file(
-                render_producer.clone(),
+            let vertex = Shader::try_new_from_file_in_context(
+                context,
                 ShaderType::VertexShader,
                 "./resources/shaders/lambert/vertex.glsl",
             )?;
-            let fragment = Shader::try_new_from_file(
+            let fragment = Shader::try_new_from_file_in_context(
                 render_producer.clone(),
                 ShaderType::FragmentShader,
                 "./resources/shaders/lambert/fragment.glsl",
@@ -162,12 +162,12 @@ impl RenderPipeline {
 
         // Зеркальный шейдер
         let mirror_shader_program = {
-            let vertex = Shader::try_new_from_file(
+            let vertex = Shader::try_new_from_file_in_context(
                 render_producer.clone(),
                 ShaderType::VertexShader,
                 "./resources/shaders/mirror/vertex.glsl",
             )?;
-            let fragment = Shader::try_new_from_file(
+            let fragment = Shader::try_new_from_file_in_context(
                 render_producer.clone(),
                 ShaderType::FragmentShader,
                 "./resources/shaders/mirror/fragment.glsl",
