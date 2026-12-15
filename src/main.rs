@@ -47,11 +47,44 @@ fn main() -> SimpleResult<()> {
 
     // Инициализация контекста OpenGL и конвейера рендеринга
     let mut context = opengl::OpenGlContext::try_new(&window)?;
+    // Главный шейдер
+    let main_shader_program = {
+        let vertex = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::VertexShader,
+            "./resources/shaders/lambert/vertex.glsl",
+        )?;
+        let fragment = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::FragmentShader,
+            "./resources/shaders/lambert/fragment.glsl",
+        )?;
+        opengl::ShaderProgram::try_new_in_context(&mut context, &[vertex, fragment])?
+    };
+
+    // Зеркальный шейдер
+    let mirror_shader_program = {
+        let vertex = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::VertexShader,
+            "./resources/shaders/mirror/vertex.glsl",
+        )?;
+        let fragment = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::FragmentShader,
+            "./resources/shaders/mirror/fragment.glsl",
+        )?;
+        opengl::ShaderProgram::try_new_in_context(&mut context, &[vertex, fragment])?
+    };
+
+    // Создаем рендерер
     let renderer = Arc::new(opengl::RenderPipeline::try_new(
         context.render_command_producer(),
         WIDTH,
         HEIGHT,
         background_color,
+        main_shader_program,
+        mirror_shader_program,
     )?);
     context.consume_commands()?;
 

@@ -9,7 +9,7 @@ use super::log::DebugLogSeverity;
 use super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::scene_cache::OpenGlSceneCache;
 use super::shader::GpuLight;
-use super::shader::{ProgramBindGuard, Shader, ShaderProgram, ShaderType};
+use super::shader::{ProgramBindGuard, ShaderProgram};
 use super::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
 use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
 use glam::{Mat3, Mat4, Vec3, Vec4};
@@ -95,6 +95,8 @@ impl RenderPipeline {
         width: u32,
         height: u32,
         background_color: LinSrgba<f32>,
+        main_shader_program: ShaderProgram,
+        mirror_shader_program: ShaderProgram,
     ) -> SimpleResult<Self> {
         // 1. Ставим в очередь начальную конфигурацию состояний OpenGL
         let init_handle =
@@ -145,36 +147,6 @@ impl RenderPipeline {
                 Ok(())
             });
 
-        // Главный шейдер
-        let main_shader_program = {
-            let vertex = Shader::try_new_from_file_in_context(
-                context,
-                ShaderType::VertexShader,
-                "./resources/shaders/lambert/vertex.glsl",
-            )?;
-            let fragment = Shader::try_new_from_file_in_context(
-                render_producer.clone(),
-                ShaderType::FragmentShader,
-                "./resources/shaders/lambert/fragment.glsl",
-            )?;
-            ShaderProgram::try_new(render_producer.clone(), &[vertex, fragment])?
-        };
-
-        // Зеркальный шейдер
-        let mirror_shader_program = {
-            let vertex = Shader::try_new_from_file_in_context(
-                render_producer.clone(),
-                ShaderType::VertexShader,
-                "./resources/shaders/mirror/vertex.glsl",
-            )?;
-            let fragment = Shader::try_new_from_file_in_context(
-                render_producer.clone(),
-                ShaderType::FragmentShader,
-                "./resources/shaders/mirror/fragment.glsl",
-            )?;
-            ShaderProgram::try_new(render_producer.clone(), &[vertex, fragment])?
-        };
-
         let mirror_frame_buffer =
             FrameBuffer::try_new(render_producer.clone(), width, height, None)?;
 
@@ -186,9 +158,9 @@ impl RenderPipeline {
         Ok(Self {
             init_handle,
             render_producer,
+            scene_cache,
             main_shader_program,
             mirror_shader_program,
-            scene_cache,
             settings: RwLock::new(RenderSettings::default()),
             default_material: Material::default(),
             mirror_frame_buffer: Arc::new(Mutex::new(mirror_frame_buffer)),
@@ -198,8 +170,6 @@ impl RenderPipeline {
     /// Асинхронно дождаться готовности обязательных ресурсов конвейера.
     pub async fn wait_core_initialized(&self) -> SimpleResult<()> {
         self.init_handle.clone().await??;
-        self.main_shader_program.get_init_handle().await??;
-        self.mirror_shader_program.get_init_handle().await??;
 
         let mirror_frame_buffer_init_handle = self
             .mirror_frame_buffer
@@ -595,8 +565,6 @@ impl RenderPipeline {
     fn get_core_init_status(&self) -> GpuInitStatus {
         GpuInitStatus::aggregate(&[
             GpuInitStatus::from(&self.init_handle),
-            self.main_shader_program.get_init_status(),
-            self.mirror_shader_program.get_init_status(),
             self.mirror_frame_buffer
                 .lock()
                 .map(|frame_buffer| frame_buffer.get_init_status())
