@@ -8,6 +8,7 @@ use simple_error::{SimpleResult, simple_error};
 // Импортируем объекты
 use super::blend::BlendColorsManager;
 use super::capability::CapabilityManager;
+use super::clipping::ClipDistanceManager;
 use super::errors::ErrorsManager;
 use super::faces::FacesManager;
 use super::frame_buffer::{
@@ -95,6 +96,9 @@ pub struct OpenGlContext<'native> {
     /// Ограничения GPU
     #[getset(get = "pub with_prefix")]
     limits: Limits,
+    /// Менеджер плоскостей отсечения
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    clip_distance_manager: ClipDistanceManager,
 }
 impl<'native> OpenGlContext<'native> {
     /// Создать новый контекст OpenGL
@@ -129,7 +133,7 @@ impl<'native> OpenGlContext<'native> {
         debug!("Errors manager initialized.");
 
         debug!("Init capabilities manager...");
-        let mut capability_manager = CapabilityManager::new(true);
+        let mut capability_manager = CapabilityManager::new();
         debug!("Capabilities manager initialized.");
 
         debug!("Init viewport manager...");
@@ -186,6 +190,8 @@ impl<'native> OpenGlContext<'native> {
         let blend_colors_manager = BlendColorsManager::from_current_context();
         debug!("Blend colors manager initialized.");
 
+        let clip_distance_manager = ClipDistanceManager::from_current_context(&limits);
+
         Ok(OpenGlContext {
             id,
             render_queue,
@@ -206,6 +212,7 @@ impl<'native> OpenGlContext<'native> {
             depth_frame_buffer,
             stencil_frame_buffer,
             blend_colors_manager,
+            clip_distance_manager,
             debug_logger: None,
         })
     }

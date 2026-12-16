@@ -59,8 +59,12 @@ fn main() -> SimpleResult<()> {
             opengl::ShaderType::FragmentShader,
             "./resources/shaders/lambert/fragment.glsl",
         )?;
-        opengl::ShaderProgram::try_new_in_context(&mut context, &[vertex, fragment])?
+        Arc::new(opengl::ShaderProgram::try_new_in_context(
+            &mut context,
+            &[vertex, fragment],
+        )?)
     };
+    let opaque_geometry_pass = opengl::OpaqueGeometryPass::new(Arc::clone(&main_shader_program));
 
     // Зеркальный шейдер
     let mirror_shader_program = {
@@ -74,8 +78,18 @@ fn main() -> SimpleResult<()> {
             opengl::ShaderType::FragmentShader,
             "./resources/shaders/mirror/fragment.glsl",
         )?;
-        opengl::ShaderProgram::try_new_in_context(&mut context, &[vertex, fragment])?
+        Arc::new(opengl::ShaderProgram::try_new_in_context(
+            &mut context,
+            &[vertex, fragment],
+        )?)
     };
+    let planar_reflection_pass = opengl::PlanarReflectionPass::try_new(
+        context.render_command_producer(),
+        WIDTH,
+        HEIGHT,
+        Arc::clone(&main_shader_program),
+        Arc::clone(&mirror_shader_program),
+    )?;
 
     // Создаем рендерер
     let renderer = Arc::new(opengl::RenderPipeline::try_new(
@@ -83,9 +97,9 @@ fn main() -> SimpleResult<()> {
         WIDTH,
         HEIGHT,
         background_color,
-        main_shader_program,
-        mirror_shader_program,
     )?);
+    renderer.add_pass(Box::new(opaque_geometry_pass))?;
+    renderer.add_pass(Box::new(planar_reflection_pass))?;
     context.consume_commands()?;
 
     // 1. Создаём канал синхронизации кадров (хранит последнее dt в секундах)

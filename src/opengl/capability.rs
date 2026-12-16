@@ -2,21 +2,13 @@
 
 use super::typings::impl_gl_enum_traits;
 use gl::{Disable, Enable};
-use strum::{EnumCount, EnumIter, FromRepr, IntoEnumIterator};
+use strum::{EnumCount, EnumIter, FromRepr, IntoEnumIterator, VariantArray};
 
 /// Различные флаги состояний OpenGL, которые можно включить или выключить
-#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, EnumCount, EnumIter)]
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, EnumCount, EnumIter, VariantArray)]
 #[repr(u32)]
 pub enum Capability {
     Blend = gl::BLEND,
-    ClipDistance0 = gl::CLIP_DISTANCE0,
-    ClipDistance1 = gl::CLIP_DISTANCE1,
-    ClipDistance2 = gl::CLIP_DISTANCE2,
-    ClipDistance3 = gl::CLIP_DISTANCE3,
-    ClipDistance4 = gl::CLIP_DISTANCE4,
-    ClipDistance5 = gl::CLIP_DISTANCE5,
-    ClipDistance6 = gl::CLIP_DISTANCE6,
-    ClipDistance7 = gl::CLIP_DISTANCE7,
     ColorLogicOp = gl::COLOR_LOGIC_OP,
     /// Отсечение нелицевых граней
     CullFace = gl::CULL_FACE,
@@ -53,9 +45,7 @@ impl Capability {
     /// Получить индекс элемента перечисления (только для внутренних нужд)
     #[inline]
     fn get_value_index(self) -> usize {
-        Capability::iter()
-            .position(|cap| cap == self)
-            .expect("Capability must be part of its own iterator")
+        Self::VARIANTS.iter().position(|&cap| cap == self).unwrap()
     }
 }
 
@@ -66,24 +56,14 @@ pub struct CapabilityManager {
 }
 
 impl CapabilityManager {
-    pub fn new(hardware: bool) -> Self {
+    pub fn new() -> Self {
         // Инициализируем массив значениями по умолчанию
         let mut flags = [false; Capability::COUNT];
 
         for cap in Capability::iter() {
             let index = cap.get_value_index();
-
-            flags[index] = if hardware {
-                // Если флаг "hardware" включен, то заполняем по данным из GPU.
-                // Это довольно "тяжелая" операция.
-                unsafe { gl::IsEnabled(cap as u32) != 0 }
-            } else {
-                // Если флаг "hardware" выключен, то заполняем согласно спецификации OpenGL.
-                match cap {
-                    Capability::Multisample | Capability::Dither => true,
-                    _ => false,
-                }
-            };
+            println!("index: {}", index);
+            flags[index] = unsafe { gl::IsEnabled(cap as u32) != 0 }
         }
 
         Self { flags }

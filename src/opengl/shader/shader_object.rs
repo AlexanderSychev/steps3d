@@ -166,7 +166,7 @@ impl Shader {
         let source = read_to_string_async(filepath)
             .await
             .map_err(|err| simple_error!(err.to_string()))?;
-        Self::try_new_from_file_async(render_producer, shader_type, &source).await
+        Self::try_new_from_source_async(render_producer, shader_type, &source).await
     }
 
     /// Создать шейдер из текстового файла в текущем контексте OpenGL

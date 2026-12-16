@@ -30,6 +30,9 @@ pub struct Limits {
     max_render_buffer_size: i32,
     #[getset(get_copy = "pub with_prefix")]
     max_color_attachments: u32,
+    /// Максимально допустимое число плоскостей отсечения
+    #[getset(get_copy = "pub with_prefix")]
+    max_clip_distances: u32,
 }
 impl Limits {
     /// Считать ограничения GPU из активного контекста OpenGL
@@ -42,6 +45,7 @@ impl Limits {
         let mut max_combined_texture_image_units_raw = 0;
         let mut max_render_buffer_size = 0;
         let mut max_color_attachments_raw = 0;
+        let mut max_clip_distances_raw = 0;
         unsafe {
             gl::GetIntegerv(gl::MAX_VERTEX_ATTRIBS, &mut max_vertex_attribs_raw);
             gl::GetIntegerv(gl::MAX_TEXTURE_SIZE, &mut max_texture_size);
@@ -60,6 +64,7 @@ impl Limits {
             );
             gl::GetIntegerv(gl::MAX_RENDERBUFFER_SIZE, &mut max_render_buffer_size);
             gl::GetIntegerv(gl::MAX_COLOR_ATTACHMENTS, &mut max_color_attachments_raw);
+            gl::GetIntegerv(gl::MAX_CLIP_DISTANCES, &mut max_clip_distances_raw);
         }
 
         let max_vertex_attribs =
@@ -72,6 +77,8 @@ impl Limits {
             .map_err(|err| simple_error!(err.to_string()))?;
         let max_color_attachments = u32::try_from(max_color_attachments_raw)
             .map_err(|err| simple_error!(err.to_string()))?;
+        let max_clip_distances =
+            u32::try_from(max_clip_distances_raw).map_err(|err| simple_error!(err.to_string()))?;
 
         Ok(Self {
             max_vertex_attribs,
@@ -82,6 +89,7 @@ impl Limits {
             max_combined_texture_image_units,
             max_render_buffer_size,
             max_color_attachments,
+            max_clip_distances,
         })
     }
 }
