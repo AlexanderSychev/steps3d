@@ -40,6 +40,9 @@ impl Drop for RegularTexture {
                     .get_textures_mapper_mut()
                     .remove_native_descriptor(id);
                 if let Some(descriptor) = maybe_descriptor {
+                    context
+                        .get_texture_manager_mut()
+                        .on_texture_deleted(descriptor.get_opengl_id());
                     unsafe {
                         gl::DeleteTextures(1, &descriptor.get_opengl_id().get());
                     }

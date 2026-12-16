@@ -74,13 +74,13 @@ pub struct TextureBindingGuard<'guard, 'native> {
     /// Назначение текстуры
     target: TextureTarget,
     /// Предыдущий идентификатор привязанной текстуры (может быть 0)
-    previous_id: u32,
+    previous_id: Option<NonZeroU32>,
     /// Предыдущий слот текстуры
     previous_active_unit: u32,
     /// Следующий идентификатор привязанной текстуры
-    next_id: u32,
+    next_id: NonZeroU32,
     /// Следующий слот текстуры
-    binding_unit: u32,
+    binding_unit: TextureUnit,
 }
 
 impl<'guard, 'native> TextureBindingGuard<'guard, 'native> {
@@ -92,38 +92,18 @@ impl<'guard, 'native> TextureBindingGuard<'guard, 'native> {
     ) -> SimpleResult<Self> {
         context.ensure_current()?;
 
-        let next_id_raw = next_id.get();
-        let next_unit_raw = next_unit.as_gl();
-
-        let mut previous_unit: i32 = 0;
-        unsafe {
-            gl::GetIntegerv(gl::ACTIVE_TEXTURE, &mut previous_unit);
-        }
-        let previous_unit_raw = previous_unit as u32;
-        if previous_unit_raw != next_unit_raw {
-            unsafe {
-                gl::ActiveTexture(next_unit_raw);
-            }
-        }
-
-        let mut previous_id: i32 = 0;
-        unsafe {
-            gl::GetIntegerv(target.to_binding(), &mut previous_id);
-        };
-        let previous_id_raw = previous_id as u32;
-        if previous_id_raw != next_id_raw {
-            unsafe {
-                gl::BindTexture(target as u32, next_id_raw);
-            }
-        }
+        let (previous_active_unit, previous_id) =
+            context
+                .get_texture_manager_mut()
+                .bind_texture(next_unit, target, Some(next_id))?;
 
         Ok(Self {
             target,
             context,
-            previous_id: previous_id_raw,
-            previous_active_unit: previous_unit_raw,
-            next_id: next_id_raw,
-            binding_unit: next_unit_raw,
+            previous_id: previous_id,
+            previous_active_unit,
+            next_id,
+            binding_unit: next_unit,
         })
     }
 
@@ -137,22 +117,17 @@ impl<'guard, 'native> TextureBindingGuard<'guard, 'native> {
 }
 impl Drop for TextureBindingGuard<'_, '_> {
     fn drop(&mut self) {
-        if self.context.is_current() {
-            unsafe {
-                gl::ActiveTexture(self.binding_unit);
-            }
-            if self.previous_id != self.next_id {
-                unsafe {
-                    gl::BindTexture(self.target as u32, self.previous_id);
-                }
-            }
-            if self.previous_active_unit != self.binding_unit {
-                unsafe {
-                    gl::ActiveTexture(self.previous_active_unit);
-                }
-            }
-        } else {
-            log::error!("Texture binding dropped out of it's OpenGL context");
+        if !self.context.is_current() {
+            log::error!("Texture binding dropped out of its OpenGL context");
+            return;
+        }
+
+        let manager = self.context.get_texture_manager_mut();
+        if self.previous_id != Some(self.next_id) {
+            let _ = manager.bind_texture(self.binding_unit, self.target, self.previous_id);
+        }
+        if let Some(prev_unit) = TextureUnit::from_index(self.previous_active_unit) {
+            let _ = manager.set_active_unit(prev_unit);
         }
     }
 }

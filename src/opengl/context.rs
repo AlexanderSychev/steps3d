@@ -22,6 +22,7 @@ use super::provoking_vertex::ProvokingVertexManager;
 use super::queue::{RenderQueue, RenderQueueCommandProducer};
 use super::shader::ProgramManager;
 use super::stencil_and_depth::{DepthStateManager, StencilStateManager};
+use super::texture::TextureManager;
 use super::version::OpenGlVersion;
 use super::viewport::ViewportManager;
 
@@ -99,6 +100,9 @@ pub struct OpenGlContext<'native> {
     /// Менеджер плоскостей отсечения
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     clip_distance_manager: ClipDistanceManager,
+    /// Менеджер текстур
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    texture_manager: TextureManager,
 }
 impl<'native> OpenGlContext<'native> {
     /// Создать новый контекст OpenGL
@@ -190,7 +194,13 @@ impl<'native> OpenGlContext<'native> {
         let blend_colors_manager = BlendColorsManager::from_current_context();
         debug!("Blend colors manager initialized.");
 
+        debug!("Init clip distance manager...");
         let clip_distance_manager = ClipDistanceManager::from_current_context(&limits);
+        debug!("Clip distance manager initialized.");
+
+        debug!("Init texture manager...");
+        let texture_manager = TextureManager::try_from_current_context(&limits)?;
+        debug!("Texture manager initialized.");
 
         Ok(OpenGlContext {
             id,
@@ -213,6 +223,7 @@ impl<'native> OpenGlContext<'native> {
             stencil_frame_buffer,
             blend_colors_manager,
             clip_distance_manager,
+            texture_manager,
             debug_logger: None,
         })
     }

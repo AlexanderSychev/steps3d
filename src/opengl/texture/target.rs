@@ -2,7 +2,7 @@
 
 use super::super::typings::impl_gl_enum_traits;
 use simple_error::{SimpleError, SimpleResult};
-use strum::FromRepr;
+use strum::{EnumIter, FromRepr};
 
 /// Номер "слота" текстуры в шейдере
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, PartialOrd, Ord)]
@@ -49,7 +49,7 @@ impl TextureUnit {
 }
 
 /// Назначение текстуры
-#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr, EnumIter)]
 #[repr(u32)]
 pub enum TextureTarget {
     Texture1d = gl::TEXTURE_1D,
