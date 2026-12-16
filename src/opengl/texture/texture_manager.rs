@@ -1,15 +1,21 @@
 //! Менеджер текстур
+//!
+//! Кэш корректен, пока изменение привязок выполняется через [`TextureManager`], а удаление
+//! зарегистрированной текстуры — через `OpenGlContext::delete_texture`. Не вызывайте
+//! `glBindTexture` напрямую для текстур, которыми управляет контекст.
 
 use super::super::limits::Limits;
 use super::target::{TextureTarget, TextureUnit};
-use simple_error::{SimpleResult, bail};
+use simple_error::{SimpleError, SimpleResult, bail};
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use strum::IntoEnumIterator;
 
-/// Менеджер кэширует активный текстурный слот и привязки текстур,
-/// - `set_active_unit` / `bind_texture` не делают лишних GL-вызовов, если состояние не меняется.
-/// - `on_texture_deleted` очищает кэш при удалении текстуры.
+/// Менеджер кэширует активный текстурный слот и привязки текстур.
+///
+/// Изменение привязок должно проходить через этот менеджер, иначе его кэш перестанет
+/// соответствовать состоянию OpenGL. Удаление зарегистрированной текстуры должно проходить
+/// через `OpenGlContext::delete_texture`.
 pub struct TextureManager {
     /// Текущий активный текстурный слот (индекс 0..max_units)
     active_unit: u32,
@@ -26,15 +32,12 @@ impl TextureManager {
         unsafe {
             gl::GetIntegerv(gl::ACTIVE_TEXTURE, &mut active_unit_raw);
         }
-        let active_unit = (active_unit_raw as u32)
-            .checked_sub(gl::TEXTURE0)
-            .unwrap_or(0);
+        let active_unit_raw = u32::try_from(active_unit_raw).map_err(SimpleError::from)?;
+        let active_unit = active_unit_raw.checked_sub(gl::TEXTURE0).unwrap_or(0);
 
         let mut bindings = HashMap::new();
 
-        // Опрашиваем начальное состояние только для разумного числа слотов (или лениво при первом обращении)
-        let init_units = max_units.min(32);
-        for unit_idx in 0..init_units {
+        for unit_idx in 0..max_units {
             unsafe {
                 gl::ActiveTexture(gl::TEXTURE0 + unit_idx as u32);
             }
@@ -61,7 +64,7 @@ impl TextureManager {
     }
 
     /// Активировать текстурный слот только если он ещё не активен
-    pub fn set_active_unit(&mut self, unit: TextureUnit) -> SimpleResult<u32> {
+    pub(in crate::opengl) fn set_active_unit(&mut self, unit: TextureUnit) -> SimpleResult<u32> {
         let unit_idx = unit.index();
         if unit_idx >= self.max_units {
             bail!(
@@ -82,7 +85,7 @@ impl TextureManager {
     }
 
     /// Привязать текстуру к слоту и таргету, вернув предыдущий ID из кэша (без glGetIntegerv)
-    pub fn bind_texture(
+    pub(in crate::opengl) fn bind_texture(
         &mut self,
         unit: TextureUnit,
         target: TextureTarget,
@@ -91,15 +94,33 @@ impl TextureManager {
         let prev_unit = self.set_active_unit(unit)?;
         let unit_idx = unit.index();
 
-        let prev_texture = self.bindings.get(&(unit_idx, target)).copied().flatten();
-        if prev_texture != texture_id {
-            self.bindings.insert((unit_idx, target), texture_id);
+        let (prev_texture, should_bind) = self.update_binding_cache(unit_idx, target, texture_id);
+        if should_bind {
             unsafe {
                 gl::BindTexture(target as u32, texture_id.map_or(0, NonZeroU32::get));
             }
         }
 
         Ok((prev_unit, prev_texture))
+    }
+
+    /// Обновить запись кэша и сообщить, требуется ли менять состояние OpenGL.
+    fn update_binding_cache(
+        &mut self,
+        unit_idx: u32,
+        target: TextureTarget,
+        texture_id: Option<NonZeroU32>,
+    ) -> (Option<NonZeroU32>, bool) {
+        let key = (unit_idx, target);
+        let cached = self.bindings.get(&key).copied();
+        let previous = cached.flatten();
+        let should_bind = cached != Some(texture_id);
+
+        if should_bind {
+            self.bindings.insert(key, texture_id);
+        }
+
+        (previous, should_bind)
     }
 
     /// Сбросить привязку при удалении текстуры, чтобы в кэше не остался висячий ID
@@ -109,5 +130,113 @@ impl TextureManager {
                 *bound = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::target::{TextureTarget, TextureUnit};
+    use super::TextureManager;
+    use std::collections::HashMap;
+    use std::num::NonZeroU32;
+
+    fn manager(active_unit: u32, max_units: u32) -> TextureManager {
+        TextureManager {
+            active_unit,
+            max_units,
+            bindings: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn active_unit_accepts_index_above_31_within_gpu_limit() {
+        let mut manager = manager(32, 192);
+        let unit = TextureUnit::from_index(32).expect("unit index should be representable");
+
+        assert_eq!(manager.set_active_unit(unit).unwrap(), 32);
+    }
+
+    #[test]
+    fn active_unit_rejects_index_at_gpu_limit() {
+        let mut manager = manager(0, 192);
+        let unit = TextureUnit::from_index(192).expect("unit index should be representable");
+
+        assert!(manager.set_active_unit(unit).is_err());
+    }
+
+    #[test]
+    fn binding_cache_returns_previous_value_and_only_reports_changes() {
+        let mut manager = manager(0, 192);
+        let target = TextureTarget::Texture2d;
+        let first = NonZeroU32::new(7).unwrap();
+        let second = NonZeroU32::new(11).unwrap();
+
+        assert_eq!(
+            manager.update_binding_cache(0, target, Some(first)),
+            (None, true)
+        );
+        assert_eq!(
+            manager.update_binding_cache(0, target, Some(first)),
+            (Some(first), false)
+        );
+        assert_eq!(
+            manager.update_binding_cache(0, target, Some(second)),
+            (Some(first), true)
+        );
+        assert_eq!(
+            manager.update_binding_cache(0, target, None),
+            (Some(second), true)
+        );
+        assert_eq!(manager.update_binding_cache(0, target, None), (None, false));
+    }
+
+    #[test]
+    fn binding_cache_binds_when_the_entry_is_unknown() {
+        let mut manager = manager(0, 192);
+
+        assert_eq!(
+            manager.update_binding_cache(0, TextureTarget::Texture2d, None),
+            (None, true)
+        );
+        assert_eq!(
+            manager.bindings.get(&(0, TextureTarget::Texture2d)),
+            Some(&None)
+        );
+    }
+
+    #[test]
+    fn deleting_texture_clears_all_matching_cached_bindings() {
+        let mut manager = manager(0, 192);
+        let deleted = NonZeroU32::new(7).unwrap();
+        let retained = NonZeroU32::new(11).unwrap();
+        manager
+            .bindings
+            .insert((0, TextureTarget::Texture2d), Some(deleted));
+        manager
+            .bindings
+            .insert((1, TextureTarget::Texture2d), Some(deleted));
+        manager
+            .bindings
+            .insert((0, TextureTarget::TextureCubeMap), Some(retained));
+        manager.bindings.insert((2, TextureTarget::Texture2d), None);
+
+        manager.on_texture_deleted(deleted);
+
+        assert_eq!(
+            manager.bindings.get(&(0, TextureTarget::Texture2d)),
+            Some(&None)
+        );
+        assert_eq!(
+            manager.bindings.get(&(1, TextureTarget::Texture2d)),
+            Some(&None)
+        );
+        assert_eq!(
+            manager.bindings.get(&(0, TextureTarget::TextureCubeMap)),
+            Some(&Some(retained))
+        );
+        assert_eq!(
+            manager.bindings.get(&(2, TextureTarget::Texture2d)),
+            Some(&None)
+        );
     }
 }

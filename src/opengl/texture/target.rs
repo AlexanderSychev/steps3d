@@ -9,19 +9,16 @@ use strum::{EnumIter, FromRepr};
 #[repr(transparent)]
 pub struct TextureUnit(u32);
 impl TextureUnit {
-    pub const MAX_UNITS: u32 = 32;
+    /// Максимальное количество текстурных слотов.
+    /// Драйвер обычно дает **гораздо больше 32 слотов**: даже дискретные и встроенные могут поддерживать до 384 слотов.
+    /// Поэтому, максимальное значение считается по формуле `u32::MAX - gl::TEXTURE0 + 1`.
+    /// Реальный лимит выясняется после опроса GPU.
+    pub const MAX_UNITS: u32 = u32::MAX - gl::TEXTURE0 + 1;
 
-    pub const UNITS: [Self; 32] = {
-        let mut units = [Self(0); 32];
-        let mut i = 0;
-        while i < 32 {
-            units[i] = Self(gl::TEXTURE0 + i as u32);
-            i += 1;
-        }
-        units
-    };
+    /// Нулевой текстурный слот (можно использовать как значение по-умолчанию)
+    pub const ZERO_UNIT: Self = Self(gl::TEXTURE0);
 
-    /// Создаёт юнит по индексу (0..32)
+    /// Создаёт юнит по индексу (0..Self::MAX_UNITS)
     pub const fn from_index(index: u32) -> Option<Self> {
         if index < Self::MAX_UNITS {
             Some(Self(gl::TEXTURE0 + index))
@@ -30,21 +27,28 @@ impl TextureUnit {
         }
     }
 
-    /// Создаёт юнит из сырой константы OpenGL (аналог вашего FromRepr)
+    /// Создаёт юнит из сырой константы OpenGL
     pub const fn from_gl(raw: u32) -> Option<Self> {
-        if raw >= gl::TEXTURE0 && raw < gl::TEXTURE0 + Self::MAX_UNITS {
+        if raw >= gl::TEXTURE0 && (raw - gl::TEXTURE0) < Self::MAX_UNITS {
             Some(Self(raw))
         } else {
             None
         }
     }
 
+    /// Возвращает сырую константу OpenGL
     pub const fn as_gl(self) -> u32 {
         self.0
     }
 
+    /// Возвращает индекс текстурного слота (0..Self::MAX_UNITS)
     pub const fn index(self) -> u32 {
         self.0 - gl::TEXTURE0
+    }
+}
+impl Default for TextureUnit {
+    fn default() -> Self {
+        Self::ZERO_UNIT
     }
 }
 
@@ -161,3 +165,39 @@ impl_gl_enum_traits!(
     RectangleTextureTarget,
     UnsampledTextureTarget,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::TextureUnit;
+
+    #[test]
+    fn indices_31_and_32_round_trip() {
+        for index in [31, 32] {
+            let unit = TextureUnit::from_index(index).expect("unit index should be representable");
+
+            assert_eq!(unit.index(), index);
+            assert_eq!(unit.as_gl(), gl::TEXTURE0 + index);
+            assert_eq!(TextureUnit::from_gl(unit.as_gl()), Some(unit));
+        }
+    }
+
+    #[test]
+    fn final_representable_index_maps_to_u32_max() {
+        let last_index = TextureUnit::MAX_UNITS - 1;
+        let unit = TextureUnit::from_index(last_index).expect("last unit should be representable");
+
+        assert_eq!(unit.index(), last_index);
+        assert_eq!(unit.as_gl(), u32::MAX);
+        assert_eq!(TextureUnit::from_gl(u32::MAX), Some(unit));
+        assert!(TextureUnit::from_index(TextureUnit::MAX_UNITS).is_none());
+    }
+
+    #[test]
+    fn raw_values_below_texture0_are_rejected() {
+        assert!(TextureUnit::from_gl(gl::TEXTURE0 - 1).is_none());
+        assert_eq!(
+            TextureUnit::from_gl(gl::TEXTURE0),
+            Some(TextureUnit::ZERO_UNIT)
+        );
+    }
+}

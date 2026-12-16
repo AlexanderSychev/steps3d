@@ -2,6 +2,7 @@
 
 use getset::CopyGetters;
 use simple_error::{SimpleResult, simple_error};
+use std::fmt::Display;
 
 /// Ограничения GPU
 #[derive(Debug, CopyGetters)]
@@ -91,5 +92,14 @@ impl Limits {
             max_color_attachments,
             max_clip_distances,
         })
+    }
+}
+impl Display for Limits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
+            "GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS = {}",
+            self.max_combined_texture_image_units
+        )
     }
 }

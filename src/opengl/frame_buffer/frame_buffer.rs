@@ -418,8 +418,8 @@ impl Drop for FrameBuffer {
                     .get_frame_buffers_mapper_mut()
                     .remove_native_descriptor(id);
                 if let Some(descriptor) = maybe_descriptor {
+                    context.delete_texture(descriptor.get_texture_id())?;
                     unsafe {
-                        gl::DeleteTextures(1, &descriptor.get_texture_id().get());
                         gl::DeleteRenderbuffers(1, &descriptor.get_render_buffer_id().get());
                         gl::DeleteFramebuffers(1, &descriptor.get_frame_buffer_id().get());
                     }
@@ -847,7 +847,7 @@ impl FrameBuffer {
         let texture_id = NonZeroU32::new(texture_id)
             .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
 
-        // Удаляем текстуру при ошибках
+        // Временная текстура ещё не зарегистрирована; guard сначала восстановит прежнюю привязку.
         cancelations.add_step(move || unsafe {
             gl::DeleteTextures(1, &texture_id.get());
         });
@@ -857,7 +857,7 @@ impl FrameBuffer {
             read_buffer_bind_guard.get_context_mut(),
             texture_target.into(),
             texture_id,
-            TextureUnit::UNITS[0],
+            TextureUnit::ZERO_UNIT,
         )?;
 
         // Выделяем память на GPU под текстуру
@@ -964,24 +964,25 @@ impl FrameBuffer {
             }
         }?;
 
-        let registry = render_buffer_binding
-            .get_context_mut()
-            .get_handlers_registry_mut();
-
         // Удаляем старые ресурсы, если такие есть
-        let maybe_old_descriptor = registry
+        let maybe_old_descriptor = render_buffer_binding
+            .get_context_mut()
+            .get_handlers_registry_mut()
             .get_frame_buffers_mapper_mut()
             .remove_native_descriptor(id);
         if let Some(old_descriptor) = maybe_old_descriptor {
+            let context = render_buffer_binding.get_context_mut();
+            context.delete_texture(old_descriptor.get_texture_id())?;
             unsafe {
                 gl::DeleteRenderbuffers(1, &old_descriptor.get_render_buffer_id().get());
-                gl::DeleteTextures(1, &old_descriptor.get_texture_id().get());
                 gl::DeleteFramebuffers(1, &old_descriptor.get_frame_buffer_id().get());
             }
         }
 
         // Сохраняем дескриптор буфера в реестре
-        registry
+        render_buffer_binding
+            .get_context_mut()
+            .get_handlers_registry_mut()
             .get_frame_buffers_mapper_mut()
             .set_native_descriptor(
                 id,

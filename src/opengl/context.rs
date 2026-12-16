@@ -4,6 +4,7 @@
 use getset::{CopyGetters, Getters, MutGetters};
 use log::debug;
 use simple_error::{SimpleResult, simple_error};
+use std::num::NonZeroU32;
 
 // Импортируем объекты
 use super::blend::BlendColorsManager;
@@ -101,7 +102,7 @@ pub struct OpenGlContext<'native> {
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     clip_distance_manager: ClipDistanceManager,
     /// Менеджер текстур
-    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    #[getset(get = "pub with_prefix")]
     texture_manager: TextureManager,
 }
 impl<'native> OpenGlContext<'native> {
@@ -169,6 +170,7 @@ impl<'native> OpenGlContext<'native> {
         debug!("Get GPU limits...");
         let limits = Limits::try_from_current_context()?;
         debug!("GPU limits received.");
+        debug!("GPU Limits: {}", &limits);
 
         debug!("Init shader program manager...");
         let program_manager = ProgramManager::try_from_current_context()?;
@@ -259,6 +261,21 @@ impl<'native> OpenGlContext<'native> {
         } else {
             Err(simple_error!("OpenGL context is not current"))
         }
+    }
+
+    /// Внутренний изменяемый доступ нужен только guard-ам для управления GL-привязками.
+    pub(in crate::opengl) fn get_texture_manager_mut(&mut self) -> &mut TextureManager {
+        &mut self.texture_manager
+    }
+
+    /// Удалить зарегистрированную текстуру и сбросить все соответствующие записи texture manager.
+    pub(in crate::opengl) fn delete_texture(&mut self, texture_id: NonZeroU32) -> SimpleResult<()> {
+        self.ensure_current()?;
+        self.texture_manager.on_texture_deleted(texture_id);
+        unsafe {
+            gl::DeleteTextures(1, &texture_id.get());
+        }
+        Ok(())
     }
 
     /// Проверить, что полученный идентификатор контекста равен идентификатору этого контекста, иначе вернуть ошибку

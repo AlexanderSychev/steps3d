@@ -33,19 +33,18 @@ impl Drop for RegularTexture {
     // Текстура будет уничтожена, когда связанный контекст станет текущим и обработает команду на уничтожение
     fn drop(&mut self) {
         let id = self.id;
+        let context_id = self.render_producer.get_context_id();
         let _ = self.render_producer.publish(
             move |context: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                context.ensure_same(context_id)?;
+                context.ensure_current()?;
+
                 let maybe_descriptor = context
                     .get_handlers_registry_mut()
                     .get_textures_mapper_mut()
                     .remove_native_descriptor(id);
                 if let Some(descriptor) = maybe_descriptor {
-                    context
-                        .get_texture_manager_mut()
-                        .on_texture_deleted(descriptor.get_opengl_id());
-                    unsafe {
-                        gl::DeleteTextures(1, &descriptor.get_opengl_id().get());
-                    }
+                    context.delete_texture(descriptor.get_opengl_id())?;
                 } else {
                     log::error!("Cannot find OpenGL descriptor for texture #{:?}", id);
                 }
@@ -141,6 +140,7 @@ impl RegularTexture {
                     .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
 
                 let mut rollbacker = Rollbacker::new();
+                // Временная текстура ещё не зарегистрирована; guard сначала восстановит прежнюю привязку.
                 rollbacker.add_step(move || unsafe { gl::DeleteTextures(1, &opengl_id.get()) });
 
                 // Делаем текстуру текущей (на время выполнения метода)
@@ -148,7 +148,7 @@ impl RegularTexture {
                     unpack_alignment_guard.get_context_mut(),
                     target.into(),
                     opengl_id,
-                    TextureUnit::UNITS[0],
+                    TextureUnit::ZERO_UNIT,
                 )?;
 
                 // Конвертируем пиксели в "сырой" набор байт
@@ -300,6 +300,7 @@ impl RegularTexture {
                     .ok_or_else(|| simple_error!("Failed to create texture descriptor"))?;
 
                 let mut rollbacker = Rollbacker::new();
+                // Временная текстура ещё не зарегистрирована; guard сначала восстановит прежнюю привязку.
                 rollbacker.add_step(move || unsafe { gl::DeleteTextures(1, &opengl_id.get()) });
 
                 // Делаем текстуру текущей (на время выполнения метода)
@@ -307,7 +308,7 @@ impl RegularTexture {
                     unpack_alignment_guard.get_context_mut(),
                     target.into(),
                     opengl_id,
-                    TextureUnit::UNITS[0],
+                    TextureUnit::ZERO_UNIT,
                 )?;
 
                 // Загружаем пиксели в текстуру
@@ -400,7 +401,7 @@ impl RegularTexture {
         }
 
         Ok(self.with_bound(
-            TextureUnit::UNITS[0],
+            TextureUnit::ZERO_UNIT,
             move |context: &mut OpenGlContext| -> SimpleResult<()> {
                 let mut raw_levels: Vec<&[u8]> = Vec::with_capacity(flipped_levels.len());
                 for level_pixels in &flipped_levels {
