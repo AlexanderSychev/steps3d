@@ -37,7 +37,7 @@ impl FrameBufferCleaner {
         Self { context_id }
     }
 
-    /// Очистить экранные буферы
+    /// Очистить буфер кадра, привязанный в данный момент
     pub fn clean(
         &self,
         context: &OpenGlContext,

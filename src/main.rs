@@ -98,8 +98,8 @@ fn main() -> SimpleResult<()> {
         HEIGHT,
         background_color,
     )?);
-    renderer.add_pass(Box::new(opaque_geometry_pass))?;
-    renderer.add_pass(Box::new(planar_reflection_pass))?;
+    renderer.add_pass(Box::new(opaque_geometry_pass));
+    renderer.add_pass(Box::new(planar_reflection_pass));
     context.consume_commands()?;
 
     // 1. Создаём канал синхронизации кадров (хранит последнее dt в секундах)

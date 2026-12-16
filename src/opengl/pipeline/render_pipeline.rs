@@ -3,16 +3,48 @@
 use super::super::capability::Capability;
 use super::super::context::OpenGlContext;
 use super::super::faces::{CullFaceMode, FrontFaceDirection};
-use super::super::frame_buffer::FrameBufferType;
+use super::super::frame_buffer::{FrameBuffer, FrameBufferType};
 use super::super::log::DebugLogSeverity;
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::scene_cache::OpenGlSceneCache;
+use super::render_pass::{FramePacket, PassContext, RenderPass};
 use crate::graphics::{Material, MeshId, NodeId, Scene, TextureId};
-use super::render_pass::{FramePacket, RenderPass, PassContext};
 use glam::Vec3;
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
 use std::sync::{Arc, Mutex, RwLock};
+
+/// Упорядочить проходы по стадии и приоритету, сохраняя порядок добавления внутри одной позиции
+fn sort_passes(passes: &mut [Box<dyn RenderPass>]) {
+    passes.sort_by_key(|pass| (pass.stage(), pass.priority()));
+}
+
+/// Подготовить главный буфер кадра: привязать его и восстановить область вывода
+fn bind_main_target(context: &mut OpenGlContext, width: u32, height: u32) -> SimpleResult<()> {
+    FrameBuffer::bind_default(context)?;
+    context.get_viewport_manager_mut().resize(width, height)
+}
+
+/// Очистить главный буфер кадра
+fn clear_main_target(context: &mut OpenGlContext) -> SimpleResult<()> {
+    context.get_frame_buffer_cleaner().clean(
+        context,
+        Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
+    )
+}
+
+/// Добавить имя прохода к сообщениям об ошибках инициализации
+fn prefix_init_status(status: GpuInitStatus, source: &str) -> GpuInitStatus {
+    match status {
+        GpuInitStatus::Failed(messages) => GpuInitStatus::Failed(
+            messages
+                .into_iter()
+                .map(|message| format!("{}: {}", source, message))
+                .collect(),
+        ),
+        other => other,
+    }
+}
 
 /// Настройки рендеринга
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +61,16 @@ impl Default for RenderSettings {
     }
 }
 
-/// Главный конвеер рендеринга
+/// Главный конвеер рендеринга.
+///
+/// Владеет списком проходов и обеспечивает их выполнение в render-потоке:
+///
+/// - все изменения списка проходов (`add_pass`), resize и отрисовка кадра идут
+///   через render-очередь и потому строго упорядочены;
+/// - проходы выполняются в порядке `(стадия, приоритет, порядок добавления)`;
+/// - перед первой стадией, пишущей в главный буфер, конвейер привязывает его,
+///   восстанавливает viewport и очищает color+depth;
+/// - инициализация GPU-ресурсов проходов ожидается в `wait_core_initialized`.
 pub struct RenderPipeline {
     /// Состояние инициализации
     init_handle: RenderTaskHandle<SimpleResult<()>>,
@@ -41,8 +82,14 @@ pub struct RenderPipeline {
     settings: RwLock<RenderSettings>,
     /// Материал по умолчанию (для узлов без назначенного материала)
     default_material: Material,
-    /// Динамический список проходов рендеринга (оборачиваем в Arc<Mutex<...>>, чтобы передавать в RenderQueue)
+    /// Динамический список проходов рендеринга.
+    ///
+    /// Изменяется и выполняется только командами render-очереди, поэтому операции
+    /// `add_pass`, `resize` и `render` строго упорядочены в очереди.
+    /// Список отсортирован по `(stage, priority)` с сохранением порядка добавления.
     passes: Arc<Mutex<Vec<Box<dyn RenderPass>>>>,
+    /// Размер главного буфера кадра (для восстановления viewport на границах стадий)
+    main_viewport_size: Arc<Mutex<(u32, u32)>>,
 }
 impl RenderPipeline {
     /// Создать конвейер отрисовки
@@ -101,7 +148,7 @@ impl RenderPipeline {
                 Ok(())
             });
 
-        // 3. Создаём кэш ресурсов сцены
+        // 2. Создаём кэш ресурсов сцены
         let scene_cache = Arc::new(Mutex::new(OpenGlSceneCache::try_new(
             render_producer.clone(),
         )?));
@@ -113,36 +160,57 @@ impl RenderPipeline {
             settings: RwLock::new(RenderSettings::default()),
             default_material: Material::default(),
             passes: Arc::new(Mutex::new(Vec::new())),
+            main_viewport_size: Arc::new(Mutex::new((width, height))),
         })
     }
 
-    /// Добавить произвольный проход в конец конвейера
-    pub fn add_pass(&self, pass: Box<dyn RenderPass>) -> SimpleResult<()> {
-        let mut passes = self
-            .passes
-            .lock()
-            .map_err(|_| simple_error!("Render passes lock poisoned"))?;
-        passes.push(pass);
-        Ok(())
+    /// Добавить произвольный проход в конец конвейера.
+    ///
+    /// Проход встаёт на своё место согласно `RenderPass::stage` и `RenderPass::priority`.
+    /// Порядок добавления и выполнения задаётся очередью render-потока.
+    pub fn add_pass(&self, pass: Box<dyn RenderPass>) -> RenderTaskHandle<SimpleResult<()>> {
+        let passes = Arc::clone(&self.passes);
+
+        self.render_producer
+            .publish(move |_context: &mut OpenGlContext| -> SimpleResult<()> {
+                let mut passes = passes
+                    .lock()
+                    .map_err(|_| simple_error!("Render passes lock poisoned"))?;
+                passes.push(pass);
+                sort_passes(&mut passes);
+                Ok(())
+            })
     }
 
     /// Асинхронно дождаться готовности обязательных ресурсов конвейера.
+    ///
+    /// Учитывает ресурсы конвейера и проходов, уже добавленных к моменту вызова.
+    /// Хэндл, возвращённый `add_pass`, нужно дождаться до вызова этого метода,
+    /// чтобы новый проход попал в проверяемый список.
     pub async fn wait_core_initialized(&self) -> SimpleResult<()> {
         self.init_handle.clone().await??;
 
-        let pass_handles: Vec<RenderTaskHandle<SimpleResult<()>>> = {
+        let pass_handles: Vec<(&'static str, RenderTaskHandle<SimpleResult<()>>)> = {
             let passes = self
                 .passes
                 .lock()
                 .map_err(|_| simple_error!("Render passes lock poisoned"))?;
             passes
                 .iter()
-                .filter_map(|pass| pass.init_handle())
+                .flat_map(|pass| {
+                    let name = pass.name();
+                    pass.get_init_handles()
+                        .into_iter()
+                        .map(move |handle| (name, handle))
+                })
                 .collect()
         };
 
-        for handle in pass_handles {
-            handle.await??;
+        for (name, handle) in pass_handles {
+            handle
+                .await
+                .map_err(|err| simple_error!("Render pass {}: {}", name, err))?
+                .map_err(|err| simple_error!("Render pass {}: {}", name, err))?;
         }
 
         Ok(())
@@ -192,6 +260,7 @@ impl RenderPipeline {
     /// после resize, использовали согласованные размеры FBO и viewport.
     pub fn resize(&self, width: u32, height: u32) -> RenderTaskHandle<SimpleResult<()>> {
         let passes = Arc::clone(&self.passes);
+        let main_viewport_size = Arc::clone(&self.main_viewport_size);
 
         self.render_producer
             .publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
@@ -207,7 +276,13 @@ impl RenderPipeline {
                 for pass in passes.iter_mut() {
                     pass.on_resize(context, width, height)?;
                 }
-                context.get_viewport_manager_mut().resize(width, height)
+                context.get_viewport_manager_mut().resize(width, height)?;
+
+                let mut size = main_viewport_size
+                    .lock()
+                    .map_err(|_| simple_error!("Main viewport size lock poisoned"))?;
+                *size = (width, height);
+                Ok(())
             })
     }
 
@@ -239,7 +314,10 @@ impl RenderPipeline {
             })
     }
 
-    /// Поставить в очередь полную отрисовку кадра сцены
+    /// Поставить в очередь полную отрисовку кадра сцены.
+    ///
+    /// Сцена синхронизируется с GPU сразу, а снимок кадра и сами проходы выполняются
+    /// в render-потоке согласно их стадиям.
     pub fn render(
         &self,
         scene: &Scene,
@@ -257,6 +335,7 @@ impl RenderPipeline {
 
         let scene_cache = Arc::clone(&self.scene_cache);
         let passes = Arc::clone(&self.passes);
+        let main_viewport_size = Arc::clone(&self.main_viewport_size);
 
         Ok(self
             .render_producer
@@ -264,24 +343,46 @@ impl RenderPipeline {
                 let cache = scene_cache
                     .lock()
                     .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
-                let passes = passes
+                let mut passes = passes
                     .lock()
                     .map_err(|_| simple_error!("Render passes lock poisoned"))?;
+                let (main_width, main_height) = *main_viewport_size
+                    .lock()
+                    .map_err(|_| simple_error!("Main viewport size lock poisoned"))?;
 
-                // Очищаем главный буфер кадра перед запуском цепочки проходов
-                opengl.get_frame_buffer_cleaner().clean(
-                    opengl,
-                    Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
-                )?;
+                // Главный буфер готовится при входе в первую стадию, пишущую в него.
+                // Проходы `PrePass` работают со своими целями и не видят содержимого главного буфера.
+                let mut main_target_prepared = false;
+                let mut current_stage = None;
 
-                let mut pass_ctx = PassContext {
-                    opengl,
-                    cache: &cache,
-                    frame: &frame,
-                };
+                for pass in passes.iter_mut() {
+                    let stage = pass.stage();
 
-                for pass in passes.iter() {
+                    if stage.writes_to_main_buffer() {
+                        let stage_changed = current_stage != Some(stage);
+                        if !main_target_prepared {
+                            bind_main_target(opengl, main_width, main_height)?;
+                            clear_main_target(opengl)?;
+                            main_target_prepared = true;
+                        } else if stage_changed {
+                            bind_main_target(opengl, main_width, main_height)?;
+                        }
+                    }
+                    current_stage = Some(stage);
+
+                    let mut pass_ctx = PassContext {
+                        opengl,
+                        cache: &cache,
+                        frame: &frame,
+                    };
                     pass.execute(&mut pass_ctx)?;
+                }
+
+                // Если в конвейере нет ни одного прохода в главный буфер, всё равно очищаем его,
+                // иначе окно покажет содержимое предыдущего кадра.
+                if !main_target_prepared {
+                    bind_main_target(opengl, main_width, main_height)?;
+                    clear_main_target(opengl)?;
                 }
 
                 Ok(())
@@ -293,15 +394,23 @@ impl RenderPipeline {
             .passes
             .lock()
             .map_err(|_| simple_error!("Render passes lock poisoned"))?;
-        let passes_statuses: Vec<GpuInitStatus> =
-            passes.iter().map(|pass| pass.init_status()).collect();
-        Ok(GpuInitStatus::aggregate(&[
-            GpuInitStatus::from(&self.init_handle),
-            GpuInitStatus::aggregate(&passes_statuses),
-        ]))
+
+        let mut statuses = vec![GpuInitStatus::from(&self.init_handle)];
+        for pass in passes.iter() {
+            let name = pass.name();
+            statuses.extend(
+                pass.get_init_statuses()
+                    .into_iter()
+                    .map(|status| prefix_init_status(status, name)),
+            );
+        }
+
+        Ok(GpuInitStatus::aggregate(&statuses))
     }
 
     /// Получить агрегированный статус инициализации конвейера и ресурсов сцены.
+    ///
+    /// Сообщения об ошибках проходов помечены именем прохода.
     pub fn get_init_status(&self) -> SimpleResult<GpuInitStatus> {
         let scene_status = match self.scene_cache.lock() {
             Ok(cache) => cache.get_init_status(),
@@ -325,6 +434,97 @@ impl RenderPipeline {
                 "RenderPipeline initialization failed: {}",
                 messages.join("; ")
             )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::opengl::pipeline::render_pass::PassStage;
+
+    struct StubPass {
+        name: &'static str,
+        stage: PassStage,
+        priority: i32,
+    }
+    impl RenderPass for StubPass {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn stage(&self) -> PassStage {
+            self.stage
+        }
+
+        fn priority(&self) -> i32 {
+            self.priority
+        }
+
+        fn execute(&mut self, _context: &mut PassContext) -> SimpleResult<()> {
+            Ok(())
+        }
+    }
+
+    fn stub(name: &'static str, stage: PassStage, priority: i32) -> Box<dyn RenderPass> {
+        Box::new(StubPass {
+            name,
+            stage,
+            priority,
+        })
+    }
+
+    fn names(passes: &[Box<dyn RenderPass>]) -> Vec<&'static str> {
+        passes.iter().map(|pass| pass.name()).collect()
+    }
+
+    #[test]
+    fn passes_are_sorted_by_stage_then_priority() {
+        let mut passes = vec![
+            stub("overlay", PassStage::Overlay, 0),
+            stub("opaque-late", PassStage::Opaque, 10),
+            stub("prepass", PassStage::PrePass, 0),
+            stub("opaque-early", PassStage::Opaque, -5),
+            stub("transparent", PassStage::Transparent, 0),
+        ];
+
+        sort_passes(&mut passes);
+
+        assert_eq!(
+            names(&passes),
+            vec![
+                "prepass",
+                "opaque-early",
+                "opaque-late",
+                "transparent",
+                "overlay"
+            ]
+        );
+    }
+
+    #[test]
+    fn equal_stage_and_priority_keeps_insertion_order() {
+        let mut passes = vec![
+            stub("first", PassStage::Opaque, 0),
+            stub("second", PassStage::Opaque, 0),
+            stub("third", PassStage::Opaque, 0),
+        ];
+
+        sort_passes(&mut passes);
+
+        assert_eq!(names(&passes), vec!["first", "second", "third"]);
+    }
+
+    #[test]
+    fn only_prepass_does_not_write_to_main_buffer() {
+        assert!(!PassStage::PrePass.writes_to_main_buffer());
+        for stage in [
+            PassStage::Opaque,
+            PassStage::Transparent,
+            PassStage::PostProcess,
+            PassStage::Overlay,
+        ] {
+            assert!(stage.writes_to_main_buffer());
         }
     }
 }

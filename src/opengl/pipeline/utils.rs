@@ -1,12 +1,12 @@
 //! Вспомогательные функции конвейера отрисовки
 
-use glam::{Vec3, Vec4, Mat4};
+use glam::{Mat4, Vec3, Vec4};
 
 /// Плоскость отражения по умолчанию (плоскость XY)
-pub (in super) const LOCAL_PLANE: Vec4 = Vec4::new(0.0, 0.0, 1.0, 0.0);
+pub(super) const LOCAL_PLANE: Vec4 = Vec4::new(0.0, 0.0, 1.0, 0.0);
 
 /// Матрица отражения относительно плоскости, заданной уравнением `plane · (x, y, z, 1) = 0`
-pub (in super) fn reflection_matrix(plane: Vec4) -> Mat4 {
+pub(super) fn reflection_matrix(plane: Vec4) -> Mat4 {
     let Vec3 { x, y, z } = plane.truncate();
     let d = plane.w;
 

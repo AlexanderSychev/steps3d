@@ -1,22 +1,56 @@
-//! Проход отрисовки: состояние и команды для одного этапа рендеринга
+//! Проход отрисовки: данные кадра, стадии и базовый интерфейс прохода
+//!
+//! Проход — единица отрисовки, которая владеет своими GPU-ресурсами (шейдерные
+//! программы, буферы кадра) и выполняет работу в одной из стадий [`PassStage`].
+//! Конвейер ([`super::RenderPipeline`]) отвечает за порядок проходов и за
+//! подготовку главного буфера кадра на границах стадий.
 
-use glam::{Mat3, Mat4, Vec3, Vec4};
-use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
-use crate::opengl::pipeline::utils::{reflection_matrix, LOCAL_PLANE};
-use palette::Srgba;
-use super::super::scene_cache::OpenGlSceneCache;
 use super::super::context::OpenGlContext;
-use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
-use super::super::handles::ShaderProgramId;
-use simple_error::{SimpleResult, simple_error};
-use std::sync::Arc;
-use super::super::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
-use super::super::shader::{GpuLight, ProgramBindGuard, ShaderProgram};
-use super::super::frame_buffer::{FrameBuffer, FrameBufferTarget, FrameBufferType};
-use super::super::binding::CommonBindingGuard;
 use super::super::faces::FrontFaceDirection;
+use super::super::frame_buffer::{FrameBuffer, FrameBufferType};
+use super::super::handles::ShaderProgramId;
+use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
+use super::super::scene_cache::OpenGlSceneCache;
+use super::super::shader::{GpuLight, ProgramBindGuard, ShaderProgram};
+use super::super::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
+use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
+use crate::opengl::pipeline::utils::{LOCAL_PLANE, reflection_matrix};
+use glam::{Mat3, Mat4, Vec3, Vec4};
+use palette::Srgba;
+use simple_error::{SimpleResult, simple_error};
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
-/// Снимок данных одной сетки для отрисовки в кадре
+/// Этапы рендеринга.
+///
+/// Стадии выполняются в порядке объявления. Проходы одной стадии сортируются
+/// по [`RenderPass::priority`], затем — по порядку добавления.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PassStage {
+    /// Подготовительные проходы в собственные FBO/текстуры:
+    /// карты теней, отражения, depth/normal prepass.
+    PrePass,
+    /// Непрозрачная геометрия в главный буфер кадра.
+    Opaque,
+    /// Прозрачная геометрия в главный буфер (blend, сортировка).
+    Transparent,
+    /// Постобработка главного буфера (fullscreen-эффекты).
+    PostProcess,
+    /// Оверлей: UI, отладочная отрисовка, gizmos.
+    Overlay,
+}
+
+impl PassStage {
+    /// Пишет ли стадия в главный буфер кадра, а не только в собственные цели
+    pub fn writes_to_main_buffer(self) -> bool {
+        !matches!(self, Self::PrePass)
+    }
+}
+
+/// Снимок одного объекта сцены для отрисовки в кадре.
+///
+/// В отличие от узлов сцены, снимок не содержит ссылок на [`Scene`] и живет до конца
+/// команды отрисовки в очереди render-потока, пока CPU-поток продолжает менять сцену.
 #[derive(Debug, Clone)]
 pub struct RenderItemSnapshot {
     /// Дескриптор сетки
@@ -31,7 +65,7 @@ pub struct RenderItemSnapshot {
     pub base_color: Srgba<u8>,
     /// Флаг зеркального отражения
     pub mirror: bool,
-    /// Плоскость отражения
+    /// Плоскость отражения в мировых координатах (нормализованная, только для зеркал)
     pub world_plane: Vec4,
     /// Множитель цветовых координат для отражения
     pub mirror_multiplier: f32,
@@ -39,29 +73,48 @@ pub struct RenderItemSnapshot {
     pub opacity: f32,
 }
 
-/// Все данные одного кадра, собранные со сцена на CPU
+/// Данные одного кадра, собранные со сцены на CPU перед постановкой команды отрисовки.
+///
+/// `FramePacket` создаётся один раз на кадр в [`FramePacket::extract`] и передаётся всем
+/// проходам через [`PassContext::frame`]: проходы видят один и тот же снимок и не могут
+/// его менять.
+///
+/// В снимок попадают только узлы типа [`SceneNodeContent::Mesh`], уже отсортированные
+/// по паре `(материал, меш)`, чтобы при отрисовке минимизировать смену шейдеров
+/// и текстур. Объекты разделены на две группы:
+///
+/// - [`FramePacket::regular_items`] — обычные объекты сцены;
+/// - [`FramePacket::mirror_items`] — объекты с материалом-зеркалом.
+///
+/// Разделение нужно проходу отражений: отражённая сцена рендерится только из обычных
+/// объектов, а сами зеркала рисуются после неё отдельным шейдером.
 #[derive(Debug, Clone)]
 pub struct FramePacket {
-    /// Матрица вида
+    /// Матрица вида (world -> view)
     pub view: Mat4,
-    /// Матрица проекции
+    /// Матрица проекции (view -> clip)
     pub projection: Mat4,
-    /// Матрица "вид-проекция"
+    /// Матрица "вид-проекция" (world -> clip), обычно `projection * view`
     pub view_projection: Mat4,
     /// Мировая позиция камеры
     pub camera_world_pos: Vec3,
-    /// Цвет фонового освещения
+    /// Цвет фонового (рассеянного) освещения
     pub ambient_color: Vec3,
-    /// Источники освещения
+    /// Источники освещения кадра
     pub lights: Vec<GpuLight>,
-    /// Объекты сцены, не являющиеся зеркалами
+    /// Объекты сцены, не являющиеся зеркалами (основная геометрия)
     pub regular_items: Vec<RenderItemSnapshot>,
     /// Объекты-зеркала
     pub mirror_items: Vec<RenderItemSnapshot>,
 }
 impl FramePacket {
-    /// Извлекает данные кадра из сцены для последующей отрисовки
-    pub (in super) fn extract(
+    /// Собрать снимок кадра: матрицы камеры, освещение и объекты сцены.
+    ///
+    /// Узлы без материала получают `default_material`. Для зеркал плоскость отражения
+    /// вычисляется из модельной матрицы (локальная плоскость [`LOCAL_PLANE`], приведённая
+    /// в мировые координаты и нормализованная); если преобразование вырождено, объект
+    /// считается обычным.
+    pub(super) fn extract(
         scene: &Scene,
         camera_node_id: NodeId,
         ambient_color: Vec3,
@@ -137,25 +190,61 @@ impl FramePacket {
     }
 }
 
-/// Контекст выполнения одного прохода рендеринга
+/// Контекст выполнения одного прохода рендеринга.
+///
+/// Конвейер создаёт новый контекст на каждый проход, поэтому проход может менять
+/// привязки и состояние OpenGL через [`PassContext::opengl`], не заботясь о том,
+/// что увидит следующий проход внутри той же стадии.
+///
+/// Контекст живёт только на время [`RenderPass::execute`]: сохранять в нём ссылки
+/// или публиковать через него команды render-очереди нельзя.
 pub struct PassContext<'a, 'native> {
-    /// Контекст OpenGL
+    /// Контекст OpenGL (активен во время выполнения прохода)
     pub opengl: &'a mut OpenGlContext<'native>,
-    /// Кэш сцены
+    /// Кэш GPU-ресурсов сцены, уже синхронизированный с текущим кадром
     pub cache: &'a OpenGlSceneCache,
-    /// Данные кадра
+    /// Данные текущего кадра
     pub frame: &'a FramePacket,
 }
 
-/// Базовый интерфейс любого прохода рендеринга
+/// Базовый интерфейс прохода рендеринга.
+///
+/// Проход владеет своими GPU-ресурсами (шейдерными программами, буферами кадра)
+/// и объявляет их задачи инициализации через [`RenderPass::get_init_handles`], чтобы
+/// конвейер мог дождаться готовности перед первым кадром.
+///
+/// Все методы трейта, кроме [`RenderPass::get_init_handles`] и
+/// [`RenderPass::get_init_statuses`], вызываются в render-потоке (в потоке с активным
+/// контекстом OpenGL) командами очереди и не должны ждать её результатов: ожидание
+/// внутри render-потока остановит саму очередь.
 pub trait RenderPass: Send + Sync {
     /// Имя прохода (удобно для логов и отладки)
     fn name(&self) -> &'static str;
 
-    /// Выполнить проход в активном контексте OpenGL
-    fn execute(&self, context: &mut PassContext) -> SimpleResult<()>;
+    /// Стадия конвейера, в которой выполняется проход.
+    ///
+    /// Стадии выполняются в порядке объявления [`PassStage`], а стадии после
+    /// `PrePass` дополнительно получают подготовленный главный буфер кадра.
+    fn stage(&self) -> PassStage;
 
-    /// Пересчитать внутренние ресурсы (например, FBO) при изменении размера окна
+    /// Порядок внутри стадии: меньшее значение выполняется раньше.
+    ///
+    /// Проходы с одинаковым приоритетом выполняются в порядке добавления.
+    fn priority(&self) -> i32 {
+        0
+    }
+
+    /// Выполнить проход в активном контексте OpenGL.
+    ///
+    /// Проход обязан согласовать свои требования к состоянию OpenGL и целевому буферу
+    /// с [`RenderPass::stage`]: конвейер готовит главный буфер только при входе в стадию,
+    /// а собственную цель (FBO) проход привязывает сам.
+    fn execute(&mut self, context: &mut PassContext) -> SimpleResult<()>;
+
+    /// Пересчитать внутренние ресурсы (например, FBO) при изменении размера окна.
+    ///
+    /// Вызывается в render-потоке до отрисовки следующих кадров. Проход, объявивший
+    /// в [`RenderPass::get_init_handles`] хэндлы ресурсов, должен обновить их состояние.
     fn on_resize(
         &mut self,
         _context: &mut OpenGlContext,
@@ -165,14 +254,116 @@ pub trait RenderPass: Send + Sync {
         Ok(())
     }
 
-    /// Инициализация ресурсов прохода (по умолчанию — готово)
-    fn init_status(&self) -> GpuInitStatus {
-        GpuInitStatus::Ready
+    /// Задачи инициализации GPU-ресурсов, принадлежащих проходу.
+    ///
+    /// Конвейер ждёт эти хэндлы в `wait_core_initialized` и агрегирует их статусы
+    /// в `get_init_status`. Метод может вызываться из любого потока, поэтому не должен
+    /// обращаться к OpenGL.
+    fn get_init_handles(&self) -> Vec<RenderTaskHandle<SimpleResult<()>>> {
+        Vec::new()
     }
 
-    /// Инициализация ресурсов прохода (по умолчанию — нет задачи инициализации)
-    fn init_handle(&self) -> Option<RenderTaskHandle<SimpleResult<()>>> {
-        None
+    /// Снимки статуса инициализации GPU-ресурсов, принадлежащих проходу.
+    ///
+    /// По умолчанию строятся из `get_init_handles`. Переопределяйте, если проход
+    /// отслеживает статус ресурса без хэндла (например, встроенного в другой объект).
+    fn get_init_statuses(&self) -> Vec<GpuInitStatus> {
+        self.get_init_handles()
+            .iter()
+            .map(GpuInitStatus::from)
+            .collect()
+    }
+}
+
+/// Загрузить общие для пакета uniform-ы, не зависящие от конкретного меша.
+///
+/// Значения uniform-переменных хранятся в объекте шейдерной программы и сохраняются
+/// между привязками, поэтому их достаточно загрузить один раз на проход.
+fn upload_mesh_batch_uniforms(
+    shader_guard: &mut ProgramBindGuard,
+    frame: &FramePacket,
+    clip_plane: Option<Vec4>,
+) -> SimpleResult<()> {
+    let unit =
+        TextureUnit::from_index(0).ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+
+    shader_guard.set_uniform("ambient_color", &frame.ambient_color)?;
+    GpuLight::upload_all(&frame.lights, shader_guard)?;
+    shader_guard.set_uniform("diffuse_texture", &unit)?;
+    shader_guard.set_uniform("use_clip_plane", &clip_plane.is_some())?;
+
+    if let Some(plane) = clip_plane {
+        shader_guard.set_uniform("clip_plane", &plane)?;
+    }
+
+    Ok(())
+}
+
+/// Отрисовать меши пакета с уже привязанным и настроенным шейдером
+fn draw_mesh_items(
+    shader_guard: &mut ProgramBindGuard,
+    cache: &OpenGlSceneCache,
+    items: &[RenderItemSnapshot],
+    view_projection: Mat4,
+) -> SimpleResult<()> {
+    let unit =
+        TextureUnit::from_index(0).ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+
+    for item in items {
+        let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
+            continue;
+        };
+
+        let mvp = view_projection * item.model;
+        shader_guard.set_uniform("model", &item.model)?;
+        shader_guard.set_uniform("model_view_projection", &mvp)?;
+        shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
+        shader_guard.set_uniform("object_color", &item.base_color)?;
+
+        let texture = cache.get_texture_or_fallback(item.texture_id);
+        let bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
+        gl_mesh.draw(bound_texture.get_context(), None)?;
+    }
+
+    Ok(())
+}
+
+/// Погрешность сравнения плоскостей отражения
+const MIRROR_PLANE_EPSILON: f32 = 1e-4;
+
+/// Проверить, что две плоскости практически совпадают
+fn planes_are_close(a: Vec4, b: Vec4) -> bool {
+    (a - b).abs().max_element() <= MIRROR_PLANE_EPSILON
+}
+
+/// Сгруппировать зеркала по плоскости отражения.
+///
+/// Возвращает плоскости и индексы зеркал кадра, которые их используют.
+fn group_mirrors_by_plane<I>(planes: I) -> Vec<(Vec4, Vec<usize>)>
+where
+    I: IntoIterator<Item = Vec4>,
+{
+    let mut groups: Vec<(Vec4, Vec<usize>)> = Vec::new();
+
+    for (index, plane) in planes.into_iter().enumerate() {
+        match groups
+            .iter_mut()
+            .find(|(group_plane, _)| planes_are_close(*group_plane, plane))
+        {
+            Some((_, indices)) => indices.push(index),
+            None => groups.push((plane, vec![index])),
+        }
+    }
+
+    groups
+}
+
+/// Направить плоскость отсечения в сторону камеры
+fn orient_clip_plane(plane: Vec4, camera_world_pos: Vec3) -> Vec4 {
+    if plane.truncate().dot(camera_world_pos) + plane.w < 0.0 {
+        -plane
+    } else {
+        plane
     }
 }
 
@@ -184,19 +375,10 @@ fn draw_mesh_batch(
     view_projection: Mat4,
     clip_plane: Option<Vec4>,
 ) -> SimpleResult<()> {
-    let unit =
-        TextureUnit::from_index(0).ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
-
     let mut shader_guard = ProgramBindGuard::try_new(ctx.opengl, shader_id)?;
-    shader_guard.set_uniform("ambient_color", &ctx.frame.ambient_color)?;
-    GpuLight::upload_all(&ctx.frame.lights, &mut shader_guard)?;
-    shader_guard.set_uniform("diffuse_texture", &unit)?;
+    upload_mesh_batch_uniforms(&mut shader_guard, ctx.frame, clip_plane)?;
 
     let use_clip = clip_plane.is_some();
-    if let Some(plane) = clip_plane {
-        shader_guard.set_uniform("clip_plane", &plane)?;
-    }
-    shader_guard.set_uniform("use_clip_plane", &use_clip)?;
 
     // Включаем плоскость отсечения один раз на весь проход
     let prev_clip = shader_guard
@@ -210,24 +392,7 @@ fn draw_mesh_batch(
             .enable(0)?;
     }
 
-    let draw_result = (|| -> SimpleResult<()> {
-        for item in items {
-            let Some(gl_mesh) = ctx.cache.get_mesh(item.mesh_id) else {
-                continue;
-            };
-
-            let mvp = view_projection * item.model;
-            shader_guard.set_uniform("model", &item.model)?;
-            shader_guard.set_uniform("model_view_projection", &mvp)?;
-            shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
-            shader_guard.set_uniform("object_color", &item.base_color)?;
-
-            let texture = ctx.cache.get_texture_or_fallback(item.texture_id);
-            let bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
-            gl_mesh.draw(bound_texture.get_context(), None)?;
-        }
-        Ok(())
-    })();
+    let draw_result = draw_mesh_items(&mut shader_guard, ctx.cache, items, view_projection);
 
     if use_clip {
         shader_guard
@@ -239,7 +404,7 @@ fn draw_mesh_batch(
     draw_result
 }
 
-/// Обычный проход отрисовки непрозрачной геометрии
+/// Обычный проход отрисовки непрозрачной геометрии в главный буфер кадра
 pub struct OpaqueGeometryPass {
     /// Шейдерная программа для отрисовки непрозрачной геометрии
     main_shader: Arc<ShaderProgram>,
@@ -255,7 +420,11 @@ impl RenderPass for OpaqueGeometryPass {
         "OpaqueGeometryPass"
     }
 
-    fn execute(&self, context: &mut PassContext) -> SimpleResult<()> {
+    fn stage(&self) -> PassStage {
+        PassStage::Opaque
+    }
+
+    fn execute(&mut self, context: &mut PassContext) -> SimpleResult<()> {
         draw_mesh_batch(
             context,
             self.main_shader.get_id(),
@@ -266,6 +435,12 @@ impl RenderPass for OpaqueGeometryPass {
     }
 }
 
+/// Проход планарных отражений.
+///
+/// Работает в стадии [`PassStage::Opaque`], потому что рисует поверхности зеркал
+/// в главный буфер кадра. Для каждой уникальной плоскости отражения проход сначала
+/// рендерит отражённую сцену в собственный буфер кадра, а затем рисует поверхности
+/// зеркал этой плоскости с полученной текстурой.
 pub struct PlanarReflectionPass {
     /// Буфер кадра для зеркальных отражений (принадлежит самому проходу)
     mirror_frame_buffer: FrameBuffer,
@@ -296,12 +471,15 @@ impl RenderPass for PlanarReflectionPass {
         "PlanarReflectionPass"
     }
 
-    fn init_status(&self) -> GpuInitStatus {
-        self.mirror_frame_buffer.get_init_status()
+    /// Проход пишет зеркало в главный буфер, поэтому относится к `Opaque`.
+    /// Рендер отражённой сцены в собственный FBO выполняется внутри прохода;
+    /// при необходимости его можно вынести в отдельный `PrePass`.
+    fn stage(&self) -> PassStage {
+        PassStage::Opaque
     }
 
-    fn init_handle(&self) -> Option<RenderTaskHandle<SimpleResult<()>>> {
-        Some(self.mirror_frame_buffer.get_init_handle())
+    fn get_init_handles(&self) -> Vec<RenderTaskHandle<SimpleResult<()>>> {
+        vec![self.mirror_frame_buffer.get_init_handle()]
     }
 
     fn on_resize(
@@ -313,7 +491,7 @@ impl RenderPass for PlanarReflectionPass {
         self.mirror_frame_buffer.resize(context, width, height)
     }
 
-    fn execute(&self, context: &mut PassContext) -> SimpleResult<()> {
+    fn execute(&mut self, context: &mut PassContext) -> SimpleResult<()> {
         // Если в кадре нет зеркал — ничего не делаем
         if context.frame.mirror_items.is_empty() {
             return Ok(());
@@ -322,104 +500,174 @@ impl RenderPass for PlanarReflectionPass {
         let unit = TextureUnit::from_index(0)
             .ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
 
+        // Дескриптор FBO запрашиваем один раз на кадр, а не на каждое зеркало
         let mirror_fb_id = self.mirror_frame_buffer.get_id();
-        let mirror_fb_opengl_id = context
+        let mirror_texture_id = context
             .opengl
             .get_handlers_registry()
             .get_frame_buffers_mapper()
             .get_native_descriptor(mirror_fb_id)
-            .map(|descriptor| descriptor.get_frame_buffer_id())
+            .map(|descriptor| descriptor.get_texture_id())
             .ok_or_else(|| simple_error!("Frame buffer {} not found", mirror_fb_id))?;
 
-        for mirror in &context.frame.mirror_items {
-            let Some(gl_mesh) = context.cache.get_mesh(mirror.mesh_id) else {
-                continue;
-            };
+        // Зеркала с общей плоскостью переиспользуют один рендер отражённой сцены
+        let groups = group_mirrors_by_plane(
+            context
+                .frame
+                .mirror_items
+                .iter()
+                .map(|mirror| mirror.world_plane),
+        );
 
-            let reflection = reflection_matrix(mirror.world_plane);
+        // Общие uniform-ы основного шейдера загружаем один раз на проход:
+        // их значения хранятся в объекте программы и сохраняются между привязками.
+        // Плоскость отсечения будет перезаписана для каждой группы ниже.
+        {
+            let mut shader_guard =
+                ProgramBindGuard::try_new(context.opengl, self.main_shader.get_id())?;
+            upload_mesh_batch_uniforms(&mut shader_guard, context.frame, Some(Vec4::ZERO))?;
+        }
+
+        // Плоскость отсечения включаем на весь проход, а не на каждое зеркало
+        let previous_clip_enabled = context.opengl.get_clip_distance_manager().is_enabled(0);
+        context.opengl.get_clip_distance_manager_mut().enable(0)?;
+
+        let draw_result = self.draw_reflections(context, &groups, unit, mirror_texture_id);
+
+        // Гарантированно восстанавливаем состояние отсечения даже при ошибке
+        context
+            .opengl
+            .get_clip_distance_manager_mut()
+            .set_enabled(0, previous_clip_enabled)?;
+
+        draw_result
+    }
+}
+impl PlanarReflectionPass {
+    /// Отрисовать отражения для каждой уникальной плоскости и поверхности зеркал с ними
+    fn draw_reflections(
+        &self,
+        context: &mut PassContext,
+        groups: &[(Vec4, Vec<usize>)],
+        unit: TextureUnit,
+        mirror_texture_id: NonZeroU32,
+    ) -> SimpleResult<()> {
+        for (plane, mirror_indices) in groups {
+            let reflection = reflection_matrix(*plane);
             let reflection_view_projection = context.frame.view_projection * reflection;
+            let clip_plane = orient_clip_plane(*plane, context.frame.camera_world_pos);
 
-            // Плоскость отсечения (направляем в сторону камеры, используя уже вычисленную camera_world_pos)
-            let mut clip_plane = mirror.world_plane;
-            if clip_plane.truncate().dot(context.frame.camera_world_pos) + clip_plane.w < 0.0 {
-                clip_plane = -clip_plane;
-            }
+            // 1. Рендерим отражённую сцену в зеркальный FBO — один раз на плоскость
+            //    (привязку главного буфера восстановит следующий шаг)
+            self.mirror_frame_buffer
+                .bind_without_restore(context.opengl)?;
 
-            // 1. Рендерим отражённую сцену в зеркальный FBO
             {
-                let mut fb_binding: CommonBindingGuard<FrameBuffer> = CommonBindingGuard::try_new(
-                    context.opengl,
-                    mirror_fb_opengl_id.get(),
-                    Some(FrameBufferTarget::DrawFramebuffer),
-                )?;
+                let mut shader_guard =
+                    ProgramBindGuard::try_new(context.opengl, self.main_shader.get_id())?;
+                shader_guard.set_uniform("clip_plane", &clip_plane)?;
 
-                let previous_direction =
-                    fb_binding.get_context().get_faces_manager().get_direction();
-
-                fb_binding
+                let previous_direction = shader_guard
+                    .get_context()
+                    .get_faces_manager()
+                    .get_direction();
+                shader_guard
                     .get_context_mut()
                     .get_faces_manager_mut()
                     .set_direction(FrontFaceDirection::CounterClockwise);
 
-                let draw_reflection_result = (|| -> SimpleResult<()> {
-                    let bound_opengl = fb_binding.get_context_mut();
-
-                    bound_opengl.get_frame_buffer_cleaner().clean(
-                        bound_opengl,
+                let reflection_result = (|| -> SimpleResult<()> {
+                    let opengl = shader_guard.get_context_mut();
+                    opengl.get_frame_buffer_cleaner().clean(
+                        opengl,
                         Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
                     )?;
 
-                    // Создаём временный PassContext с активной привязкой FBO (избегаем конфликта заимствований)
-                    let mut reflection_pass_ctx = PassContext {
-                        opengl: bound_opengl,
-                        cache: context.cache,
-                        frame: context.frame,
-                    };
-
-                    draw_mesh_batch(
-                        &mut reflection_pass_ctx,
-                        self.main_shader.get_id(),
+                    draw_mesh_items(
+                        &mut shader_guard,
+                        context.cache,
                         &context.frame.regular_items,
                         reflection_view_projection,
-                        Some(clip_plane),
                     )
                 })();
 
                 // Гарантированно восстанавливаем обход граней даже при ошибке
-                fb_binding
+                shader_guard
                     .get_context_mut()
                     .get_faces_manager_mut()
                     .set_direction(previous_direction);
 
-                draw_reflection_result?;
-            } // Здесь fb_binding отвязывается автоматически
+                reflection_result?;
+            }
 
-            // 2. Рисуем само зеркало с текстурой отражения в основной буфер
-            let texture_id = context
-                .opengl
-                .get_handlers_registry()
-                .get_frame_buffers_mapper()
-                .get_native_descriptor(mirror_fb_id)
-                .map(|descriptor| descriptor.get_texture_id())
-                .ok_or_else(|| simple_error!("Frame buffer {} not found", mirror_fb_id))?;
+            // 2. Рисуем сами зеркала с текстурой отражения в основной буфер
+            FrameBuffer::bind_default(context.opengl)?;
 
-            let mut shader_guard =
-                ProgramBindGuard::try_new(context.opengl, self.mirror_shader.get_id())?;
-            shader_guard.set_uniform("model", &mirror.model)?;
-            shader_guard.set_uniform("view_projection", &context.frame.view_projection)?;
-            shader_guard.set_uniform("reflection_view_projection", &reflection_view_projection)?;
-            shader_guard.set_uniform("multiplier", &mirror.mirror_multiplier)?;
-            shader_guard.set_uniform("opacity", &mirror.opacity)?;
+            for mirror_index in mirror_indices {
+                let mirror = &context.frame.mirror_items[*mirror_index];
+                let Some(gl_mesh) = context.cache.get_mesh(mirror.mesh_id) else {
+                    continue;
+                };
 
-            let bound_texture = TextureBindingGuard::try_new(
-                shader_guard.get_context_mut(),
-                MipmappedTextureTarget::Texture2d.into(),
-                texture_id,
-                unit,
-            )?;
-            gl_mesh.draw(bound_texture.get_context(), None)?;
+                let mut shader_guard =
+                    ProgramBindGuard::try_new(context.opengl, self.mirror_shader.get_id())?;
+                shader_guard.set_uniform("model", &mirror.model)?;
+                shader_guard.set_uniform("view_projection", &context.frame.view_projection)?;
+                shader_guard
+                    .set_uniform("reflection_view_projection", &reflection_view_projection)?;
+                shader_guard.set_uniform("multiplier", &mirror.mirror_multiplier)?;
+                shader_guard.set_uniform("opacity", &mirror.opacity)?;
+
+                let bound_texture = TextureBindingGuard::try_new(
+                    shader_guard.get_context_mut(),
+                    MipmappedTextureTarget::Texture2d.into(),
+                    mirror_texture_id,
+                    unit,
+                )?;
+                gl_mesh.draw(bound_texture.get_context(), None)?;
+            }
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirrors_with_close_planes_share_a_group() {
+        let groups = group_mirrors_by_plane(vec![
+            Vec4::new(0.0, 0.0, 1.0, 0.0),
+            Vec4::new(0.0, 0.0, 1.0, 1e-5),
+            Vec4::new(0.0, 0.0, 1.0, 1.0),
+        ]);
+
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].1, vec![0, 1]);
+        assert_eq!(groups[1].1, vec![2]);
+    }
+
+    #[test]
+    fn distinct_planes_are_not_grouped() {
+        let groups = group_mirrors_by_plane(vec![Vec4::X, Vec4::Y, Vec4::Z]);
+
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(_, indices)| indices.len())
+                .sum::<usize>(),
+            3
+        );
+    }
+
+    #[test]
+    fn clip_plane_is_oriented_towards_the_camera() {
+        let plane = Vec4::new(0.0, 0.0, 1.0, 0.0);
+
+        assert_eq!(orient_clip_plane(plane, Vec3::new(0.0, 0.0, 5.0)), plane);
+        assert_eq!(orient_clip_plane(plane, Vec3::new(0.0, 0.0, -5.0)), -plane);
     }
 }

@@ -566,6 +566,34 @@ impl FrameBuffer {
         Ok(())
     }
 
+    /// Привязать главный (нулевой) буфер кадра для записи
+    pub fn bind_default(context: &mut OpenGlContext<'_>) -> SimpleResult<()> {
+        <Self as Bindable>::bind_value(context, 0, FrameBufferTarget::DrawFramebuffer)
+    }
+
+    /// Привязать буфер для записи без сохранения предыдущей привязки.
+    ///
+    /// В отличие от [`FrameBuffer::bind`], не возвращает RAII-guard: вызывающий код
+    /// сам отвечает за восстановление привязки. Удобно, когда буферы переключаются
+    /// многократно внутри одного прохода.
+    pub fn bind_without_restore(&self, context: &mut OpenGlContext<'_>) -> SimpleResult<()> {
+        context.ensure_same(self.render_producer.get_context_id())?;
+        context.ensure_current()?;
+        Self::try_ensure_initialized(&self.id, &self.init_handle)?;
+
+        let descriptor = context
+            .get_handlers_registry()
+            .get_frame_buffers_mapper()
+            .get_native_descriptor(self.id)
+            .ok_or_else(|| simple_error!("Frame buffer {} not found", self.id))?;
+
+        <Self as Bindable>::bind_value(
+            context,
+            descriptor.get_frame_buffer_id().get(),
+            FrameBufferTarget::DrawFramebuffer,
+        )
+    }
+
     /// Сделать буфер текущим
     pub fn bind<'guard, 'native>(
         &self,
