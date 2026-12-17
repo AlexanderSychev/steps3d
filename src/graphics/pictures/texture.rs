@@ -5,18 +5,14 @@ use super::mipmapping::MipMappedTextureGenerator;
 use super::picture::Picture;
 use getset::CopyGetters;
 use image::GenericImageView;
-use image::{ImageReader, DynamicImage, imageops::FilterType};
+use image::{DynamicImage, ImageReader, imageops::FilterType};
 use palette::Srgba;
-use simple_error::{bail, simple_error, SimpleResult};
+use simple_error::{SimpleResult, bail, simple_error};
 use std::fs::read as read_sync;
 use std::io::Cursor;
 use std::path::Path;
-use tokio::{
-    try_join,
-    fs::read as read_async,
-    task::spawn_blocking
-};
 use strum::VariantArray;
+use tokio::{fs::read as read_async, task::spawn_blocking, try_join};
 
 /// Текстура с предварительно рассчитанными MIP-уровнями
 #[derive(Debug, Clone)]
@@ -332,7 +328,7 @@ impl CubemapTexture {
             up,
             down,
             left,
-            right
+            right,
         };
 
         spawn_blocking(move || Self::try_from_bytes(params, maybe_filter))
@@ -360,7 +356,7 @@ impl CubemapTexture {
             up,
             down,
             left,
-            right
+            right,
         };
 
         Self::try_from_bytes(params, maybe_filter)
@@ -390,9 +386,15 @@ impl CubemapTexture {
         let right = read_picture(params.right)?;
 
         // Валидация размеров
-        let test_dimensions = |front: &DynamicImage, other: &DynamicImage, name: &'static str| -> SimpleResult<()> {
+        let test_dimensions = |front: &DynamicImage,
+                               other: &DynamicImage,
+                               name: &'static str|
+         -> SimpleResult<()> {
             if front.dimensions() != other.dimensions() {
-                bail!("The dimensions of the image of the {} face must match the dimensions of the front face", name);
+                bail!(
+                    "The dimensions of the image of the {} face must match the dimensions of the front face",
+                    name
+                );
             }
             Ok(())
         };
@@ -406,14 +408,15 @@ impl CubemapTexture {
         test_dimensions(&front, &right, "right")?;
 
         // Берем размер текстуры с безопасным преобразованием типов и проверяем его на переполнение
-        let size =
-            usize::try_from(front.width()).map_err(|err| simple_error!(err.to_string()))?;
+        let size = usize::try_from(front.width()).map_err(|err| simple_error!(err.to_string()))?;
         let _ = size
             .checked_mul(size)
             .ok_or_else(|| simple_error!("Pixels count overflow"))?;
 
         // Генерируем MIP-уровни
-        let generate_mip_levels = |picture: DynamicImage| MipMappedTextureGenerator::Image(picture).generate_mip_levels(size, size, filter);
+        let generate_mip_levels = |picture: DynamicImage| {
+            MipMappedTextureGenerator::Image(picture).generate_mip_levels(size, size, filter)
+        };
         let pixels = [
             generate_mip_levels(front),
             generate_mip_levels(back),
@@ -427,7 +430,7 @@ impl CubemapTexture {
             revision: Revision::new(),
             filter,
             size,
-            pixels
+            pixels,
         })
     }
 
@@ -449,8 +452,7 @@ impl CubemapTexture {
 
     /// Получить пиксели для грани и MIP-уровня
     pub fn get_pixels(&self, face: CubemapTextureFace, level: usize) -> SimpleResult<&[Srgba<u8>]> {
-        let pixels = self
-            .pixels[face.index()]
+        let pixels = self.pixels[face.index()]
             .get(level)
             .ok_or(simple_error!("Unknown MIP-level: {}", level))?;
         Ok(pixels.as_slice())

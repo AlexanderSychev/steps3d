@@ -1,14 +1,15 @@
 //! Кубическая текстура (cubemap)
 
-use crate::graphics::CubemapTextureFace;
-use super::super::typings::impl_gl_enum_traits;
 use super::super::context::OpenGlContext;
-use strum::FromRepr;
 use super::super::handles::{TextureDescriptor, TextureId};
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
-use simple_error::{SimpleResult, simple_error};
-use crate::graphics::{CubemapTexture as CpuCubemapTexture};
+use super::super::typings::impl_gl_enum_traits;
+use super::guards::{PixelUnpackAlignmentGuard, TextureBindingGuard};
 use super::target::{MipmappedTextureTarget, TextureUnit};
+use crate::graphics::CubemapTexture as CpuCubemapTexture;
+use crate::graphics::CubemapTextureFace;
+use simple_error::{SimpleResult, simple_error};
+use strum::FromRepr;
 
 /// Направление грани кубической текстуры в OpenGL
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]
@@ -71,17 +72,12 @@ impl Drop for CubemapTexture {
 }
 impl CubemapTexture {
     /// Начальная загрузка текстуры в OpenGL
-    fn init(
-        context: &mut OpenGlContext,
-        texture: &CpuCubemapTexture,
-    ) -> SimpleResult<TextureId> {
+    fn init(context: &mut OpenGlContext, texture: &CpuCubemapTexture) -> SimpleResult<TextureId> {
         let id = TextureId::next();
 
         let size = texture.get_size();
         let gl_size = i32::try_from(size).map_err(|err| simple_error!(err.to_string()))?;
-        let max_cube_map_texture_size = context
-            .get_limits()
-            .get_max_cube_map_texture_size();
+        let max_cube_map_texture_size = context.get_limits().get_max_cube_map_texture_size();
         if gl_size > max_cube_map_texture_size {
             return Err(simple_error!(
                 "Cubemap texture face size is too large: {}px. Max allowed texture face size is {}px",
@@ -96,8 +92,6 @@ impl CubemapTexture {
         let gl_gpu_format =
             i32::try_from(gl::SRGB8_ALPHA8).map_err(|err| simple_error!(err.to_string()))?;
         let gl_app_format = gl::RGBA;
-
-
 
         Ok(id)
     }
@@ -116,11 +110,29 @@ mod tests {
 
     #[test]
     fn face_to_direction_mapping() {
-        assert_eq!(CubemapFaceDirection::from(CubemapTextureFace::Front), CubemapFaceDirection::PositiveZ);
-        assert_eq!(CubemapFaceDirection::from(CubemapTextureFace::Back), CubemapFaceDirection::NegativeZ);
-        assert_eq!(CubemapFaceDirection::from(CubemapTextureFace::Up), CubemapFaceDirection::PositiveY);
-        assert_eq!(CubemapFaceDirection::from(CubemapTextureFace::Down), CubemapFaceDirection::NegativeY);
-        assert_eq!(CubemapFaceDirection::from(CubemapTextureFace::Left), CubemapFaceDirection::NegativeX);
-        assert_eq!(CubemapFaceDirection::from(CubemapTextureFace::Right), CubemapFaceDirection::PositiveX);
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapTextureFace::Front),
+            CubemapFaceDirection::PositiveZ
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapTextureFace::Back),
+            CubemapFaceDirection::NegativeZ
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapTextureFace::Up),
+            CubemapFaceDirection::PositiveY
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapTextureFace::Down),
+            CubemapFaceDirection::NegativeY
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapTextureFace::Left),
+            CubemapFaceDirection::NegativeX
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapTextureFace::Right),
+            CubemapFaceDirection::PositiveX
+        );
     }
 }

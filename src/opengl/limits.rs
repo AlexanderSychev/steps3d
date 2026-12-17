@@ -70,7 +70,10 @@ impl Limits {
             gl::GetIntegerv(gl::MAX_RENDERBUFFER_SIZE, &mut max_render_buffer_size);
             gl::GetIntegerv(gl::MAX_COLOR_ATTACHMENTS, &mut max_color_attachments_raw);
             gl::GetIntegerv(gl::MAX_CLIP_DISTANCES, &mut max_clip_distances_raw);
-            gl::GetIntegerv(gl::MAX_CUBE_MAP_TEXTURE_SIZE, &mut max_cube_map_texture_size_raw);
+            gl::GetIntegerv(
+                gl::MAX_CUBE_MAP_TEXTURE_SIZE,
+                &mut max_cube_map_texture_size_raw,
+            );
         }
 
         let max_vertex_attribs =
@@ -85,8 +88,8 @@ impl Limits {
             .map_err(|err| simple_error!(err.to_string()))?;
         let max_clip_distances =
             u32::try_from(max_clip_distances_raw).map_err(|err| simple_error!(err.to_string()))?;
-        let max_cube_map_texture_size =
-            i32::try_from(max_cube_map_texture_size_raw).map_err(|err| simple_error!(err.to_string()))?;
+        let max_cube_map_texture_size = i32::try_from(max_cube_map_texture_size_raw)
+            .map_err(|err| simple_error!(err.to_string()))?;
 
         Ok(Self {
             max_vertex_attribs,
