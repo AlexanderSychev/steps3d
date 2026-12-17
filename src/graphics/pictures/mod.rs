@@ -1,7 +1,7 @@
 //! Работа с изображениями
 
-mod picture;
 mod mipmapping;
+mod picture;
 mod texture;
 
 pub use picture::*;

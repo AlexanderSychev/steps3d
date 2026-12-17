@@ -1,14 +1,14 @@
 //! Текстуры
 
 use super::super::revision::Revision;
+use super::mipmapping::MipMappedTextureGenerator;
+use super::picture::Picture;
 use image::{ImageReader, imageops::FilterType};
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::fs::read;
 use std::io::Cursor;
 use std::path::Path;
-use super::picture::Picture;
-use super::mipmapping::MipMappedTextureGenerator;
 
 /// Текстура с предварительно рассчитанными MIP-уровнями
 #[derive(Debug, Clone)]
@@ -266,7 +266,15 @@ pub struct CubemapTexture {
 }
 impl CubemapTexture {
     /// Создать кубическую текстуру из шести изображений
-    pub fn try_from_pictures(back: Picture, down: Picture, front: Picture, left: Picture, right: Picture, up: Picture, maybe_filter: Option<FilterType>) -> SimpleResult<Self> {
+    pub fn try_from_pictures(
+        back: Picture,
+        down: Picture,
+        front: Picture,
+        left: Picture,
+        right: Picture,
+        up: Picture,
+        maybe_filter: Option<FilterType>,
+    ) -> SimpleResult<Self> {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
         let back_pixels = MipMappedTextureGenerator::Pixels(back.get_pixels().to_vec())
             .generate_mip_levels(back.get_width(), back.get_height(), filter);
@@ -274,7 +282,7 @@ impl CubemapTexture {
             .generate_mip_levels(down.get_width(), down.get_height(), filter);
         let front_pixels = MipMappedTextureGenerator::Pixels(front.get_pixels().to_vec())
             .generate_mip_levels(front.get_width(), front.get_height(), filter);
-            let left_pixels = MipMappedTextureGenerator::Pixels(left.get_pixels().to_vec())
+        let left_pixels = MipMappedTextureGenerator::Pixels(left.get_pixels().to_vec())
             .generate_mip_levels(left.get_width(), left.get_height(), filter);
         let right_pixels = MipMappedTextureGenerator::Pixels(right.get_pixels().to_vec())
             .generate_mip_levels(right.get_width(), right.get_height(), filter);
@@ -297,9 +305,9 @@ impl CubemapTexture {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use image::imageops::FilterType;
     use palette::Srgba;
-    use super::*;
 
     fn color(red: u8, green: u8, blue: u8) -> Srgba<u8> {
         Srgba::new(red, green, blue, 255)
