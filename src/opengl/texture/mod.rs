@@ -11,7 +11,9 @@ mod regular;
 mod target;
 mod texture_format;
 mod texture_manager;
+mod cubemap;
 
+pub use cubemap::*;
 pub use guards::*;
 pub use parameter::*;
 pub use pixel_type::*;
