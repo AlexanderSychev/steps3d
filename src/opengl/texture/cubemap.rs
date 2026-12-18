@@ -4,7 +4,7 @@ use super::super::context::OpenGlContext;
 use super::super::handles::{TextureDescriptor, TextureId};
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::typings::impl_gl_enum_traits;
-use super::pixel_storage::{PixelAlignmentGuard, PixelAlignment, PixelStorageParamsGroup};
+use super::pixel_storage::{PixelAlignment, PixelAlignmentGuard, PixelStorageParamsGroup};
 use super::target::{MipmappedTextureTarget, TextureUnit};
 use crate::graphics::CubemapTexture as CpuCubemapTexture;
 use crate::graphics::CubemapTextureFace;

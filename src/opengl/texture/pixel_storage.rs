@@ -252,7 +252,7 @@ impl PixelStorageManager {
     }
 }
 
-/// RAII-структура для установки выравнивания пикселей на время своего существования
+/// RAII-структура для временной (пока существует) установки выравнивания пикселей
 pub struct PixelAlignmentGuard<'guard, 'native> {
     /// Связанный контекст OpenGL
     context: &'guard mut OpenGlContext<'native>,
@@ -262,6 +262,7 @@ pub struct PixelAlignmentGuard<'guard, 'native> {
     previous: PixelAlignment,
 }
 impl<'guard, 'native> PixelAlignmentGuard<'guard, 'native> {
+    /// Создаёт RAII-структуру для установки выравнивания пикселей
     pub(in crate::opengl) fn try_new(
         context: &'guard mut OpenGlContext<'native>,
         group: PixelStorageParamsGroup,
@@ -280,10 +281,12 @@ impl<'guard, 'native> PixelAlignmentGuard<'guard, 'native> {
         })
     }
 
+    /// Возвращает связанный контекст OpenGL
     pub fn get_context(&self) -> &OpenGlContext<'native> {
         self.context
     }
 
+    /// Возвращает связанный контекст OpenGL (изменяемую ссылку)
     pub fn get_context_mut(&mut self) -> &mut OpenGlContext<'native> {
         self.context
     }
@@ -295,7 +298,105 @@ impl Drop for PixelAlignmentGuard<'_, '_> {
                 .get_pixel_storage_manager_mut()
                 .set_alignment(self.group, self.previous);
         } else {
-            log::error!("Pixel alignment guard droped out of it's OpenGL context");
+            log::error!("The pixel alignment guard has been dropped outside of its OpenGL context");
+        }
+    }
+}
+
+/// RAII-структура для временной (пока существует) установки булева параметра
+pub struct PixelBoolParamGuard<'guard, 'native> {
+    /// Связанный контекст OpenGL
+    context: &'guard mut OpenGlContext<'native>,
+    /// Группа параметров
+    group: PixelStorageParamsGroup,
+    /// Параметр
+    param: PixelStorageBoolParam,
+    /// Предыдущее выравнивание
+    previous: bool,
+}
+impl<'guard, 'native> PixelBoolParamGuard<'guard, 'native> {
+    /// Создаёт RAII-структуру для установки булева параметра хранения пикселей
+    pub(in crate::opengl) fn try_new(
+        context: &'guard mut OpenGlContext<'native>,
+        group: PixelStorageParamsGroup,
+        param: PixelStorageBoolParam,
+        next: bool,
+    ) -> SimpleResult<Self> {
+        context.ensure_current()?;
+
+        let storage = context.get_pixel_storage_manager_mut();
+        let previous = storage.get_bool_param(group, param);
+        storage.set_bool_param(group, param, next);
+
+        Ok(Self {
+            context,
+            group,
+            param,
+            previous,
+        })
+    }
+}
+impl Drop for PixelBoolParamGuard<'_, '_> {
+    fn drop(&mut self) {
+        if self.context.is_current() {
+            self.context.get_pixel_storage_manager_mut().set_bool_param(
+                self.group,
+                self.param,
+                self.previous,
+            );
+        } else {
+            log::error!(
+                "The pixel storage boolean param guard has been dropped outside of its OpenGL context"
+            );
+        }
+    }
+}
+
+/// RAII-структура для временной (пока существует) установки целочисленного параметра
+pub struct PixelIntParamGuard<'guard, 'native> {
+    /// Связанный контекст OpenGL
+    context: &'guard mut OpenGlContext<'native>,
+    /// Группа параметров
+    group: PixelStorageParamsGroup,
+    /// Параметр
+    param: PixelStorageIntParam,
+    /// Предыдущее значение
+    previous: u32,
+}
+impl<'guard, 'native> PixelIntParamGuard<'guard, 'native> {
+    /// Создаёт RAII-структуру для установки целочисленного параметра хранения пикселей
+    pub(in crate::opengl) fn try_new(
+        context: &'guard mut OpenGlContext<'native>,
+        group: PixelStorageParamsGroup,
+        param: PixelStorageIntParam,
+        next: u32,
+    ) -> SimpleResult<Self> {
+        context.ensure_current()?;
+
+        let storage = context.get_pixel_storage_manager_mut();
+        let previous = storage.get_int_param(group, param);
+        storage.set_int_param(group, param, next);
+
+        Ok(Self {
+            context,
+            group,
+            param,
+            previous,
+        })
+    }
+}
+impl Drop for PixelIntParamGuard<'_, '_> {
+    fn drop(&mut self) {
+        if self.context.is_current() {
+            self.context.get_pixel_storage_manager_mut().set_int_param(
+                self.group,
+                self.param,
+                self.previous,
+            );
+        } else {
+            log::error!(
+                "The pixel storage integer param guard has been dropped outside of its OpenGL context"
+            )
         }
     }
 }
