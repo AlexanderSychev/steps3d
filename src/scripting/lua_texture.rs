@@ -2,40 +2,13 @@
 
 use super::lua_color::LuaColor;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
+use super::lua_mipmap_filter::LuaMipmapFilter;
 use crate::graphics::TextureId;
 use crate::graphics::{MipMappedTexture, Picture};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
-use image::imageops::FilterType;
 use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, Value};
 use std::sync::Arc;
-
-/// Обертка над фильтром мипмаппинга для Luau-скриптов
-#[derive(Debug, Clone, Copy)]
-pub struct LuaMipmapFilter(FilterType);
-impl From<FilterType> for LuaMipmapFilter {
-    fn from(filter: FilterType) -> Self {
-        Self(filter)
-    }
-}
-impl From<LuaMipmapFilter> for FilterType {
-    fn from(value: LuaMipmapFilter) -> Self {
-        value.0
-    }
-}
-impl UserData for LuaMipmapFilter {}
-impl FromLua for LuaMipmapFilter {
-    fn from_lua(value: Value, _lua: &Lua) -> LuaResult<Self> {
-        match value {
-            Value::UserData(ud) => Ok(*ud.borrow::<Self>()?),
-            other => Err(mlua::Error::FromLuaConversionError {
-                from: other.type_name(),
-                to: "LuaMipmapFilter".to_string(),
-                message: Some("expected LuaMipmapFilter userdata".to_string()),
-            }),
-        }
-    }
-}
 
 /// Обертка над текстурой для Luau-скриптов
 #[derive(Clone, CopyGetters)]
@@ -47,6 +20,7 @@ pub struct LuaTexture {
     #[getset(skip)]
     state: SharedLuaApplicationState,
     /// Ссылка на рендерер
+    #[getset(skip)]
     renderer: Arc<RenderPipeline>,
 }
 impl LuaTexture {
@@ -181,14 +155,6 @@ impl LuaStaticMethods for LuaTexture {
                 )?,
             )?;
         }
-
-        let filter_type_subtable = lua.create_table()?;
-        filter_type_subtable.set("Nearest", LuaMipmapFilter::from(FilterType::Nearest))?;
-        filter_type_subtable.set("Triangle", LuaMipmapFilter::from(FilterType::Triangle))?;
-        filter_type_subtable.set("CatmullRom", LuaMipmapFilter::from(FilterType::CatmullRom))?;
-        filter_type_subtable.set("Gaussian", LuaMipmapFilter::from(FilterType::Gaussian))?;
-        filter_type_subtable.set("Lanczos3", LuaMipmapFilter::from(FilterType::Lanczos3))?;
-        texture_subtable.set("MipmapFilter", filter_type_subtable)?;
 
         Ok(texture_subtable)
     }

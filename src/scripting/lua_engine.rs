@@ -7,6 +7,7 @@ use super::lua_input_state::LuaInput;
 use super::lua_light::LuaLight;
 use super::lua_material::LuaMaterial;
 use super::lua_mesh::LuaMesh;
+use super::lua_mipmap_filter::register_mipmap_filter;
 use super::lua_pivot::LuaPivot;
 use super::lua_texture::LuaTexture;
 use super::lua_utils::{ScriptTaskGroup, create_utils_table};
@@ -324,6 +325,7 @@ async fn run_luau_vm(
         "Light",
         LuaLight::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
+    cranberry.set("MipmapFilter", register_mipmap_filter(&lua)?)?;
     cranberry.set(
         "Texture",
         LuaTexture::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,

@@ -11,7 +11,7 @@ use simple_error::{SimpleResult, bail, simple_error};
 use std::fs::read as read_sync;
 use std::io::Cursor;
 use std::path::Path;
-use strum::{VariantArray, EnumCount};
+use strum::{EnumCount, VariantArray};
 use tokio::{fs::read as read_async, task::spawn_blocking, try_join};
 
 /// Текстура с предварительно рассчитанными MIP-уровнями

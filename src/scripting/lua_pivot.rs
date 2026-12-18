@@ -2,8 +2,8 @@
 
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_errors::simple_error_to_lua_error;
+use super::lua_mipmap_filter::LuaMipmapFilter;
 use super::lua_scene::{LuaSceneObject, register_transform_methods};
-use super::lua_texture::LuaMipmapFilter;
 use crate::graphics::{NodeId, PreparedGltfModel};
 use crate::opengl::RenderPipeline;
 use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, UserData, UserDataMethods};

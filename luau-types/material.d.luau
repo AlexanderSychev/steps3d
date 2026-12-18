@@ -69,6 +69,20 @@ type NewMaterialOptions = {
   opacity: number?,
 };
 
+--[[ Фильтр мипмаппинга ]]
+export type MipmapFilterModule = {
+  --[[ Ближайший пиксель ]]
+  Nearest: MipmapFilter,
+  --[[ Линейная интерполяция ]]
+  Triangle: MipmapFilter,
+  --[[ Кубический фильтр ]]
+  CatmullRom: MipmapFilter,
+  --[[ Гаус ]]
+  Gaussian: MipmapFilter,
+  --[[ Lanczos with window 3 ]]
+  Lanczos3: MipmapFilter,
+}
+
 --[[ Модуль для работы с текстурами ]]
 export type TextureModule = {
   --[[
@@ -85,19 +99,6 @@ export type TextureModule = {
     @param filter Фильтр для построения MIP-уровней (Lanczos3 по умолчанию)
   ]]
   new: (width: number, height: number, fill: Color?, filter: MipmapFilter?) -> Texture,
-  --[[ Фильтры для MIP-уровней ]]
-  MipmapFilter: {
-    --[[ Ближайший пиксель ]]
-    Nearest: MipmapFilter,
-    --[[ Линейная интерполяция ]]
-    Triangle: MipmapFilter,
-    --[[ Кубический фильтр ]]
-    CatmullRom: MipmapFilter,
-    --[[ Гаус ]]
-    Gaussian: MipmapFilter,
-    --[[ Lanczos with window 3 ]]
-    Lanczos3: MipmapFilter,
-  },
 }
 
 --[[ Модуль для работы с материалами ]]

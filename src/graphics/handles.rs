@@ -13,6 +13,8 @@ new_key_type! {
     pub struct LightId;
     /// Дескриптор текстуры
     pub struct TextureId;
+    /// Дескриптор кубической текстуры
+    pub struct CubemapId;
     /// Дескриптор материала
     pub struct MaterialId;
 }

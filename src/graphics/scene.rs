@@ -1,11 +1,11 @@
 //! Преобразования объектов в трехмерном пространстве
 
 use super::camera::{ClippingPlanes, FieldOfView, PerspectiveCamera};
-use super::handles::{CameraId, LightId, MaterialId, MeshId, NodeId, TextureId};
+use super::handles::{CameraId, CubemapId, LightId, MaterialId, MeshId, NodeId, TextureId};
 use super::light::LightSource;
 use super::material::Material;
 use super::mesh::Mesh;
-use super::pictures::MipMappedTexture;
+use super::pictures::{CubemapTexture, MipMappedTexture};
 use super::transform::Transform;
 use glam::Mat4;
 use glam::camera::lh::view::look_to_mat4;
@@ -84,8 +84,10 @@ pub struct Scene {
     cameras: SlotMap<CameraId, PerspectiveCamera>,
     /// Источники света
     lights: SlotMap<LightId, LightSource>,
-    /// Текстуры
+    /// Плоские текстуры
     textures: SlotMap<TextureId, MipMappedTexture>,
+    /// Кубические текстуры
+    cubemaps: SlotMap<CubemapId, CubemapTexture>,
     /// Материалы
     materials: SlotMap<MaterialId, Material>,
 }
@@ -243,6 +245,33 @@ impl Scene {
     /// Получить текстуру по дескриптору для записи
     pub fn get_texture_mut(&mut self, texture_id: TextureId) -> Option<&mut MipMappedTexture> {
         self.textures.get_mut(texture_id)
+    }
+
+    // -- Кубические текстуры --
+
+    /// Добавить кубическую текстуру в хранилище сцены
+    pub fn register_cubemap(&mut self, cubemap: CubemapTexture) -> CubemapId {
+        self.cubemaps.insert(cubemap)
+    }
+
+    /// Перебрать кубические текстуры вместе с их дескрипторами
+    pub fn iter_cubemaps(&self) -> impl Iterator<Item = (CubemapId, &CubemapTexture)> {
+        self.cubemaps.iter()
+    }
+
+    /// Проверить наличие кубической текстуры в сцене
+    pub fn has_cubemap(&self, cubemap_id: CubemapId) -> bool {
+        self.cubemaps.contains_key(cubemap_id)
+    }
+
+    /// Получить кубическую текстуру по дескриптору для чтения
+    pub fn get_cubemap(&self, texture_id: CubemapId) -> Option<&CubemapTexture> {
+        self.cubemaps.get(texture_id)
+    }
+
+    /// Получить кубическую текстуру по дескриптору для записи
+    pub fn get_cubemap_mut(&mut self, texture_id: CubemapId) -> Option<&mut CubemapTexture> {
+        self.cubemaps.get_mut(texture_id)
     }
 
     // -- Материалы --

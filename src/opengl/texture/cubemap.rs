@@ -4,22 +4,18 @@ use super::super::context::OpenGlContext;
 use super::super::handles::{TextureDescriptor, TextureId};
 use super::super::queue::RenderQueueCommandProducer;
 use super::super::typings::impl_gl_enum_traits;
+use super::parameter::{
+    MipmappedTextureMinFilter, MipmappedTextureParametersWizard, MipmappedTextureWrap,
+    MipmappedTextureWrapMode, TextureMagFilter, TextureWrapAxis,
+};
 use super::pixel_storage::{PixelAlignment, PixelAlignmentGuard, PixelStorageParamsGroup};
 use super::target::{MipmappedTextureTarget, TextureUnit};
-use super::parameter::{
-    MipmappedTextureParametersWizard,
-    MipmappedTextureMinFilter,
-    TextureMagFilter,
-    MipmappedTextureWrap,
-    TextureWrapAxis,
-    MipmappedTextureWrapMode,
-};
-use crate::utils::Rollbacker;
 use super::texture_manager::TextureBindingGuard;
-use crate::graphics::{CubemapTextureFace, CubemapTexture as CpuCubemapTexture};
-use simple_error::{bail, simple_error, SimpleResult, SimpleError};
-use strum::{EnumCount, FromRepr, VariantArray};
+use crate::graphics::{CubemapTexture as CpuCubemapTexture, CubemapTextureFace};
+use crate::utils::Rollbacker;
+use simple_error::{SimpleError, SimpleResult, bail, simple_error};
 use std::num::NonZeroU32;
+use strum::{EnumCount, FromRepr, VariantArray};
 
 /// Направление грани кубической текстуры в OpenGL
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, FromRepr)]
@@ -113,11 +109,11 @@ impl CubemapTexture {
         let target = MipmappedTextureTarget::TextureCubeMap;
 
         // Форматы текстуры
-        let gl_gpu_format =
-            i32::try_from(gl::SRGB8_ALPHA8).map_err(SimpleError::from)?;
+        let gl_gpu_format = i32::try_from(gl::SRGB8_ALPHA8).map_err(SimpleError::from)?;
         let gl_app_format = gl::RGBA;
 
-        let mut raw_faces: Vec<Vec<&[u8]>> = vec![Vec::with_capacity(texture.get_mip_levels_count()); CubemapTextureFace::COUNT];
+        let mut raw_faces: Vec<Vec<&[u8]>> =
+            vec![Vec::with_capacity(texture.get_mip_levels_count()); CubemapTextureFace::COUNT];
         for face in CubemapTextureFace::VARIANTS {
             let levels = texture.get_mip_levels_count();
             for level_index in 0..levels {
@@ -219,7 +215,8 @@ impl CubemapTexture {
         let size = texture.get_size();
 
         let texture = texture.clone(); // "Жирновато", но потокобезопасно, благо делается один раз
-        let init_handle = render_producer.publish(move |context: &mut OpenGlContext| CubemapTexture::init(context, &texture));
+        let init_handle = render_producer
+            .publish(move |context: &mut OpenGlContext| CubemapTexture::init(context, &texture));
 
         let id = init_handle.await??;
 
