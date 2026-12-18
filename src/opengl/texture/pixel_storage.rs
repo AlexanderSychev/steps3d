@@ -311,7 +311,7 @@ pub struct PixelBoolParamGuard<'guard, 'native> {
     group: PixelStorageParamsGroup,
     /// Параметр
     param: PixelStorageBoolParam,
-    /// Предыдущее выравнивание
+    /// Предыдущее значение
     previous: bool,
 }
 impl<'guard, 'native> PixelBoolParamGuard<'guard, 'native> {
@@ -334,6 +334,16 @@ impl<'guard, 'native> PixelBoolParamGuard<'guard, 'native> {
             param,
             previous,
         })
+    }
+
+    /// Возвращает связанный контекст OpenGL
+    pub fn get_context(&self) -> &OpenGlContext<'native> {
+        self.context
+    }
+
+    /// Возвращает связанный контекст OpenGL (изменяемую ссылку)
+    pub fn get_context_mut(&mut self) -> &mut OpenGlContext<'native> {
+        self.context
     }
 }
 impl Drop for PixelBoolParamGuard<'_, '_> {
@@ -383,6 +393,16 @@ impl<'guard, 'native> PixelIntParamGuard<'guard, 'native> {
             param,
             previous,
         })
+    }
+
+    /// Возвращает связанный контекст OpenGL
+    pub fn get_context(&self) -> &OpenGlContext<'native> {
+        self.context
+    }
+
+    /// Возвращает связанный контекст OpenGL (изменяемую ссылку)
+    pub fn get_context_mut(&mut self) -> &mut OpenGlContext<'native> {
+        self.context
     }
 }
 impl Drop for PixelIntParamGuard<'_, '_> {
