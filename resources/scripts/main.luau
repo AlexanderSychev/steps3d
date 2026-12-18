@@ -11,6 +11,15 @@ Logger.debug("Cranberry Engine: инициализация сцены из Luau.
 -- Ждем готовности рендерера
 cranberry.utils.await_gpu_ready()
 
+-- local cubemap = cranberry.Cubemap.new({
+--   back = "./resources/textures/nebular/back.jpg",
+--   down = "./resources/textures/nebular/down.jpg",
+--   front = "./resources/textures/nebular/front.jpg",
+--   left = "./resources/textures/nebular/left.jpg",
+--   right = "./resources/textures/nebular/right.jpg",
+--   up = "./resources/textures/nebular/up.jpg",
+-- });
+
 -- 1. Ресурсы и материалы
 local crate_tex = cranberry.Texture.new_from_file("./resources/textures/crate.png")
 local crate_mat = cranberry.Material.new({ diffuse_texture = crate_tex })

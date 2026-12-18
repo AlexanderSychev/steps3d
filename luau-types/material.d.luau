@@ -69,6 +69,34 @@ type NewMaterialOptions = {
   opacity: number?,
 };
 
+--[[ Кубическая текстура ]]
+declare extern type Cubemap with
+end
+
+--[[ Параметры конструктора новой кубической текстуры ]]
+export type NewCubemapParams = {
+  --[[ Путь к файлу текстуры передней грани ]]
+  front: string,
+  --[[ Путь к файлу текстуры задней грани ]]
+  back: string,
+  --[[ Путь к файлу текстуры верхней грани ]]
+  up: string,
+  --[[ Путь к файлу текстуры нижней грани ]]
+  down: string,
+  --[[ Путь к файлу текстуры левой грани ]]
+  left: string,
+  --[[ Путь к файлу текстуры правой грани ]]
+  right: string,
+  --[[ Фильтр мипмаппинга ]]
+  filter: MipmapFilter?,
+}
+
+--[[ Стетические методы кубической текстуры ]]
+export type CubemapModule = {
+  --[[ Загрузить новую кубическую текстуру ]]
+  new: (params: NewCubemapParams) -> Cubemap,
+};
+
 --[[ Фильтр мипмаппинга ]]
 export type MipmapFilterModule = {
   --[[ Ближайший пиксель ]]

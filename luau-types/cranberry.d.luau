@@ -31,6 +31,8 @@ export type Cranberry = {
   Color: ColorModule,
   --[[ Фильтр мипмаппинга ]]
   MipmapFilter: MipmapFilterModule,
+  --[[ Стетические методы кубической текстуры ]]
+  Cubemap: CubemapModule,
   --[[ Статические методы для объектов типа `Texture` ]]
   Texture: TextureModule,
   --[[ Статические методы для объектов типа `Material` ]]
