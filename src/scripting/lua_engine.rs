@@ -2,6 +2,7 @@
 
 use super::lua_camera::LuaCamera;
 use super::lua_color::LuaColor;
+use super::lua_cubemap::LuaCubemap;
 use super::lua_errors::simple_error_to_lua_error;
 use super::lua_input_state::LuaInput;
 use super::lua_light::LuaLight;
@@ -326,6 +327,10 @@ async fn run_luau_vm(
         LuaLight::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
     cranberry.set("MipmapFilter", register_mipmap_filter(&lua)?)?;
+    cranberry.set(
+        "LuaCubemap",
+        LuaCubemap::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
+    )?;
     cranberry.set(
         "Texture",
         LuaTexture::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
