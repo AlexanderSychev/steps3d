@@ -3,7 +3,8 @@
 use super::super::context::OpenGlContext;
 use super::super::handles::{TextureDescriptor, TextureId};
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
-use super::guards::{PixelUnpackAlignmentGuard, TextureBindingGuard};
+use super::pixel_storage::{PixelAlignmentGuard, PixelAlignment, PixelStorageParamsGroup};
+use super::guards::TextureBindingGuard;
 use super::parameter::{
     BaseTextureMinFilter, BaseTextureParametersWizard, MipmappedTextureMinFilter,
     MipmappedTextureParametersWizard, MipmappedTextureWrap, MipmappedTextureWrapMode,
@@ -129,7 +130,8 @@ impl RegularTexture {
                 }
 
                 // Включаем выравнивание данных пикселя (на время выполнения команды)
-                let mut unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
+
+                let mut unpack_alignment_guard = PixelAlignmentGuard::try_new(context, PixelStorageParamsGroup::Unpack, PixelAlignment::Four)?;
 
                 // Создаем дескриптор текстуры в OpenGL
                 let mut opengl_id = 0;
@@ -289,7 +291,7 @@ impl RegularTexture {
                 }
 
                 // Включаем выравнивание данных пикселя (на время выполнения метода)
-                let mut unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
+                let mut unpack_alignment_guard = PixelAlignmentGuard::try_new(context, PixelStorageParamsGroup::Unpack, PixelAlignment::Four)?;
 
                 // Создаем дескриптор текстуры в OpenGL
                 let mut opengl_id = 0;
@@ -411,7 +413,7 @@ impl RegularTexture {
                 }
 
                 // Включаем выравнивание данных пикселя (на время выполнения метода)
-                let unpack_alignment_guard = PixelUnpackAlignmentGuard::try_new(context, 4)?;
+                let unpack_alignment_guard = PixelAlignmentGuard::try_new(context, PixelStorageParamsGroup::Unpack, PixelAlignment::Four)?;
 
                 // Загружаем пиксели в текстуру
                 let (mut level_width, mut level_height) = (gl_width, gl_height);

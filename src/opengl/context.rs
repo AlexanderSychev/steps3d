@@ -23,7 +23,7 @@ use super::provoking_vertex::ProvokingVertexManager;
 use super::queue::{RenderQueue, RenderQueueCommandProducer};
 use super::shader::ProgramManager;
 use super::stencil_and_depth::{DepthStateManager, StencilStateManager};
-use super::texture::TextureManager;
+use super::texture::{PixelStorageManager, TextureManager};
 use super::version::OpenGlVersion;
 use super::viewport::ViewportManager;
 
@@ -104,6 +104,8 @@ pub struct OpenGlContext<'native> {
     /// Менеджер текстур
     #[getset(get = "pub with_prefix")]
     texture_manager: TextureManager,
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    pixel_storage_manager: PixelStorageManager,
 }
 impl<'native> OpenGlContext<'native> {
     /// Создать новый контекст OpenGL
@@ -204,6 +206,10 @@ impl<'native> OpenGlContext<'native> {
         let texture_manager = TextureManager::try_from_current_context(&limits)?;
         debug!("Texture manager initialized.");
 
+        debug!("Init pixel storage manager...");
+        let pixel_storage_manager = PixelStorageManager::try_from_current_context()?;
+        debug!("Pixel storage manager initialized.");
+
         Ok(OpenGlContext {
             id,
             render_queue,
@@ -226,6 +232,7 @@ impl<'native> OpenGlContext<'native> {
             blend_colors_manager,
             clip_distance_manager,
             texture_manager,
+            pixel_storage_manager,
             debug_logger: None,
         })
     }
