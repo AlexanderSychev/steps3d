@@ -11,7 +11,7 @@ use simple_error::{SimpleResult, bail, simple_error};
 use std::fs::read as read_sync;
 use std::io::Cursor;
 use std::path::Path;
-use strum::VariantArray;
+use strum::{VariantArray, EnumCount};
 use tokio::{fs::read as read_async, task::spawn_blocking, try_join};
 
 /// Текстура с предварительно рассчитанными MIP-уровнями
@@ -245,7 +245,7 @@ impl MipMappedTexture {
 }
 
 /// Грани кубической текстуры
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, VariantArray)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, VariantArray, EnumCount)]
 #[repr(usize)]
 pub enum CubemapTextureFace {
     /// Передняя (направление +Z)
@@ -304,7 +304,7 @@ pub struct CubemapTexture {
     filter: FilterType,
     /// Пиксели всех граней по MIP-уровням
     #[getset(skip)]
-    pixels: [Vec<Vec<Srgba<u8>>>; 6],
+    pixels: [Vec<Vec<Srgba<u8>>>; CubemapTextureFace::COUNT],
 }
 impl CubemapTexture {
     /// Создать кубическую текстуру из набора файлов асинхронно
