@@ -2,8 +2,9 @@ use super::buffer_object::{
     BufferDataUsage, BufferDataUsageStrategy, BufferDataUsageType, OpenGlMesh,
 };
 use super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
-use super::texture::RegularTexture;
-use crate::graphics::{MeshId, MeshUsageHint, Picture, Revision, Scene, TextureId};
+use super::texture::{CubemapTexture, RegularTexture};
+use super::context::OpenGlContext;
+use crate::graphics::{CubemapId, MeshId, MeshUsageHint, Picture, Revision, Scene, TextureId};
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::collections::BTreeMap;
@@ -120,10 +121,33 @@ pub struct OpenGlSceneCache {
     meshes: BTreeMap<MeshId, CacheEntry<OpenGlMesh>>,
     /// Текстуры
     textures: BTreeMap<TextureId, CacheEntry<RegularTexture>>,
+    /// Кубические текстуры
+    cubemaps: BTreeMap<CubemapId, CubemapTexture>,
     /// Текстура по-умолчанию (белый пиксель)
     fallback_white_texture: RegularTexture,
 }
 impl OpenGlSceneCache {
+    fn stub_init_handle(render_producer: RenderQueueCommandProducer) -> RenderTaskHandle<SimpleResult<()>> {
+        render_producer.publish(|_: &mut OpenGlContext| Ok(()))
+    }
+
+    /// Создать кэш асинхронно
+    pub async fn try_new_async(
+        render_producer: RenderQueueCommandProducer,
+    ) -> SimpleResult<OpenGlSceneCache> {
+        let white_pixel: Picture = Picture::try_new(1, 1, Some(Srgba::new(255, 255, 255, 255)))?;
+        let fallback_white_texture =
+            RegularTexture::try_from_picture_async(render_producer.clone(), &white_pixel, None)
+                .await?;
+        Ok(Self {
+            render_producer,
+            meshes: BTreeMap::new(),
+            textures: BTreeMap::new(),
+            cubemaps: BTreeMap::new(),
+            fallback_white_texture,
+        })
+    }
+
     /// Создать кэш
     pub fn try_new(render_producer: RenderQueueCommandProducer) -> SimpleResult<OpenGlSceneCache> {
         let white_pixel: Picture = Picture::try_new(1, 1, Some(Srgba::new(255, 255, 255, 255)))?;
@@ -133,8 +157,48 @@ impl OpenGlSceneCache {
             render_producer,
             meshes: BTreeMap::new(),
             textures: BTreeMap::new(),
+            cubemaps: BTreeMap::new(),
             fallback_white_texture,
         })
+    }
+
+    /// Синхронизировать все меши и текстуры сцены с GPU асинхронно
+    pub async fn sync_async(&mut self, scene: &Scene) -> SimpleResult<()> {
+        for (mesh_id, mesh) in scene.iter_meshes() {
+            let current_revision = mesh.get_revision();
+            if !self.meshes.contains_key(&mesh_id) {
+                let usage =
+                    BufferDataUsage::new(mesh.get_usage_hint().into(), BufferDataUsageType::Draw);
+                let gl_mesh = OpenGlMesh::try_new_from_mesh(
+                    mesh,
+                    self.render_producer.clone(),
+                    Some(usage),
+                    None,
+                )?;
+                gl_mesh.get_init_handle().await??;
+                self.meshes.insert(
+                    mesh_id,
+                    CacheEntry::new(gl_mesh, current_revision, Self::stub_init_handle(self.render_producer.clone())),
+                );
+            }
+        }
+        self.meshes.retain(|id, _| scene.get_mesh(*id).is_some());
+
+        for (tex_id, tex) in scene.iter_textures() {
+            let current_revision = tex.get_revision();
+            if !self.textures.contains_key(&tex_id) {
+                let gl_tex =
+                    RegularTexture::try_from_mip_mapped_async(self.render_producer.clone(), tex, None).await?;
+                self.textures.insert(
+                    tex_id,
+                    CacheEntry::new(gl_tex, current_revision, Self::stub_init_handle(self.render_producer.clone())),
+                );
+            }
+        }
+        self.textures
+            .retain(|id, _| scene.get_texture(*id).is_some());
+
+        Ok(())
     }
 
     /// Синхронизировать все меши и текстуры сцены с GPU

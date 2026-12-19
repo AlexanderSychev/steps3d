@@ -9,6 +9,23 @@ use getset::CopyGetters;
 use mlua::{Error as LuaError, Lua, Result as LuaResult, Table as LuaTable, UserData};
 use std::sync::Arc;
 
+/// Макрос, генерирующий код для проброса поля объекта кубической карты в Luau-скрипты
+macro_rules! field_getter {
+    ($fields:expr, $name:literal, |$instance_get:ident| $get_expr:expr) => {
+        $fields.add_field_method_get($name, |_, this| {
+            let state = this
+                .state
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let $instance_get = state
+                .get_scene()
+                .get_cubemap(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Cubemap not found")))?;
+            Ok($get_expr)
+        });
+    };
+}
+
 #[derive(Clone, CopyGetters)]
 pub struct LuaCubemap {
     /// Дескриптор текстуры
@@ -85,4 +102,15 @@ impl LuaStaticMethods for LuaCubemap {
         Ok(table)
     }
 }
-impl UserData for LuaCubemap {}
+impl UserData for LuaCubemap {
+    fn add_fields<F: mlua::prelude::LuaUserDataFields<Self>>(fields: &mut F) {
+        field_getter!(fields, "pixels_count", |instance| instance
+            .get_pixels_count());
+        field_getter!(fields, "mip_levels_count", |instance| instance
+            .get_mip_levels_count());
+        field_getter!(fields, "size", |instance| instance.get_size());
+        field_getter!(fields, "filter", |instance| LuaMipmapFilter::from(
+            instance.get_filter()
+        ));
+    }
+}

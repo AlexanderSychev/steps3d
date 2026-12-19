@@ -8,7 +8,7 @@ use super::super::log::DebugLogSeverity;
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::scene_cache::OpenGlSceneCache;
 use super::render_pass::{FramePacket, PassContext, RenderPass};
-use crate::graphics::{Material, MeshId, NodeId, Scene, TextureId};
+use crate::graphics::{CubemapId, Material, MeshId, NodeId, Scene, TextureId};
 use glam::Vec3;
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
@@ -61,6 +61,58 @@ impl Default for RenderSettings {
     }
 }
 
+/// Базовая инициализация
+fn base_init(
+    context: &mut OpenGlContext,
+    width: u32,
+    height: u32,
+    background_color: LinSrgba<f32>,
+) -> SimpleResult<()> {
+    // Настраиваем логи
+    let debug_logger_attached =
+        context.attach_debug_logger(|source, message_type, id, severity, message| {
+            use log::{debug, info, trace, warn};
+            let text = format!(
+                "[OPENGL][#{}][SOURCE: {:?}][TYPE: {:?}]: {}",
+                id, source, message_type, message
+            );
+            match severity {
+                DebugLogSeverity::DebugSeverityHigh => warn!("{}", text),
+                DebugLogSeverity::DebugSeverityMedium => info!("{}", text),
+                DebugLogSeverity::DebugSeverityLow => debug!("{}", text),
+                DebugLogSeverity::DebugSeverityNotification => trace!("{}", text),
+            }
+        })?;
+    if !debug_logger_attached {
+        log::warn!("OpenGL debug output is not supported by this context");
+    }
+
+    {
+        let faces_manager = context.get_faces_manager_mut();
+        faces_manager.set_direction(FrontFaceDirection::Clockwise);
+        faces_manager.set_mode(CullFaceMode::Back);
+    }
+
+    {
+        let capability_manager = context.get_capability_manager_mut();
+        capability_manager.enable(Capability::DepthTest);
+        capability_manager.enable(Capability::CullFace);
+        capability_manager.enable(Capability::Multisample);
+    }
+
+    context
+        .get_color_frame_buffer_mut()
+        .set_clear_value(background_color);
+
+    context
+        .get_frame_buffer_cleaner()
+        .clean(context, Some(&[FrameBufferType::ColorBuffer]))?;
+
+    context.get_viewport_manager_mut().resize(width, height)?;
+    context.get_errors_manager().check_errors()?;
+    Ok(())
+}
+
 /// Главный конвеер рендеринга.
 ///
 /// Владеет списком проходов и обеспечивает их выполнение в render-потоке:
@@ -92,6 +144,38 @@ pub struct RenderPipeline {
     main_viewport_size: Arc<Mutex<(u32, u32)>>,
 }
 impl RenderPipeline {
+    /// Создать конвейер отрисовки с асинхронной инициализацией
+    pub async fn try_new_async(
+        render_producer: RenderQueueCommandProducer,
+        width: u32,
+        height: u32,
+        background_color: LinSrgba<f32>,
+    ) -> SimpleResult<Self> {
+        let base_init =
+            render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
+                base_init(context, width, height, background_color)
+            });
+        base_init.await??;
+
+        // 2. Создаём кэш ресурсов сцены
+        let scene_cache = Arc::new(Mutex::new(
+            OpenGlSceneCache::try_new_async(render_producer.clone()).await?,
+        ));
+
+        let stub_init_handle = render_producer
+            .publish(move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> { Ok(()) });
+
+        Ok(Self {
+            init_handle: stub_init_handle,
+            render_producer,
+            scene_cache,
+            settings: RwLock::new(RenderSettings::default()),
+            default_material: Material::default(),
+            passes: Arc::new(Mutex::new(Vec::new())),
+            main_viewport_size: Arc::new(Mutex::new((width, height))),
+        })
+    }
+
     /// Создать конвейер отрисовки
     pub fn try_new(
         render_producer: RenderQueueCommandProducer,
@@ -102,50 +186,7 @@ impl RenderPipeline {
         // 1. Ставим в очередь начальную конфигурацию состояний OpenGL
         let init_handle =
             render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-                // Настраиваем логи
-                let debug_logger_attached = context.attach_debug_logger(
-                    |source, message_type, id, severity, message| {
-                        use log::{debug, info, trace, warn};
-                        let text = format!(
-                            "[OPENGL][#{}][SOURCE: {:?}][TYPE: {:?}]: {}",
-                            id, source, message_type, message
-                        );
-                        match severity {
-                            DebugLogSeverity::DebugSeverityHigh => warn!("{}", text),
-                            DebugLogSeverity::DebugSeverityMedium => info!("{}", text),
-                            DebugLogSeverity::DebugSeverityLow => debug!("{}", text),
-                            DebugLogSeverity::DebugSeverityNotification => trace!("{}", text),
-                        }
-                    },
-                )?;
-                if !debug_logger_attached {
-                    log::warn!("OpenGL debug output is not supported by this context");
-                }
-
-                {
-                    let faces_manager = context.get_faces_manager_mut();
-                    faces_manager.set_direction(FrontFaceDirection::Clockwise);
-                    faces_manager.set_mode(CullFaceMode::Back);
-                }
-
-                {
-                    let capability_manager = context.get_capability_manager_mut();
-                    capability_manager.enable(Capability::DepthTest);
-                    capability_manager.enable(Capability::CullFace);
-                    capability_manager.enable(Capability::Multisample);
-                }
-
-                context
-                    .get_color_frame_buffer_mut()
-                    .set_clear_value(background_color);
-
-                context
-                    .get_frame_buffer_cleaner()
-                    .clean(context, Some(&[FrameBufferType::ColorBuffer]))?;
-
-                context.get_viewport_manager_mut().resize(width, height)?;
-                context.get_errors_manager().check_errors()?;
-                Ok(())
+                base_init(context, width, height, background_color)
             });
 
         // 2. Создаём кэш ресурсов сцены
@@ -213,6 +254,15 @@ impl RenderPipeline {
                 .map_err(|err| simple_error!("Render pass {}: {}", name, err))?;
         }
 
+        Ok(())
+    }
+
+    pub fn sync_cubemap(&self, scene: &Scene, texture_id: TextureId) -> SimpleResult<()> {
+        let mut cache = self
+            .scene_cache
+            .lock()
+            .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
+        cache.sync(scene)?;
         Ok(())
     }
 
