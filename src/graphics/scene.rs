@@ -200,6 +200,11 @@ impl Scene {
         self.meshes.get_mut(mesh_id)
     }
 
+    /// Получить количество геометрических объектов в сцене
+    pub fn count_meshes(&self) -> usize {
+        self.meshes.len()
+    }
+
     /// Создать узел сцены с указанным мешем
     pub fn create_mesh_node(
         &mut self,
@@ -247,6 +252,11 @@ impl Scene {
         self.textures.get_mut(texture_id)
     }
 
+    /// Получить количество текстур в сцене
+    pub fn count_textures(&self) -> usize {
+        self.textures.len()
+    }
+
     // -- Кубические текстуры --
 
     /// Добавить кубическую текстуру в хранилище сцены
@@ -272,6 +282,11 @@ impl Scene {
     /// Получить кубическую текстуру по дескриптору для записи
     pub fn get_cubemap_mut(&mut self, texture_id: CubemapId) -> Option<&mut CubemapTexture> {
         self.cubemaps.get_mut(texture_id)
+    }
+
+    /// Получить количество кубических текстур в сцене
+    pub fn count_cubemaps(&self) -> usize {
+        self.cubemaps.len()
     }
 
     // -- Материалы --

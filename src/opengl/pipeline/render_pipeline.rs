@@ -8,7 +8,7 @@ use super::super::log::DebugLogSeverity;
 use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::scene_cache::OpenGlSceneCache;
 use super::render_pass::{FramePacket, PassContext, RenderPass};
-use crate::graphics::{CubemapId, Material, MeshId, NodeId, Scene, TextureId};
+use crate::graphics::{Material, MeshId, NodeId, Scene, TextureId};
 use glam::Vec3;
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
@@ -124,12 +124,10 @@ fn base_init(
 ///   восстанавливает viewport и очищает color+depth;
 /// - инициализация GPU-ресурсов проходов ожидается в `wait_core_initialized`.
 pub struct RenderPipeline {
-    /// Состояние инициализации
-    init_handle: RenderTaskHandle<SimpleResult<()>>,
     /// Отправитель команд в OpenGL
     render_producer: RenderQueueCommandProducer,
     /// Кэш сцены
-    scene_cache: Arc<Mutex<OpenGlSceneCache>>,
+    scene_cache: Arc<OpenGlSceneCache>,
     /// Потокобезопасные настройки рендера
     settings: RwLock<RenderSettings>,
     /// Материал по умолчанию (для узлов без назначенного материала)
@@ -145,7 +143,7 @@ pub struct RenderPipeline {
 }
 impl RenderPipeline {
     /// Создать конвейер отрисовки с асинхронной инициализацией
-    pub async fn try_new_async(
+    pub async fn try_new(
         render_producer: RenderQueueCommandProducer,
         width: u32,
         height: u32,
@@ -158,44 +156,9 @@ impl RenderPipeline {
         base_init.await??;
 
         // 2. Создаём кэш ресурсов сцены
-        let scene_cache = Arc::new(Mutex::new(
-            OpenGlSceneCache::try_new_async(render_producer.clone()).await?,
-        ));
-
-        let stub_init_handle = render_producer
-            .publish(move |_: &mut OpenGlContext<'_>| -> SimpleResult<()> { Ok(()) });
+        let scene_cache = Arc::new(OpenGlSceneCache::try_new(render_producer.clone()).await?);
 
         Ok(Self {
-            init_handle: stub_init_handle,
-            render_producer,
-            scene_cache,
-            settings: RwLock::new(RenderSettings::default()),
-            default_material: Material::default(),
-            passes: Arc::new(Mutex::new(Vec::new())),
-            main_viewport_size: Arc::new(Mutex::new((width, height))),
-        })
-    }
-
-    /// Создать конвейер отрисовки
-    pub fn try_new(
-        render_producer: RenderQueueCommandProducer,
-        width: u32,
-        height: u32,
-        background_color: LinSrgba<f32>,
-    ) -> SimpleResult<Self> {
-        // 1. Ставим в очередь начальную конфигурацию состояний OpenGL
-        let init_handle =
-            render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-                base_init(context, width, height, background_color)
-            });
-
-        // 2. Создаём кэш ресурсов сцены
-        let scene_cache = Arc::new(Mutex::new(OpenGlSceneCache::try_new(
-            render_producer.clone(),
-        )?));
-
-        Ok(Self {
-            init_handle,
             render_producer,
             scene_cache,
             settings: RwLock::new(RenderSettings::default()),
@@ -228,80 +191,14 @@ impl RenderPipeline {
     /// Учитывает ресурсы конвейера и проходов, уже добавленных к моменту вызова.
     /// Хэндл, возвращённый `add_pass`, нужно дождаться до вызова этого метода,
     /// чтобы новый проход попал в проверяемый список.
+    #[deprecated]
     pub async fn wait_core_initialized(&self) -> SimpleResult<()> {
-        self.init_handle.clone().await??;
-
-        let pass_handles: Vec<(&'static str, RenderTaskHandle<SimpleResult<()>>)> = {
-            let passes = self
-                .passes
-                .lock()
-                .map_err(|_| simple_error!("Render passes lock poisoned"))?;
-            passes
-                .iter()
-                .flat_map(|pass| {
-                    let name = pass.name();
-                    pass.get_init_handles()
-                        .into_iter()
-                        .map(move |handle| (name, handle))
-                })
-                .collect()
-        };
-
-        for (name, handle) in pass_handles {
-            handle
-                .await
-                .map_err(|err| simple_error!("Render pass {}: {}", name, err))?
-                .map_err(|err| simple_error!("Render pass {}: {}", name, err))?;
-        }
-
         Ok(())
-    }
-
-    pub fn sync_cubemap(&self, scene: &Scene, texture_id: TextureId) -> SimpleResult<()> {
-        let mut cache = self
-            .scene_cache
-            .lock()
-            .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
-        cache.sync(scene)?;
-        Ok(())
-    }
-
-    /// Синхронизировать сцену и вернуть хендл загрузки конкретной текстуры (если она в процессе)
-    pub fn sync_texture(
-        &self,
-        scene: &Scene,
-        texture_id: TextureId,
-    ) -> SimpleResult<Option<RenderTaskHandle<SimpleResult<()>>>> {
-        let mut cache = self
-            .scene_cache
-            .lock()
-            .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
-        cache.sync(scene)?;
-        Ok(cache.get_texture_upload_handle(texture_id))
-    }
-
-    /// Синхронизировать сцену и вернуть хендлы загрузки указанных мешей и текстур
-    pub fn sync_resources(
-        &self,
-        scene: &Scene,
-        mesh_ids: &[MeshId],
-        texture_ids: &[TextureId],
-    ) -> SimpleResult<Vec<RenderTaskHandle<SimpleResult<()>>>> {
-        let mut cache = self
-            .scene_cache
-            .lock()
-            .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
-        cache.sync(scene)?;
-        Ok(cache.collect_upload_handles(mesh_ids, texture_ids))
     }
 
     /// Синхронизировать новые и удалённые меши/текстуры сцены с GPU
-    pub fn sync_scene(&self, scene: &Scene) -> SimpleResult<()> {
-        let mut cache = self
-            .scene_cache
-            .lock()
-            .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
-        cache.sync(scene)
+    pub async fn sync_scene(&self, scene: &Scene) -> SimpleResult<()> {
+        self.scene_cache.sync(scene).await
     }
 
     /// Изменить размер общего буфера зеркальных отражений и области вывода.
@@ -373,12 +270,6 @@ impl RenderPipeline {
         scene: &Scene,
         camera_node_id: NodeId,
     ) -> SimpleResult<RenderTaskHandle<SimpleResult<()>>> {
-        // Проверяем, что начальная настройка OpenGL завершилась без ошибок
-        self.try_ensure_initialized()?;
-
-        // Синхронизируем изменения сцены до постановки команды отрисовки в очередь.
-        self.sync_scene(scene)?;
-
         let ambient_color = self.get_ambient_color()?;
         let frame =
             FramePacket::extract(scene, camera_node_id, ambient_color, &self.default_material)?;
@@ -390,9 +281,12 @@ impl RenderPipeline {
         Ok(self
             .render_producer
             .publish(move |opengl: &mut OpenGlContext| -> SimpleResult<()> {
-                let cache = scene_cache
-                    .lock()
-                    .map_err(|_| simple_error!("Scene cache mutex poisoned"))?;
+                let Ok(cache) = scene_cache.try_read() else {
+                    // Кэш на долю миллисекунды занят вставкой загруженного ресурса из Luau —
+                    // не блокируем главный поток OpenGL и просто пропускаем кадр.
+                    return Ok(());
+                };
+
                 let mut passes = passes
                     .lock()
                     .map_err(|_| simple_error!("Render passes lock poisoned"))?;
@@ -437,54 +331,6 @@ impl RenderPipeline {
 
                 Ok(())
             }))
-    }
-
-    fn get_core_init_status(&self) -> SimpleResult<GpuInitStatus> {
-        let passes = self
-            .passes
-            .lock()
-            .map_err(|_| simple_error!("Render passes lock poisoned"))?;
-
-        let mut statuses = vec![GpuInitStatus::from(&self.init_handle)];
-        for pass in passes.iter() {
-            let name = pass.name();
-            statuses.extend(
-                pass.get_init_statuses()
-                    .into_iter()
-                    .map(|status| prefix_init_status(status, name)),
-            );
-        }
-
-        Ok(GpuInitStatus::aggregate(&statuses))
-    }
-
-    /// Получить агрегированный статус инициализации конвейера и ресурсов сцены.
-    ///
-    /// Сообщения об ошибках проходов помечены именем прохода.
-    pub fn get_init_status(&self) -> SimpleResult<GpuInitStatus> {
-        let scene_status = match self.scene_cache.lock() {
-            Ok(cache) => cache.get_init_status(),
-            Err(_) => GpuInitStatus::Failed(vec!["Scene cache mutex poisoned".to_string()]),
-        };
-
-        let core_init_status = self.get_core_init_status()?;
-
-        Ok(GpuInitStatus::aggregate(&[core_init_status, scene_status]))
-    }
-
-    /// Проверить готовность обязательных ресурсов самого конвейера.
-    /// Ресурсы сцены проверяются отдельно через `get_init_status`.
-    pub fn try_ensure_initialized(&self) -> SimpleResult<()> {
-        let core_init_status = self.get_core_init_status()?;
-
-        match core_init_status {
-            GpuInitStatus::Ready => Ok(()),
-            GpuInitStatus::Pending => Err(simple_error!("RenderPipeline is not initialized yet")),
-            GpuInitStatus::Failed(messages) => Err(simple_error!(
-                "RenderPipeline initialization failed: {}",
-                messages.join("; ")
-            )),
-        }
     }
 }
 

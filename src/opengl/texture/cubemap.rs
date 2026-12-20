@@ -239,6 +239,11 @@ impl CubemapTexture {
             render_producer: context.render_command_producer(),
         })
     }
+
+    pub async fn refresh(&self, texture: &CpuCubemapTexture) -> SimpleResult<()> {
+        // TODO: Добавить обновление текстуры
+        Ok(())
+    }
 }
 
 #[cfg(test)]

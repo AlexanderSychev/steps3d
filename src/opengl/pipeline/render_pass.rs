@@ -9,8 +9,8 @@ use super::super::context::OpenGlContext;
 use super::super::faces::FrontFaceDirection;
 use super::super::frame_buffer::{FrameBuffer, FrameBufferType};
 use super::super::handles::ShaderProgramId;
-use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
-use super::super::scene_cache::OpenGlSceneCache;
+use super::super::queue::RenderQueueCommandProducer;
+use super::super::scene_cache::OpenGlSceneCacheReadGuard;
 use super::super::shader::{GpuLight, ProgramBindGuard, ShaderProgram};
 use super::super::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
 use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
@@ -202,7 +202,7 @@ pub struct PassContext<'a, 'native> {
     /// Контекст OpenGL (активен во время выполнения прохода)
     pub opengl: &'a mut OpenGlContext<'native>,
     /// Кэш GPU-ресурсов сцены, уже синхронизированный с текущим кадром
-    pub cache: &'a OpenGlSceneCache,
+    pub cache: &'a OpenGlSceneCacheReadGuard<'a>,
     /// Данные текущего кадра
     pub frame: &'a FramePacket,
 }
@@ -253,26 +253,6 @@ pub trait RenderPass: Send + Sync {
     ) -> SimpleResult<()> {
         Ok(())
     }
-
-    /// Задачи инициализации GPU-ресурсов, принадлежащих проходу.
-    ///
-    /// Конвейер ждёт эти хэндлы в `wait_core_initialized` и агрегирует их статусы
-    /// в `get_init_status`. Метод может вызываться из любого потока, поэтому не должен
-    /// обращаться к OpenGL.
-    fn get_init_handles(&self) -> Vec<RenderTaskHandle<SimpleResult<()>>> {
-        Vec::new()
-    }
-
-    /// Снимки статуса инициализации GPU-ресурсов, принадлежащих проходу.
-    ///
-    /// По умолчанию строятся из `get_init_handles`. Переопределяйте, если проход
-    /// отслеживает статус ресурса без хэндла (например, встроенного в другой объект).
-    fn get_init_statuses(&self) -> Vec<GpuInitStatus> {
-        self.get_init_handles()
-            .iter()
-            .map(GpuInitStatus::from)
-            .collect()
-    }
 }
 
 /// Загрузить общие для пакета uniform-ы, не зависящие от конкретного меша.
@@ -302,7 +282,7 @@ fn upload_mesh_batch_uniforms(
 /// Отрисовать меши пакета с уже привязанным и настроенным шейдером
 fn draw_mesh_items(
     shader_guard: &mut ProgramBindGuard,
-    cache: &OpenGlSceneCache,
+    cache: &OpenGlSceneCacheReadGuard,
     items: &[RenderItemSnapshot],
     view_projection: Mat4,
 ) -> SimpleResult<()> {
@@ -451,14 +431,15 @@ pub struct PlanarReflectionPass {
 }
 impl PlanarReflectionPass {
     /// Создаёт проход планарного отражения с собственным буфером кадра
-    pub fn try_new(
+    pub async fn try_new(
         render_producer: RenderQueueCommandProducer,
         width: u32,
         height: u32,
         main_shader: Arc<ShaderProgram>,
         mirror_shader: Arc<ShaderProgram>,
     ) -> SimpleResult<Self> {
-        let mirror_frame_buffer = FrameBuffer::try_new(render_producer, width, height, None)?;
+        let mirror_frame_buffer =
+            FrameBuffer::try_new(render_producer, width, height, None).await?;
         Ok(Self {
             mirror_frame_buffer,
             main_shader,
@@ -476,10 +457,6 @@ impl RenderPass for PlanarReflectionPass {
     /// при необходимости его можно вынести в отдельный `PrePass`.
     fn stage(&self) -> PassStage {
         PassStage::Opaque
-    }
-
-    fn get_init_handles(&self) -> Vec<RenderTaskHandle<SimpleResult<()>>> {
-        vec![self.mirror_frame_buffer.get_init_handle()]
     }
 
     fn on_resize(

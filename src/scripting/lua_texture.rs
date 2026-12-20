@@ -2,6 +2,7 @@
 
 use super::lua_color::LuaColor;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
+use super::lua_errors::simple_error_to_lua_error;
 use super::lua_mipmap_filter::LuaMipmapFilter;
 use crate::graphics::TextureId;
 use crate::graphics::{MipMappedTexture, Picture};
@@ -72,25 +73,20 @@ impl LuaStaticMethods for LuaTexture {
                             .map_err(mlua::Error::external)?
                             .map_err(|e| mlua::Error::external(e.to_string()))?;
 
-                            // 3. Регистрация в сцене и постановка в очередь OpenGL (короткая блокировка)
-                            let (tex_id, upload_handle) = {
+                            // TODO: Реализовать асинхронную загрузку текстуры в самом `MipMappedTexture`
+
+                            // 3. Регистрация в сцене и постановка в очередь OpenGL
+                            let tex_id = {
                                 let mut app_state = state_for_new.write().map_err(|_| {
                                     LuaError::RuntimeError("State lock poisoned".to_string())
                                 })?;
                                 let id = app_state.get_scene_mut().register_texture(mip_tex);
-                                let handle = renderer
-                                    .sync_texture(app_state.get_scene(), id)
-                                    .map_err(|e| mlua::Error::external(e.to_string()))?;
-                                (id, handle)
-                            }; // <-- RwLockWriteGuard гарантированно сброшен до .await!
-
-                            // 4. Асинхронно ждём фактической загрузки текстуры в видеопамять
-                            if let Some(handle) = upload_handle {
-                                handle
+                                renderer
+                                    .sync_scene(app_state.get_scene())
                                     .await
-                                    .map_err(|e| mlua::Error::external(e.to_string()))?
-                                    .map_err(|e| mlua::Error::external(e.to_string()))?;
-                            }
+                                    .map_err(simple_error_to_lua_error)?;
+                                id
+                            };
 
                             Ok(LuaTexture::new(
                                 tex_id,
@@ -142,7 +138,8 @@ impl LuaStaticMethods for LuaTexture {
                                 let id = app_state.get_scene_mut().register_texture(mip_tex);
                                 renderer
                                     .sync_scene(app_state.get_scene())
-                                    .map_err(|e| mlua::Error::external(e.to_string()))?;
+                                    .await
+                                    .map_err(simple_error_to_lua_error)?;
                                 id
                             };
                             Ok(LuaTexture::new(
@@ -285,31 +282,22 @@ impl UserData for LuaTexture {
                 };
 
                 // 4. Короткая блокировка записи: применяем новые MIP-уровни и ставим в очередь GPU
-                let upload_handle = {
-                    let mut guard = state
-                        .write()
-                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".into()))?;
-                    let texture = guard
-                        .get_scene_mut()
-                        .get_texture_mut(texture_id)
-                        .ok_or_else(|| LuaError::RuntimeError("Texture not found".into()))?;
+                let mut guard = state
+                    .write()
+                    .map_err(|_| LuaError::RuntimeError("State lock poisoned".into()))?;
+                let texture = guard
+                    .get_scene_mut()
+                    .get_texture_mut(texture_id)
+                    .ok_or_else(|| LuaError::RuntimeError("Texture not found".into()))?;
 
-                    texture
-                        .apply_computed_mips(base_revision, new_mips)
-                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                texture
+                    .apply_computed_mips(base_revision, new_mips)
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
 
-                    renderer
-                        .sync_texture(guard.get_scene(), texture_id)
-                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?
-                }; // <-- RwLockWriteGuard сброшен
-
-                // 5. Асинхронно ждём отправки обновлённой текстуры в OpenGL
-                if let Some(handle) = upload_handle {
-                    handle
-                        .await
-                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?
-                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-                }
+                renderer
+                    .sync_scene(guard.get_scene())
+                    .await
+                    .map_err(simple_error_to_lua_error)?;
 
                 Ok(true)
             }

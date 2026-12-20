@@ -71,7 +71,7 @@ impl LuaMesh {
     }
 
     /// Общий хелпер: зарегистрировать меш в сцене, создать узел и синхронизировать с GPU
-    fn register_and_spawn(
+    async fn register_and_spawn(
         state: &SharedLuaApplicationState,
         renderer: &RenderPipeline,
         mesh: Mesh,
@@ -90,6 +90,7 @@ impl LuaMesh {
 
         renderer
             .sync_scene(app_state.get_scene())
+            .await
             .map_err(simple_error_to_lua_error)?;
 
         Ok(Self::new(node_id, Arc::clone(state)))
@@ -114,7 +115,7 @@ impl LuaStaticMethods for LuaMesh {
             let renderer = Arc::clone(&renderer);
             mesh_subtable.set(
                 "new_quad",
-                lua.create_function(
+                lua.create_async_function(
                     move |_,
                           (material, width, height, maybe_usage_hint): (
                         Option<LuaMaterial>,
@@ -127,10 +128,16 @@ impl LuaStaticMethods for LuaMesh {
                             (Some(w), None) => Some(Vec2::new(w, w)),
                             _ => None,
                         };
-                        let mesh =
-                            Mesh::try_new_quad(size, maybe_usage_hint.map(|value| value.into()))
-                                .map_err(simple_error_to_lua_error)?;
-                        LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
+                        let state = Arc::clone(&state);
+                        let renderer = Arc::clone(&renderer);
+                        async move {
+                            let mesh = Mesh::try_new_quad(
+                                size,
+                                maybe_usage_hint.map(|value| value.into()),
+                            )
+                            .map_err(simple_error_to_lua_error)?;
+                            LuaMesh::register_and_spawn(&state, &renderer, mesh, material).await
+                        }
                     },
                 )?,
             )?;
@@ -142,7 +149,7 @@ impl LuaStaticMethods for LuaMesh {
             let renderer = Arc::clone(&renderer);
             mesh_subtable.set(
                 "new_cube",
-                lua.create_function(
+                lua.create_async_function(
                     move |_,
                           (material, width, height, depth, maybe_usage_hint): (
                         Option<LuaMaterial>,
@@ -156,10 +163,16 @@ impl LuaStaticMethods for LuaMesh {
                             (Some(w), None, None) => Some(Vec3::splat(w)),
                             _ => None,
                         };
-                        let mesh =
-                            Mesh::try_new_cube(size, maybe_usage_hint.map(|value| value.into()))
-                                .map_err(simple_error_to_lua_error)?;
-                        LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
+                        let state = Arc::clone(&state);
+                        let renderer = Arc::clone(&renderer);
+                        async move {
+                            let mesh = Mesh::try_new_cube(
+                                size,
+                                maybe_usage_hint.map(|value| value.into()),
+                            )
+                            .map_err(simple_error_to_lua_error)?;
+                            LuaMesh::register_and_spawn(&state, &renderer, mesh, material).await
+                        }
                     },
                 )?,
             )?;
@@ -171,7 +184,7 @@ impl LuaStaticMethods for LuaMesh {
             let renderer = Arc::clone(&renderer);
             mesh_subtable.set(
                 "new_sphere",
-                lua.create_function(
+                lua.create_async_function(
                     move |_,
                           (radius, rings, sectors, material, maybe_usage_hint): (
                         f32,
@@ -180,14 +193,18 @@ impl LuaStaticMethods for LuaMesh {
                         Option<LuaMaterial>,
                         Option<LuaMeshUsageHint>,
                     )| {
-                        let mesh = Mesh::try_new_sphere(
-                            radius,
-                            rings,
-                            sectors,
-                            maybe_usage_hint.map(|value| value.into()),
-                        )
-                        .map_err(simple_error_to_lua_error)?;
-                        LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
+                        let state = Arc::clone(&state);
+                        let renderer = Arc::clone(&renderer);
+                        async move {
+                            let mesh = Mesh::try_new_sphere(
+                                radius,
+                                rings,
+                                sectors,
+                                maybe_usage_hint.map(|value| value.into()),
+                            )
+                            .map_err(simple_error_to_lua_error)?;
+                            LuaMesh::register_and_spawn(&state, &renderer, mesh, material).await
+                        }
                     },
                 )?,
             )?;
@@ -199,7 +216,7 @@ impl LuaStaticMethods for LuaMesh {
             let renderer = Arc::clone(&renderer);
             mesh_subtable.set(
                 "new_torus",
-                lua.create_function(
+                lua.create_async_function(
                     move |_,
                           (
                         major_radius,
@@ -216,15 +233,19 @@ impl LuaStaticMethods for LuaMesh {
                         Option<LuaMaterial>,
                         Option<LuaMeshUsageHint>,
                     )| {
-                        let mesh = Mesh::try_new_torus(
-                            major_radius,
-                            minor_radius,
-                            rings,
-                            sides,
-                            maybe_usage_hint.map(|value| value.into()),
-                        )
-                        .map_err(simple_error_to_lua_error)?;
-                        LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
+                        let state = Arc::clone(&state);
+                        let renderer = Arc::clone(&renderer);
+                        async move {
+                            let mesh = Mesh::try_new_torus(
+                                major_radius,
+                                minor_radius,
+                                rings,
+                                sides,
+                                maybe_usage_hint.map(|value| value.into()),
+                            )
+                            .map_err(simple_error_to_lua_error)?;
+                            LuaMesh::register_and_spawn(&state, &renderer, mesh, material).await
+                        }
                     },
                 )?,
             )?;
@@ -236,7 +257,7 @@ impl LuaStaticMethods for LuaMesh {
             let renderer = Arc::clone(&renderer);
             mesh_subtable.set(
                 "new_cone",
-                lua.create_function(
+                lua.create_async_function(
                     move |_,
                           (radius, height, sectors, material, maybe_usage_hint): (
                         f32,
@@ -245,14 +266,18 @@ impl LuaStaticMethods for LuaMesh {
                         Option<LuaMaterial>,
                         Option<LuaMeshUsageHint>,
                     )| {
-                        let mesh = Mesh::try_new_cone(
-                            radius,
-                            height,
-                            sectors,
-                            maybe_usage_hint.map(|value| value.into()),
-                        )
-                        .map_err(simple_error_to_lua_error)?;
-                        LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
+                        let state = Arc::clone(&state);
+                        let renderer = Arc::clone(&renderer);
+                        async move {
+                            let mesh = Mesh::try_new_cone(
+                                radius,
+                                height,
+                                sectors,
+                                maybe_usage_hint.map(|value| value.into()),
+                            )
+                            .map_err(simple_error_to_lua_error)?;
+                            LuaMesh::register_and_spawn(&state, &renderer, mesh, material).await
+                        }
                     },
                 )?,
             )?;
@@ -264,7 +289,7 @@ impl LuaStaticMethods for LuaMesh {
             let renderer = Arc::clone(&renderer);
             mesh_subtable.set(
                 "new_cylinder",
-                lua.create_function(
+                lua.create_async_function(
                     move |_,
                           (radius, height, sectors, material, maybe_usage_hint): (
                         f32,
@@ -273,14 +298,18 @@ impl LuaStaticMethods for LuaMesh {
                         Option<LuaMaterial>,
                         Option<LuaMeshUsageHint>,
                     )| {
-                        let mesh = Mesh::try_new_cylinder(
-                            radius,
-                            height,
-                            sectors,
-                            maybe_usage_hint.map(|value| value.into()),
-                        )
-                        .map_err(simple_error_to_lua_error)?;
-                        LuaMesh::register_and_spawn(&state, &renderer, mesh, material)
+                        let state = Arc::clone(&state);
+                        let renderer = Arc::clone(&renderer);
+                        async move {
+                            let mesh = Mesh::try_new_cylinder(
+                                radius,
+                                height,
+                                sectors,
+                                maybe_usage_hint.map(|value| value.into()),
+                            )
+                            .map_err(simple_error_to_lua_error)?;
+                            LuaMesh::register_and_spawn(&state, &renderer, mesh, material).await
+                        }
                     },
                 )?,
             )?;

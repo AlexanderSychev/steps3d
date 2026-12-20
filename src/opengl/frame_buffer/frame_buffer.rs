@@ -3,7 +3,7 @@
 use super::super::binding::{Bindable, CommonBindingGuard};
 use super::super::context::OpenGlContext;
 use super::super::handles::{FrameBufferDescriptor, FrameBufferId, OpenGlContextId};
-use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
+use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::texture::{
     BaseTextureMinFilter, BaseTextureParametersWizard, MipmappedTextureTarget, TextureBindingGuard,
     TextureMagFilter, TextureUnit,
@@ -401,8 +401,6 @@ pub struct FrameBuffer {
     config: FrameBufferConfig,
     /// Отправитель команд OpenGL
     render_producer: RenderQueueCommandProducer,
-    /// Дескриптор задания инициализации буфера
-    init_handle: RenderTaskHandle<SimpleResult<()>>,
 }
 impl Drop for FrameBuffer {
     fn drop(&mut self) {
@@ -478,7 +476,69 @@ impl Bindable for FrameBuffer {
     }
 }
 impl FrameBuffer {
-    pub fn try_new(
+    /// Создать буфер кадра в текущем контексте OpenGL
+    pub fn try_new_in_context(
+        context: &mut OpenGlContext,
+        width: u32,
+        height: u32,
+        maybe_options: Option<FrameBufferConfig>,
+    ) -> SimpleResult<Self> {
+        let config: FrameBufferConfig = maybe_options.unwrap_or_default();
+        if attachments_overlap(config.frame_attachment, config.render_buffer_attachment) {
+            return Err(simple_error!(
+                "Frame buffer texture and renderbuffer attachments overlap"
+            ));
+        }
+
+        if width == 0 || height == 0 {
+            return Err(simple_error!(
+                "Frame buffer width and height must be greater than zero"
+            ));
+        }
+
+        let id = FrameBufferId::next();
+
+        // Валидация размеров текстуры
+        let gl_width = i32::try_from(width).map_err(|err| simple_error!(err.to_string()))?;
+        let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
+
+        // Параметры формата текстуры и режимы чтения/записи для этого FBO.
+        let texture_image_parameters = config.frame_attachment.get_opengl_image_parameters()?;
+        let color_attachments = color_attachment_indices(config);
+        let draw_buffer_mode =
+            resolve_draw_buffer_mode(config.draw_buffer_mode, &color_attachments)?;
+        let read_buffer_mode =
+            resolve_read_buffer_mode(config.read_buffer_mode, &color_attachments)?;
+
+        let frame_buffer_target = FrameBufferTarget::DrawFramebuffer;
+        let texture_target = MipmappedTextureTarget::Texture2d;
+
+        let context_id = context.get_id();
+        Self::init(
+            context,
+            id,
+            context_id,
+            config,
+            draw_buffer_mode,
+            read_buffer_mode,
+            gl_width,
+            gl_height,
+            frame_buffer_target,
+            texture_target,
+            texture_image_parameters,
+        )?;
+
+        Ok(Self {
+            id,
+            width,
+            height,
+            config,
+            render_producer: context.render_command_producer(),
+        })
+    }
+
+    /// Создать буфер кадра асинхронно через очередь команд OpenGL
+    pub async fn try_new(
         render_producer: RenderQueueCommandProducer,
         width: u32,
         height: u32,
@@ -499,12 +559,12 @@ impl FrameBuffer {
 
         let id = FrameBufferId::next();
         let init_handle = Self::schedule_init(id, render_producer.clone(), width, height, config)?;
+        init_handle.await??;
 
         Ok(Self {
             id,
             width,
             height,
-            init_handle,
             config,
             render_producer: render_producer.clone(),
         })
@@ -579,7 +639,6 @@ impl FrameBuffer {
     pub fn bind_without_restore(&self, context: &mut OpenGlContext<'_>) -> SimpleResult<()> {
         context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
-        Self::try_ensure_initialized(&self.id, &self.init_handle)?;
 
         let descriptor = context
             .get_handlers_registry()
@@ -602,7 +661,6 @@ impl FrameBuffer {
     ) -> SimpleResult<CommonBindingGuard<'guard, 'native, Self>> {
         context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
-        Self::try_ensure_initialized(&self.id, &self.init_handle.clone())?;
 
         let descriptor = context
             .get_handlers_registry()
@@ -628,13 +686,11 @@ impl FrameBuffer {
         F: FnOnce(&mut CommonBindingGuard<Self>) -> SimpleResult<R> + Send + 'static,
     {
         let id = self.id;
-        let init_handle = self.init_handle.clone();
         let context_id = self.render_producer.get_context_id();
         self.render_producer
             .publish(move |context: &mut OpenGlContext| -> SimpleResult<R> {
                 context.ensure_same(context_id)?;
                 context.ensure_current()?;
-                Self::try_ensure_initialized(&id, &init_handle)?;
 
                 let descriptor = context
                     .get_handlers_registry()
@@ -660,7 +716,6 @@ impl FrameBuffer {
     ) -> SimpleResult<TextureBindingGuard<'guard, 'native>> {
         context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
-        Self::try_ensure_initialized(&self.id, &self.init_handle)?;
 
         let descriptor = context
             .get_handlers_registry()
@@ -688,35 +743,6 @@ impl FrameBuffer {
     /// Получить высоту кадра для буфера
     pub fn get_height(&self) -> u32 {
         self.height
-    }
-
-    /// Получить дескриптор инициализации буфера кадра
-    pub(in crate::opengl) fn get_init_handle(&self) -> RenderTaskHandle<SimpleResult<()>> {
-        self.init_handle.clone()
-    }
-
-    /// Получить статус инициализации буфера кадра
-    pub fn get_init_status(&self) -> GpuInitStatus {
-        GpuInitStatus::from(&self.init_handle)
-    }
-
-    /// Проверить, что буфер инициализирован
-    pub(super) fn try_ensure_initialized(
-        id: &FrameBufferId,
-        init_handle: &RenderTaskHandle<SimpleResult<()>>,
-    ) -> SimpleResult<()> {
-        let result = init_handle
-            .try_get()
-            .ok_or_else(|| simple_error!("Frame buffer #{:?} is not initialized yet", id))?;
-
-        result
-            .as_ref()
-            .map_err(|err| {
-                simple_error!("Frame buffer #{:?} initialization task failed: {err}", id)
-            })?
-            .as_ref()
-            .map_err(|err| simple_error!("Frame buffer #{:?} initialization failed: {err}", id))?;
-        Ok(())
     }
 
     /// Запланировать инициализацию буфера кадров.

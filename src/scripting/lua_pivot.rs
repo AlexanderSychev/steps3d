@@ -87,7 +87,7 @@ impl LuaStaticMethods for LuaPivot {
                             .map_err(simple_error_to_lua_error)?;
 
                             // 3. Короткая блокировка: добавляем в сцену и ставим в очередь OpenGL
-                            let (root_ids, upload_handles) = {
+                            let root_ids = {
                                 let mut app_state = state.write().map_err(|_| {
                                     LuaError::RuntimeError("State lock poisoned".into())
                                 })?;
@@ -95,24 +95,13 @@ impl LuaStaticMethods for LuaPivot {
                                     .instantiate_into(app_state.get_scene_mut())
                                     .map_err(simple_error_to_lua_error)?;
 
-                                let handles = renderer
-                                    .sync_resources(
-                                        app_state.get_scene(),
-                                        &instantiated.mesh_ids,
-                                        &instantiated.texture_ids,
-                                    )
-                                    .map_err(simple_error_to_lua_error)?;
-
-                                (instantiated.root_ids, handles)
-                            }; // <-- RwLockWriteGuard освобождён до .await
-
-                            // 4. Параллельно ждём завершения всех команд загрузки в OpenGL
-                            for handle in upload_handles {
-                                handle
+                                renderer
+                                    .sync_scene(app_state.get_scene())
                                     .await
-                                    .map_err(simple_error_to_lua_error)?
                                     .map_err(simple_error_to_lua_error)?;
-                            }
+
+                                instantiated.root_ids
+                            }; // <-- RwLockWriteGuard освобождён до .await
 
                             // 5. Возвращаем в Luau уже полностью готовую модель на GPU
                             let roots = lua.create_table()?;
