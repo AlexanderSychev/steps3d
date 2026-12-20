@@ -8,9 +8,6 @@ local Logger = cranberry.utils.Logger
 
 Logger.debug("Cranberry Engine: инициализация сцены из Luau...")
 
--- Ждем готовности рендерера
-cranberry.utils.await_gpu_ready()
-
 -- local cubemap = cranberry.Cubemap.new({
 --   back = "./resources/textures/nebular/back.jpg",
 --   down = "./resources/textures/nebular/down.jpg",

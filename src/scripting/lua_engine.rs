@@ -12,7 +12,7 @@ use super::lua_mipmap_filter::register_mipmap_filter;
 use super::lua_pivot::LuaPivot;
 use super::lua_texture::LuaTexture;
 use super::lua_utils::{ScriptTaskGroup, create_utils_table};
-use crate::graphics::{NodeId, Scene};
+use crate::graphics::{NodeId, Scene, SharedScene};
 use crate::opengl::RenderPipeline;
 use crate::sdl::SdlInputState;
 use getset::{CopyGetters, Getters, MutGetters};
@@ -40,7 +40,7 @@ const MAX_SCRIPT_WAIT_SECONDS: f64 = 60.0;
 pub struct LuaApplicationState {
     /// Сцена, к которой обращается приложение
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
-    scene: Scene,
+    scene: SharedScene,
     /// Активная камера, если она установлена
     #[getset(get_copy = "pub with_prefix")]
     active_camera: Option<NodeId>,
@@ -61,7 +61,7 @@ impl LuaApplicationState {
     /// Создает новое состояние приложения с заданными размерами области просмотра
     pub fn new(width: u32, height: u32) -> Self {
         Self {
-            scene: Scene::default(),
+            scene: Arc::new(RwLock::new(Scene::default())),
             active_camera: None,
             viewport_width: width,
             viewport_height: height,
@@ -339,7 +339,6 @@ async fn run_luau_vm(
         "utils",
         create_utils_table(
             &lua,
-            Arc::clone(&renderer),
             cancel_requested.clone(),
             frame_tx,
             Rc::clone(&task_group),

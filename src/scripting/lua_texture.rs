@@ -11,6 +11,28 @@ use getset::CopyGetters;
 use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, Value};
 use std::sync::Arc;
 
+/// Макрос, генерирующий метод для чтения свойства текстуры
+macro_rules! field_getter {
+    ($fields:expr, $name:literal, |$instance_get:ident| $get_expr:expr) => {
+        $fields.add_field_method_get($name, |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let $instance_get = scene_guard
+                .get_texture(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
+            Ok($get_expr)
+        });
+    };
+}
+
 /// Обертка над текстурой для Luau-скриптов
 #[derive(Clone, CopyGetters)]
 pub struct LuaTexture {
@@ -36,6 +58,32 @@ impl LuaTexture {
             state,
             renderer,
         }
+    }
+
+    async fn register_and_spawn(
+        state: &SharedLuaApplicationState,
+        renderer: &Arc<RenderPipeline>,
+        texture: MipMappedTexture,
+    ) -> LuaResult<Self> {
+        let (id, scene) = {
+            let app_state = state
+                .read()
+                .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            let scene = Arc::clone(app_state.get_scene());
+            let mut scene_guard = scene
+                .write()
+                .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
+            let id = scene_guard.register_texture(texture);
+            drop(scene_guard);
+            (id, scene)
+        };
+
+        renderer
+            .sync_scene(&scene)
+            .await
+            .map_err(simple_error_to_lua_error)?;
+
+        Ok(Self::new(id, Arc::clone(state), Arc::clone(renderer)))
     }
 }
 impl LuaStaticMethods for LuaTexture {
@@ -76,23 +124,7 @@ impl LuaStaticMethods for LuaTexture {
                             // TODO: Реализовать асинхронную загрузку текстуры в самом `MipMappedTexture`
 
                             // 3. Регистрация в сцене и постановка в очередь OpenGL
-                            let tex_id = {
-                                let mut app_state = state_for_new.write().map_err(|_| {
-                                    LuaError::RuntimeError("State lock poisoned".to_string())
-                                })?;
-                                let id = app_state.get_scene_mut().register_texture(mip_tex);
-                                renderer
-                                    .sync_scene(app_state.get_scene())
-                                    .await
-                                    .map_err(simple_error_to_lua_error)?;
-                                id
-                            };
-
-                            Ok(LuaTexture::new(
-                                tex_id,
-                                Arc::clone(&state_for_new),
-                                Arc::clone(&renderer),
-                            ))
+                            Self::register_and_spawn(&state_for_new, &renderer, mip_tex).await
                         }
                     },
                 )?,
@@ -131,22 +163,7 @@ impl LuaStaticMethods for LuaTexture {
                             .map_err(mlua::Error::external)?
                             .map_err(|e| mlua::Error::external(e.to_string()))?;
 
-                            let tex_id: TextureId = {
-                                let mut app_state = state_for_new.write().map_err(|_| {
-                                    LuaError::RuntimeError("State lock poisoned".to_string())
-                                })?;
-                                let id = app_state.get_scene_mut().register_texture(mip_tex);
-                                renderer
-                                    .sync_scene(app_state.get_scene())
-                                    .await
-                                    .map_err(simple_error_to_lua_error)?;
-                                id
-                            };
-                            Ok(LuaTexture::new(
-                                tex_id,
-                                Arc::clone(&state_for_new),
-                                Arc::clone(&renderer),
-                            ))
+                            Self::register_and_spawn(&state_for_new, &renderer, mip_tex).await
                         }
                     },
                 )?,
@@ -161,80 +178,61 @@ impl UserData for LuaTexture {
         // Пробрасываем get-методы оригинальной текстуры как readonly-свойства
 
         // Ширина (базового MIP-уровня)
-        fields.add_field_method_get("width", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let maybe_texture = state.get_scene().get_texture(this.id);
-            let texture = maybe_texture
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
-
-            Ok(texture.get_width())
-        });
+        field_getter!(fields, "width", |texture| texture.get_width());
 
         // Высота (базового MIP-уровня)
-        fields.add_field_method_get("height", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let maybe_texture = state.get_scene().get_texture(this.id);
-            let texture = maybe_texture
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
-
-            Ok(texture.get_height())
-        });
+        field_getter!(fields, "height", |texture| texture.get_height());
 
         // Число пикселей (в базовом MIP-уровне)
-        fields.add_field_method_get("pixels_count", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let maybe_texture = state.get_scene().get_texture(this.id);
-            let texture = maybe_texture
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
-
-            Ok(texture.get_pixels_count())
-        });
+        field_getter!(fields, "pixels_count", |texture| texture.get_pixels_count());
 
         // Число MIP-уровней
-        fields.add_field_method_get("mip_levels_count", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let maybe_texture = state.get_scene().get_texture(this.id);
-            let texture = maybe_texture
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
-
-            Ok(texture.get_mip_levels_count())
-        });
+        field_getter!(fields, "mip_levels_count", |texture| texture
+            .get_mip_levels_count());
     }
 
     fn add_methods<M: mlua::prelude::LuaUserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method(
+        methods.add_async_method(
             "set_pixel",
             |_, this, (x, y, color): (usize, usize, LuaColor)| {
-                let mut state = this
-                    .state
-                    .write()
-                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-                let maybe_texture = state.get_scene_mut().get_texture_mut(this.id);
-                let texture = maybe_texture
-                    .ok_or_else(|| LuaError::RuntimeError(String::from("Texture not found")))?;
+                let state = Arc::clone(&this.state);
+                let renderer = Arc::clone(&this.renderer);
+                let id = this.id;
 
-                let has_changes = texture.set_pixel(x, y, color.into());
+                async move {
+                    let scene = {
+                        let app_state = state.read().map_err(|_| {
+                            LuaError::RuntimeError("State lock poisoned".to_string())
+                        })?;
+                        Arc::clone(app_state.get_scene())
+                    };
 
-                Ok(has_changes)
+                    let has_changes = {
+                        let mut scene_guard = scene.write().map_err(|_| {
+                            LuaError::RuntimeError("Scene lock poisoned".to_string())
+                        })?;
+                        let texture = scene_guard.get_texture_mut(id).ok_or_else(|| {
+                            LuaError::RuntimeError(String::from("Texture not found"))
+                        })?;
+                        texture.set_pixel(x, y, color.into())
+                    }; // <-- scene_guard сброшен до .await!
+
+                    if has_changes {
+                        renderer
+                            .sync_scene(&scene)
+                            .await
+                            .map_err(simple_error_to_lua_error)?;
+                    }
+
+                    Ok(has_changes)
+                }
             },
         );
 
         methods.add_async_method("bulk_set_pixel", |_, this, lua_pixels: Table| {
             let state = Arc::clone(&this.state);
             let texture_id = this.id;
-            let renderer = Arc::clone(&this.renderer); // См. примечание ниже
+            let renderer = Arc::clone(&this.renderer);
 
             async move {
                 // 1. Парсим таблицу Lua (должно происходить до перехода в spawn_blocking)
@@ -252,13 +250,19 @@ impl UserData for LuaTexture {
                     return Ok(false);
                 }
 
-                // 2. Короткая блокировка чтения: забираем копию 0-го MIP-уровня и текущую ревизию
-                let (width, height, filter, base_revision, base_pixels) = {
-                    let guard = state
+                let scene = {
+                    let app_state = state
                         .read()
                         .map_err(|_| LuaError::RuntimeError("State lock poisoned".into()))?;
-                    let texture = guard
-                        .get_scene()
+                    Arc::clone(app_state.get_scene())
+                };
+
+                // 2. Короткая блокировка чтения: забираем копию 0-го MIP-уровня и текущую ревизию
+                let (width, height, filter, base_revision, base_pixels) = {
+                    let scene_guard = scene
+                        .read()
+                        .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".into()))?;
+                    let texture = scene_guard
                         .get_texture(texture_id)
                         .ok_or_else(|| LuaError::RuntimeError("Texture not found".into()))?;
                     texture.clone_base_for_update()
@@ -281,21 +285,23 @@ impl UserData for LuaTexture {
                     return Ok(false); // Пиксели не изменились
                 };
 
-                // 4. Короткая блокировка записи: применяем новые MIP-уровни и ставим в очередь GPU
-                let mut guard = state
-                    .write()
-                    .map_err(|_| LuaError::RuntimeError("State lock poisoned".into()))?;
-                let texture = guard
-                    .get_scene_mut()
-                    .get_texture_mut(texture_id)
-                    .ok_or_else(|| LuaError::RuntimeError("Texture not found".into()))?;
+                // 4. Короткая блокировка записи: применяем новые MIP-уровни
+                {
+                    let mut scene_guard = scene
+                        .write()
+                        .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".into()))?;
+                    let texture = scene_guard
+                        .get_texture_mut(texture_id)
+                        .ok_or_else(|| LuaError::RuntimeError("Texture not found".into()))?;
 
-                texture
-                    .apply_computed_mips(base_revision, new_mips)
-                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                    texture
+                        .apply_computed_mips(base_revision, new_mips)
+                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                } // <-- RwLockWriteGuard сброшен до .await!
 
+                // 5. Асинхронно отправляем обновлённые MIP-уровни в GPU
                 renderer
-                    .sync_scene(guard.get_scene())
+                    .sync_scene(&scene)
                     .await
                     .map_err(simple_error_to_lua_error)?;
 

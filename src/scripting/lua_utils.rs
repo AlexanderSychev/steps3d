@@ -1,6 +1,4 @@
 //! Утилиты для Lua-скриптов
-use super::lua_errors::simple_error_to_lua_error;
-use crate::opengl::RenderPipeline;
 use crate::utils::Easing;
 use getset::CopyGetters;
 use mlua::{Function, Lua, Result as LuaResult, Table, UserData, UserDataFields, UserDataMethods};
@@ -293,7 +291,6 @@ impl Drop for TaskCompletionGuard {
 /// Создаёт таблицу с утилитами для Lua-скриптов
 pub(super) fn create_utils_table(
     lua: &Lua,
-    renderer: Arc<RenderPipeline>,
     cancel_requested: Arc<AtomicBool>,
     frame_tx: watch::Sender<f64>,
     task_group: Rc<RefCell<ScriptTaskGroup>>,
@@ -303,7 +300,6 @@ pub(super) fn create_utils_table(
 
     let utils = lua.create_table()?;
 
-    let await_gpu_ready_renderer = Arc::clone(&renderer);
     let frame_tx_for_wait = frame_tx;
     let cancel_for_frame = Arc::clone(&cancel_requested);
     utils.set(

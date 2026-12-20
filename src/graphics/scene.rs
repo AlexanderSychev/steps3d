@@ -13,6 +13,7 @@ use palette::Srgb;
 use simple_error::{SimpleResult, simple_error};
 use slotmap::SlotMap;
 use std::collections::BTreeSet;
+use std::sync::{Arc, RwLock};
 
 /// Содержимое узла сцены
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -73,21 +74,24 @@ impl SceneNode {
     }
 }
 
+/// Общая ссылка на сцену
+pub type SharedScene = Arc<RwLock<Scene>>;
+
 /// Трехмерная сцена
 #[derive(Debug, Default)]
 pub struct Scene {
     /// Узлы сцены
     nodes: SlotMap<NodeId, SceneNode>,
     /// Геометрические объекты сцены
-    meshes: SlotMap<MeshId, Mesh>,
+    meshes: SlotMap<MeshId, Arc<Mesh>>,
     /// Камеры сцены
     cameras: SlotMap<CameraId, PerspectiveCamera>,
     /// Источники света
     lights: SlotMap<LightId, LightSource>,
     /// Плоские текстуры
-    textures: SlotMap<TextureId, MipMappedTexture>,
+    textures: SlotMap<TextureId, Arc<MipMappedTexture>>,
     /// Кубические текстуры
-    cubemaps: SlotMap<CubemapId, CubemapTexture>,
+    cubemaps: SlotMap<CubemapId, Arc<CubemapTexture>>,
     /// Материалы
     materials: SlotMap<MaterialId, Material>,
 }
@@ -183,29 +187,34 @@ impl Scene {
         self.nodes.insert(SceneNode::default())
     }
 
-    // --- Геометрия ---
+    // --- Полигональные сетки ---
 
-    /// Добавить геометрию в хранилище сцены (без создания узла)
+    /// Добавить полигональную сетку в хранилище сцены (без создания узла)
     pub fn register_mesh(&mut self, mesh: Mesh) -> MeshId {
-        self.meshes.insert(mesh)
+        self.meshes.insert(Arc::new(mesh))
     }
 
-    /// Получить геометрию по дескриптору для чтения
+    /// Получить полигональную сетку по дескриптору для чтения
     pub fn get_mesh(&self, mesh_id: MeshId) -> Option<&Mesh> {
-        self.meshes.get(mesh_id)
+        self.meshes.get(mesh_id).map(|item| item.as_ref())
     }
 
-    /// Получить геометрию по дескриптору для записи
+    /// Получить полигональную сетку по дескриптору как разделяемую ссылку
+    pub fn get_mesh_arc(&self, mesh_id: MeshId) -> Option<Arc<Mesh>> {
+        self.meshes.get(mesh_id).cloned()
+    }
+
+    /// Получить полигональную сетку по дескриптору для записи
     pub fn get_mesh_mut(&mut self, mesh_id: MeshId) -> Option<&mut Mesh> {
-        self.meshes.get_mut(mesh_id)
+        self.meshes.get_mut(mesh_id).map(Arc::make_mut)
     }
 
-    /// Получить количество геометрических объектов в сцене
+    /// Получить количество полигональных сеток в сцене
     pub fn count_meshes(&self) -> usize {
         self.meshes.len()
     }
 
-    /// Создать узел сцены с указанным мешем
+    /// Создать узел сцены с указанной полигональной сеткой
     pub fn create_mesh_node(
         &mut self,
         mesh_id: MeshId,
@@ -220,39 +229,44 @@ impl Scene {
         }))
     }
 
-    /// Перебрать сетки вместе с их дескрипторами
-    pub fn iter_meshes(&self) -> impl Iterator<Item = (MeshId, &Mesh)> {
+    /// Перебрать полигональные сетки вместе с их дескрипторами
+    pub fn iter_meshes(&self) -> impl Iterator<Item = (MeshId, &Arc<Mesh>)> {
         self.meshes.iter()
     }
 
-    // -- Текстуры --
+    // -- Обычные текстуры --
 
-    /// Добавить текстуру в хранилище сцены
+    /// Добавить обычную текстуру в хранилище сцены
     pub fn register_texture(&mut self, texture: MipMappedTexture) -> TextureId {
-        self.textures.insert(texture)
+        self.textures.insert(Arc::new(texture))
     }
 
-    /// Перебрать текстуры вместе с их дескрипторами
-    pub fn iter_textures(&self) -> impl Iterator<Item = (TextureId, &MipMappedTexture)> {
+    /// Перебрать обычные текстуры вместе с их дескрипторами
+    pub fn iter_textures(&self) -> impl Iterator<Item = (TextureId, &Arc<MipMappedTexture>)> {
         self.textures.iter()
     }
 
-    /// Проверить наличие текстуры в сцене
+    /// Проверить наличие обычной текстуры в сцене
     pub fn has_texture(&self, texture_id: TextureId) -> bool {
         self.textures.contains_key(texture_id)
     }
 
-    /// Получить текстуру по дескриптору для чтения
+    /// Получить обычную текстуру по дескриптору для чтения
     pub fn get_texture(&self, texture_id: TextureId) -> Option<&MipMappedTexture> {
-        self.textures.get(texture_id)
+        self.textures.get(texture_id).map(|item| item.as_ref())
     }
 
-    /// Получить текстуру по дескриптору для записи
+    /// Получить обычную текстуру по дескриптору как разделяемую ссылку
+    pub fn get_texture_arc(&self, texture_id: TextureId) -> Option<Arc<MipMappedTexture>> {
+        self.textures.get(texture_id).cloned()
+    }
+
+    /// Получить обычную текстуру по дескриптору для записи
     pub fn get_texture_mut(&mut self, texture_id: TextureId) -> Option<&mut MipMappedTexture> {
-        self.textures.get_mut(texture_id)
+        self.textures.get_mut(texture_id).map(Arc::make_mut)
     }
 
-    /// Получить количество текстур в сцене
+    /// Получить количество обычную текстур в сцене
     pub fn count_textures(&self) -> usize {
         self.textures.len()
     }
@@ -261,11 +275,11 @@ impl Scene {
 
     /// Добавить кубическую текстуру в хранилище сцены
     pub fn register_cubemap(&mut self, cubemap: CubemapTexture) -> CubemapId {
-        self.cubemaps.insert(cubemap)
+        self.cubemaps.insert(Arc::new(cubemap))
     }
 
     /// Перебрать кубические текстуры вместе с их дескрипторами
-    pub fn iter_cubemaps(&self) -> impl Iterator<Item = (CubemapId, &CubemapTexture)> {
+    pub fn iter_cubemaps(&self) -> impl Iterator<Item = (CubemapId, &Arc<CubemapTexture>)> {
         self.cubemaps.iter()
     }
 
@@ -275,13 +289,17 @@ impl Scene {
     }
 
     /// Получить кубическую текстуру по дескриптору для чтения
-    pub fn get_cubemap(&self, texture_id: CubemapId) -> Option<&CubemapTexture> {
-        self.cubemaps.get(texture_id)
+    pub fn get_cubemap(&self, cubemap_id: CubemapId) -> Option<&CubemapTexture> {
+        self.cubemaps.get(cubemap_id).map(|item| item.as_ref())
+    }
+
+    pub fn get_cubemap_arc(&self, cubemap_id: CubemapId) -> Option<Arc<CubemapTexture>> {
+        self.cubemaps.get(cubemap_id).cloned()
     }
 
     /// Получить кубическую текстуру по дескриптору для записи
-    pub fn get_cubemap_mut(&mut self, texture_id: CubemapId) -> Option<&mut CubemapTexture> {
-        self.cubemaps.get_mut(texture_id)
+    pub fn get_cubemap_mut(&mut self, cubemap_id: CubemapId) -> Option<&mut CubemapTexture> {
+        self.cubemaps.get_mut(cubemap_id).map(Arc::make_mut)
     }
 
     /// Получить количество кубических текстур в сцене

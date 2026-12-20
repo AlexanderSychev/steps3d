@@ -49,8 +49,6 @@ export type Easing = {
 
 --[[ Дополнительные утилиты ]]
 export type UtilsModule = {
-  --[[ Получить статус инициализации GPU ]]
-  await_gpu_ready: () -> (),
   --[[ Ожидать следующий кадр ]]
   wait_frame: () -> (),
   --[[

@@ -11,6 +11,31 @@ use glam::Vec3;
 use mlua::{Error as LuaError, Lua, Result as LuaResult, UserDataMethods, Value};
 use std::sync::Arc;
 
+/// Макрос для регистрации методов трансформации (x, y, z) на узле сцены
+macro_rules! transform_setter {
+    ($methods:expr, $name:literal, $method:ident) => {
+        $methods.add_method($name, |_, this, (x, y, z): (f32, f32, f32)| {
+            let scene = {
+                let state = this
+                    .get_state()
+                    .read()
+                    .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let mut scene_guard = scene
+                .write()
+                .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
+
+            if let Some(node) = scene_guard.get_node_mut(this.get_node_id()) {
+                node.local_transform
+                    .$method(Vec3::new(x, y, z))
+                    .map_err(simple_error_to_lua_error)?;
+            }
+            Ok(())
+        });
+    };
+}
+
 /// Извлечь NodeId из любого объекта сцены Luau (Mesh, Camera, Light, Pivot) или Nil
 fn extract_parent_node_id(value: Value, _lua: &Lua) -> LuaResult<Option<NodeId>> {
     match value {
@@ -57,13 +82,18 @@ where
     M: UserDataMethods<T>,
 {
     methods.add_method("get_position", |lua, this, ()| {
-        let state = this
-            .get_state()
+        let scene = {
+            let state = this
+                .get_state()
+                .read()
+                .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            Arc::clone(state.get_scene())
+        };
+        let scene_guard = scene
             .read()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
 
-        let node = state
-            .get_scene()
+        let node = scene_guard
             .get_node(this.get_node_id())
             .ok_or_else(|| LuaError::RuntimeError("Node not found".to_string()))?;
 
@@ -76,129 +106,31 @@ where
         Ok(result)
     });
 
-    methods.add_method("set_position", |_, this, (x, y, z): (f32, f32, f32)| {
-        let mut state = this
-            .get_state()
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-
-        if let Some(node) = state.get_scene_mut().get_node_mut(this.get_node_id()) {
-            node.local_transform
-                .set_position(Vec3::new(x, y, z))
-                .map_err(simple_error_to_lua_error)?;
-        }
-        Ok(())
-    });
-
-    methods.add_method("translate_local", |_, this, (x, y, z): (f32, f32, f32)| {
-        let mut state = this
-            .get_state()
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-
-        if let Some(node) = state.get_scene_mut().get_node_mut(this.get_node_id()) {
-            node.local_transform
-                .translate_local(Vec3::new(x, y, z))
-                .map_err(simple_error_to_lua_error)?;
-        }
-        Ok(())
-    });
-
-    methods.add_method("translate_global", |_, this, (x, y, z): (f32, f32, f32)| {
-        let mut state = this
-            .get_state()
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-
-        if let Some(node) = state.get_scene_mut().get_node_mut(this.get_node_id()) {
-            node.local_transform
-                .translate_global(Vec3::new(x, y, z))
-                .map_err(simple_error_to_lua_error)?;
-        }
-        Ok(())
-    });
-
-    methods.add_method("rotate", |_, this, (x, y, z): (f32, f32, f32)| {
-        let mut state = this
-            .get_state()
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-
-        if let Some(node) = state.get_scene_mut().get_node_mut(this.get_node_id()) {
-            node.local_transform
-                .rotate(Vec3::new(x, y, z))
-                .map_err(simple_error_to_lua_error)?;
-        }
-        Ok(())
-    });
-
-    methods.add_method("turn", |_, this, (x, y, z): (f32, f32, f32)| {
-        let mut state = this
-            .get_state()
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-
-        if let Some(node) = state.get_scene_mut().get_node_mut(this.get_node_id()) {
-            node.local_transform
-                .turn(Vec3::new(x, y, z))
-                .map_err(simple_error_to_lua_error)?;
-        }
-        Ok(())
-    });
-
-    methods.add_method("set_scale", |_, this, (x, y, z): (f32, f32, f32)| {
-        let mut state = this
-            .get_state()
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-
-        if let Some(node) = state.get_scene_mut().get_node_mut(this.get_node_id()) {
-            node.local_transform
-                .set_scale(Vec3::new(x, y, z))
-                .map_err(simple_error_to_lua_error)?;
-        }
-        Ok(())
-    });
-
-    methods.add_method("increase", |_, this, (x, y, z): (f32, f32, f32)| {
-        let mut state = this
-            .get_state()
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-
-        if let Some(node) = state.get_scene_mut().get_node_mut(this.get_node_id()) {
-            node.local_transform
-                .increase(Vec3::new(x, y, z))
-                .map_err(simple_error_to_lua_error)?;
-        }
-        Ok(())
-    });
-
-    methods.add_method("grow", |_, this, (x, y, z): (f32, f32, f32)| {
-        let mut state = this
-            .get_state()
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-
-        if let Some(node) = state.get_scene_mut().get_node_mut(this.get_node_id()) {
-            node.local_transform
-                .grow(Vec3::new(x, y, z))
-                .map_err(simple_error_to_lua_error)?;
-        }
-        Ok(())
-    });
+    transform_setter!(methods, "set_position", set_position);
+    transform_setter!(methods, "translate_local", translate_local);
+    transform_setter!(methods, "translate_global", translate_global);
+    transform_setter!(methods, "rotate", rotate);
+    transform_setter!(methods, "turn", turn);
+    transform_setter!(methods, "set_scale", set_scale);
+    transform_setter!(methods, "increase", increase);
+    transform_setter!(methods, "grow", grow);
 
     // Установить или сбросить родительский узел: obj:set_parent(parent_or_nil)
     methods.add_method("set_parent", |lua, this, parent_val: Value| {
         let maybe_parent_id = extract_parent_node_id(parent_val, lua)?;
 
-        let mut state = this
-            .get_state()
+        let scene = {
+            let state = this
+                .get_state()
+                .read()
+                .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            Arc::clone(state.get_scene())
+        };
+        let mut scene_guard = scene
             .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
 
-        state
-            .get_scene_mut()
+        scene_guard
             .set_parent(this.get_node_id(), maybe_parent_id)
             .map_err(simple_error_to_lua_error)?;
 
@@ -207,13 +139,18 @@ where
 
     // Получить родительский узел (возвращает LuaPivot или nil)
     methods.add_method("get_parent", |_, this, ()| -> LuaResult<Option<LuaPivot>> {
-        let state = this
-            .get_state()
+        let scene = {
+            let state = this
+                .get_state()
+                .read()
+                .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            Arc::clone(state.get_scene())
+        };
+        let scene_guard = scene
             .read()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
 
-        let node = state
-            .get_scene()
+        let node = scene_guard
             .get_node(this.get_node_id())
             .ok_or_else(|| LuaError::RuntimeError("Node not found".to_string()))?;
 
@@ -226,21 +163,34 @@ where
     methods.add_method("destroy", |_, this, ()| {
         let target_id = this.get_node_id();
 
-        let mut state = this
-            .get_state()
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+        let scene = {
+            let state = this
+                .get_state()
+                .read()
+                .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            Arc::clone(state.get_scene())
+        };
 
-        let removed_ids = state
-            .get_scene_mut()
-            .remove_node(target_id)
-            .map_err(simple_error_to_lua_error)?;
+        let removed_ids = {
+            let mut scene_guard = scene
+                .write()
+                .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
+            scene_guard
+                .remove_node(target_id)
+                .map_err(simple_error_to_lua_error)?
+        };
 
         // Если среди удалённых узлов оказалась активная камера — сбрасываем её
-        if let Some(active_cam) = state.get_active_camera()
-            && removed_ids.contains(&active_cam)
         {
-            state.set_active_camera(None);
+            let mut state = this
+                .get_state()
+                .write()
+                .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            if let Some(active_cam) = state.get_active_camera()
+                && removed_ids.contains(&active_cam)
+            {
+                state.set_active_camera(None);
+            }
         }
 
         Ok(())

@@ -16,6 +16,50 @@ use palette::Srgba;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::sync::Arc;
 
+/// Макрос, генерирующий метод для чтения свойства источника света
+macro_rules! field_getter {
+    ($fields:expr, $name:literal, |$instance_get:ident| $get_expr:expr) => {
+        $fields.add_field_method_get($name, |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let $instance_get = scene_guard
+                .get_light(this.node_id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
+            Ok($get_expr)
+        });
+    };
+}
+
+/// Макрос, генерирующий метод для записи свойства источника света
+macro_rules! field_setter {
+    ($fields:expr, $name:literal, |$instance:ident, $value:ident $(: $value_ty:ty)?| $set_expr:expr) => {
+        $fields.add_field_method_set($name, |_, this, $value $(: $value_ty)?| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let mut scene_guard = scene
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let $instance = scene_guard
+                .get_light_mut(this.node_id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
+            $set_expr.map_err(simple_error_to_lua_error)
+        });
+    };
+}
+
 /// Обертка над источником света для Luau-скриптов
 #[derive(Debug, Clone)]
 pub struct LuaLight {
@@ -69,21 +113,25 @@ impl LuaStaticMethods for LuaLight {
                     .get::<Option<f32>>("outer_angle")?
                     .unwrap_or(FRAC_PI_2);
 
-                let mut app_state = state_for_new
+                let scene = {
+                    let app_state = state_for_new
+                        .read()
+                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+                    Arc::clone(app_state.get_scene())
+                };
+
+                let mut scene_guard = scene
                     .write()
-                    .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+                    .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
 
                 let id = match light_type.as_str() {
-                    "point" => app_state
-                        .get_scene_mut()
+                    "point" => scene_guard
                         .create_point_light(intensity, range, color)
                         .map_err(simple_error_to_lua_error),
-                    "directional" => app_state
-                        .get_scene_mut()
+                    "directional" => scene_guard
                         .create_directional_light(intensity, color)
                         .map_err(simple_error_to_lua_error),
-                    "spot" => app_state
-                        .get_scene_mut()
+                    "spot" => scene_guard
                         .create_spot_light(intensity, inner_angle, outer_angle, range, color)
                         .map_err(simple_error_to_lua_error),
                     _ => Err(LuaError::RuntimeError(format!(
@@ -101,150 +149,39 @@ impl LuaStaticMethods for LuaLight {
 impl UserData for LuaLight {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         // Свойство "type" (только чтение)
-        fields.add_field_method_get("type", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-
-            let light = state
-                .get_scene()
-                .get_light(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-
-            match light {
-                LightSource::Point(_) => Ok("point"),
-                LightSource::Directional(_) => Ok("directional"),
-                LightSource::Spot(_) => Ok("spot"),
-            }
+        field_getter!(fields, "type", |light| match light {
+            LightSource::Point(_) => "point",
+            LightSource::Directional(_) => "directional",
+            LightSource::Spot(_) => "spot",
         });
 
         // Свойство "intensity"
-        fields.add_field_method_get("intensity", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene()
-                .get_light(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-            Ok(light.get_intensity())
-        });
-        fields.add_field_method_set("intensity", |_, this, value: f32| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene_mut()
-                .get_light_mut(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-            light
-                .set_intensity(value)
-                .map_err(simple_error_to_lua_error)
-        });
+        field_getter!(fields, "intensity", |light| light.get_intensity());
+        field_setter!(fields, "intensity", |light, value| light
+            .set_intensity(value));
 
         // Свойство "color"
-        fields.add_field_method_get("color", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene()
-                .get_light(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-            Ok(LuaColor::from(Srgba::from(light.get_color())))
-        });
-        fields.add_field_method_set("color", |_, this, value: LuaColor| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene_mut()
-                .get_light_mut(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
+        field_getter!(fields, "color", |light| LuaColor::from(Srgba::from(
+            light.get_color()
+        )));
+        field_setter!(fields, "color", |light, value: LuaColor| {
             light.set_color(Srgba::<u8>::from(value).color);
-            Ok(())
+            Ok::<_, simple_error::SimpleError>(())
         });
 
         // Свойство "range"
-        fields.add_field_method_get("range", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene()
-                .get_light(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-            Ok(light.get_range())
-        });
-        fields.add_field_method_set("range", |_, this, value: f32| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene_mut()
-                .get_light_mut(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-            light.set_range(value).map_err(simple_error_to_lua_error)
-        });
+        field_getter!(fields, "range", |light| light.get_range());
+        field_setter!(fields, "range", |light, value| light.set_range(value));
 
         // Свойство "inner_angle"
-        fields.add_field_method_get("inner_angle", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene()
-                .get_light(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-            Ok(light.get_inner_angle())
-        });
-        fields.add_field_method_set("inner_angle", |_, this, value: f32| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene_mut()
-                .get_light_mut(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-            light
-                .set_inner_angle(value)
-                .map_err(simple_error_to_lua_error)
-        });
+        field_getter!(fields, "inner_angle", |light| light.get_inner_angle());
+        field_setter!(fields, "inner_angle", |light, value| light
+            .set_inner_angle(value));
 
         // Свойство "outer_angle"
-        fields.add_field_method_get("outer_angle", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene()
-                .get_light(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-            Ok(light.get_outer_angle())
-        });
-        fields.add_field_method_set("outer_angle", |_, this, value: f32| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let light = state
-                .get_scene_mut()
-                .get_light_mut(this.node_id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Light not found")))?;
-            light
-                .set_outer_angle(value)
-                .map_err(simple_error_to_lua_error)
-        });
+        field_getter!(fields, "outer_angle", |light| light.get_outer_angle());
+        field_setter!(fields, "outer_angle", |light, value| light
+            .set_outer_angle(value));
     }
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {

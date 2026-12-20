@@ -57,43 +57,61 @@ fn mesh_vertex_index_to_lua_index(index: usize) -> LuaResult<usize> {
 }
 
 /// Обертка над сеткой для Luau-скриптов
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LuaMesh {
     /// Идентификатор источника света
     node_id: NodeId,
     /// Ссылка на состояние Luau-приложения
     state: SharedLuaApplicationState,
+    /// Ссылка на рендерер
+    renderer: Arc<RenderPipeline>,
 }
 impl LuaMesh {
     /// Создать обертку
-    pub fn new(node_id: NodeId, state: SharedLuaApplicationState) -> Self {
-        Self { node_id, state }
+    pub fn new(
+        node_id: NodeId,
+        state: SharedLuaApplicationState,
+        renderer: Arc<RenderPipeline>,
+    ) -> Self {
+        Self {
+            node_id,
+            state,
+            renderer,
+        }
     }
 
     /// Общий хелпер: зарегистрировать меш в сцене, создать узел и синхронизировать с GPU
     async fn register_and_spawn(
         state: &SharedLuaApplicationState,
-        renderer: &RenderPipeline,
+        renderer: &Arc<RenderPipeline>,
         mesh: Mesh,
         material: Option<LuaMaterial>,
     ) -> LuaResult<Self> {
-        let mut app_state = state
-            .write()
-            .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+        let (node_id, scene) = {
+            let app_state = state
+                .read()
+                .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+            let scene = Arc::clone(app_state.get_scene());
 
-        let material_id = material.map(|item| item.get_id());
-        let mesh_id = app_state.get_scene_mut().register_mesh(mesh);
-        let node_id = app_state
-            .get_scene_mut()
-            .create_mesh_node(mesh_id, material_id)
-            .map_err(simple_error_to_lua_error)?;
+            let mut scene_guard = scene
+                .write()
+                .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
+            let material_id = material.map(|item| item.get_id());
+            let mesh_id = scene_guard.register_mesh(mesh);
+            let node_id = scene_guard
+                .create_mesh_node(mesh_id, material_id)
+                .map_err(simple_error_to_lua_error)?;
+
+            drop(scene_guard);
+            (node_id, scene)
+        };
 
         renderer
-            .sync_scene(app_state.get_scene())
+            .sync_scene(&scene)
             .await
             .map_err(simple_error_to_lua_error)?;
 
-        Ok(Self::new(node_id, Arc::clone(state)))
+        Ok(Self::new(node_id, Arc::clone(state), Arc::clone(renderer)))
     }
 }
 impl LuaStaticMethods for LuaMesh {
@@ -331,156 +349,193 @@ impl UserData for LuaMesh {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         register_transform_methods(methods);
 
-        methods.add_method_mut("update", |lua, this, callback: Function| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+        methods.add_async_method("update", |lua, this, callback: Function| {
+            let state = Arc::clone(&this.state);
+            let renderer = Arc::clone(&this.renderer);
+            let node_id = this.node_id;
 
-            let mesh_id = {
-                let node = state
-                    .get_scene()
-                    .get_node(this.node_id)
-                    .ok_or_else(|| LuaError::RuntimeError("Node not found".to_string()))?;
-                match node.get_content() {
-                    SceneNodeContent::Mesh(mesh_id, _) => mesh_id,
-                    _ => return Err(LuaError::RuntimeError("Node is not a mesh".to_string())),
-                }
-            };
-            let mesh = state
-                .get_scene_mut()
-                .get_mesh_mut(mesh_id)
-                .ok_or_else(|| LuaError::RuntimeError("Mesh not found".to_string()))?;
+            async move {
+                // 1. Получаем ссылку на SharedScene и сразу отпускаем app_state
+                let scene = {
+                    let app_state = state
+                        .read()
+                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+                    Arc::clone(app_state.get_scene())
+                };
 
-            // The guard borrows the mesh, so its Lua functions must be scoped to this callback.
-            // RefCell lets each function borrow the same guard for only the duration of one call.
-            let guard = RefCell::new(mesh.edit_mesh());
-            lua.scope(|scope| {
-                let guard_for_count = &guard;
-                let get_vertices_count = scope.create_function(move |_, _guard: Table| {
-                    let guard = guard_for_count.try_borrow().map_err(|_| {
-                        LuaError::RuntimeError("Mesh update guard is already borrowed".to_string())
-                    })?;
-                    Ok(guard.get_vertices_count())
-                })?;
+                // 2. Синхронно редактируем вершины под write-локом сцены
+                {
+                    let mut scene_guard = scene
+                        .write()
+                        .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
 
-                let guard_for_triangles = &guard;
-                let get_triangles = scope.create_function(move |lua, _guard: Table| {
-                    let guard = guard_for_triangles.try_borrow().map_err(|_| {
-                        LuaError::RuntimeError("Mesh update guard is already borrowed".to_string())
-                    })?;
-                    let lua_triangles = lua.create_table()?;
-                    for (a, b, c) in guard.get_triangles() {
-                        let triangle = lua.create_table()?;
-                        triangle.push(mesh_vertex_index_to_lua_index(a)?)?;
-                        triangle.push(mesh_vertex_index_to_lua_index(b)?)?;
-                        triangle.push(mesh_vertex_index_to_lua_index(c)?)?;
-                        lua_triangles.push(triangle)?;
-                    }
-                    Ok(lua_triangles)
-                })?;
+                    let mesh_id = {
+                        let node = scene_guard
+                            .get_node(node_id)
+                            .ok_or_else(|| LuaError::RuntimeError("Node not found".to_string()))?;
+                        match node.get_content() {
+                            SceneNodeContent::Mesh(mesh_id, _) => mesh_id,
+                            _ => {
+                                return Err(LuaError::RuntimeError(
+                                    "Node is not a mesh".to_string(),
+                                ));
+                            }
+                        }
+                    };
 
-                let guard_for_position = &guard;
-                let set_position = scope.create_function(
-                    move |_, (_guard, index, x, y, z): (Table, usize, f32, f32, f32)| {
-                        let mut guard = guard_for_position.try_borrow_mut().map_err(|_| {
-                            LuaError::RuntimeError(
-                                "Mesh update guard is already borrowed".to_string(),
-                            )
-                        })?;
-                        guard
-                            .set_position(
-                                lua_vertex_index_to_mesh_index(index)?,
-                                Vec3::new(x, y, z),
-                            )
-                            .map_err(simple_error_to_lua_error)
-                    },
-                )?;
+                    // Внутри get_mesh_mut сработает Arc::make_mut (Copy-on-Write) и обновится revision
+                    let mesh = scene_guard
+                        .get_mesh_mut(mesh_id)
+                        .ok_or_else(|| LuaError::RuntimeError("Mesh not found".to_string()))?;
 
-                let guard_for_move_position = &guard;
-                let move_position = scope.create_function(
-                    move |_, (_guard, index, x, y, z): (Table, usize, f32, f32, f32)| {
-                        let mut guard = guard_for_move_position.try_borrow_mut().map_err(|_| {
-                            LuaError::RuntimeError(
-                                "Mesh update guard is already borrowed".to_string(),
-                            )
-                        })?;
-                        guard
-                            .move_position(
-                                lua_vertex_index_to_mesh_index(index)?,
-                                Vec3::new(x, y, z),
-                            )
-                            .map_err(simple_error_to_lua_error)
-                    },
-                )?;
-
-                let guard_for_texture_coords = &guard;
-                let set_texture_coords = scope.create_function(
-                    move |_, (_guard, index, u, v): (Table, usize, f32, f32)| {
-                        let mut guard =
-                            guard_for_texture_coords.try_borrow_mut().map_err(|_| {
-                                LuaError::RuntimeError(
-                                    "Mesh update guard is already borrowed".to_string(),
-                                )
-                            })?;
-                        guard
-                            .set_texture_coords(
-                                lua_vertex_index_to_mesh_index(index)?,
-                                Vec2::new(u, v),
-                            )
-                            .map_err(simple_error_to_lua_error)
-                    },
-                )?;
-
-                let guard_for_move_texture_coords = &guard;
-                let move_texture_coords = scope.create_function(
-                    move |_, (_guard, index, u, v): (Table, usize, f32, f32)| {
-                        let mut guard =
-                            guard_for_move_texture_coords
-                                .try_borrow_mut()
-                                .map_err(|_| {
+                    let guard = RefCell::new(mesh.edit_mesh());
+                    lua.scope(|scope| {
+                        let guard_for_count = &guard;
+                        let get_vertices_count =
+                            scope.create_function(move |_, _guard: Table| {
+                                let guard = guard_for_count.try_borrow().map_err(|_| {
                                     LuaError::RuntimeError(
                                         "Mesh update guard is already borrowed".to_string(),
                                     )
                                 })?;
-                        guard
-                            .move_texture_coords(
-                                lua_vertex_index_to_mesh_index(index)?,
-                                Vec2::new(u, v),
-                            )
-                            .map_err(simple_error_to_lua_error)
-                    },
-                )?;
+                                Ok(guard.get_vertices_count())
+                            })?;
 
-                let lua_bridge = lua.create_table()?;
-                lua_bridge.set("get_vertices_count", get_vertices_count)?;
-                lua_bridge.set("get_triangles", get_triangles)?;
-                lua_bridge.set("set_position", set_position)?;
-                lua_bridge.set("move_position", move_position)?;
-                lua_bridge.set("set_texture_coords", set_texture_coords)?;
-                lua_bridge.set("move_texture_coords", move_texture_coords)?;
+                        let guard_for_triangles = &guard;
+                        let get_triangles = scope.create_function(move |lua, _guard: Table| {
+                            let guard = guard_for_triangles.try_borrow().map_err(|_| {
+                                LuaError::RuntimeError(
+                                    "Mesh update guard is already borrowed".to_string(),
+                                )
+                            })?;
+                            let lua_triangles = lua.create_table()?;
+                            for (a, b, c) in guard.get_triangles() {
+                                let triangle = lua.create_table()?;
+                                triangle.push(mesh_vertex_index_to_lua_index(a)?)?;
+                                triangle.push(mesh_vertex_index_to_lua_index(b)?)?;
+                                triangle.push(mesh_vertex_index_to_lua_index(c)?)?;
+                                lua_triangles.push(triangle)?;
+                            }
+                            Ok(lua_triangles)
+                        })?;
 
-                callback.call::<()>(lua_bridge)
-            })
+                        let guard_for_position = &guard;
+                        let set_position = scope.create_function(
+                            move |_, (_guard, index, x, y, z): (Table, usize, f32, f32, f32)| {
+                                let mut guard =
+                                    guard_for_position.try_borrow_mut().map_err(|_| {
+                                        LuaError::RuntimeError(
+                                            "Mesh update guard is already borrowed".to_string(),
+                                        )
+                                    })?;
+                                guard
+                                    .set_position(
+                                        lua_vertex_index_to_mesh_index(index)?,
+                                        Vec3::new(x, y, z),
+                                    )
+                                    .map_err(simple_error_to_lua_error)
+                            },
+                        )?;
+
+                        let guard_for_move_position = &guard;
+                        let move_position = scope.create_function(
+                            move |_, (_guard, index, x, y, z): (Table, usize, f32, f32, f32)| {
+                                let mut guard =
+                                    guard_for_move_position.try_borrow_mut().map_err(|_| {
+                                        LuaError::RuntimeError(
+                                            "Mesh update guard is already borrowed".to_string(),
+                                        )
+                                    })?;
+                                guard
+                                    .move_position(
+                                        lua_vertex_index_to_mesh_index(index)?,
+                                        Vec3::new(x, y, z),
+                                    )
+                                    .map_err(simple_error_to_lua_error)
+                            },
+                        )?;
+
+                        let guard_for_texture_coords = &guard;
+                        let set_texture_coords = scope.create_function(
+                            move |_, (_guard, index, u, v): (Table, usize, f32, f32)| {
+                                let mut guard =
+                                    guard_for_texture_coords.try_borrow_mut().map_err(|_| {
+                                        LuaError::RuntimeError(
+                                            "Mesh update guard is already borrowed".to_string(),
+                                        )
+                                    })?;
+                                guard
+                                    .set_texture_coords(
+                                        lua_vertex_index_to_mesh_index(index)?,
+                                        Vec2::new(u, v),
+                                    )
+                                    .map_err(simple_error_to_lua_error)
+                            },
+                        )?;
+
+                        let guard_for_move_texture_coords = &guard;
+                        let move_texture_coords = scope.create_function(
+                            move |_, (_guard, index, u, v): (Table, usize, f32, f32)| {
+                                let mut guard = guard_for_move_texture_coords
+                                    .try_borrow_mut()
+                                    .map_err(|_| {
+                                        LuaError::RuntimeError(
+                                            "Mesh update guard is already borrowed".to_string(),
+                                        )
+                                    })?;
+                                guard
+                                    .move_texture_coords(
+                                        lua_vertex_index_to_mesh_index(index)?,
+                                        Vec2::new(u, v),
+                                    )
+                                    .map_err(simple_error_to_lua_error)
+                            },
+                        )?;
+
+                        let lua_bridge = lua.create_table()?;
+                        lua_bridge.set("get_vertices_count", get_vertices_count)?;
+                        lua_bridge.set("get_triangles", get_triangles)?;
+                        lua_bridge.set("set_position", set_position)?;
+                        lua_bridge.set("move_position", move_position)?;
+                        lua_bridge.set("set_texture_coords", set_texture_coords)?;
+                        lua_bridge.set("move_texture_coords", move_texture_coords)?;
+
+                        callback.call::<()>(lua_bridge)
+                    })?;
+                } // <-- guard и scene_guard полностью сброшены до .await!
+
+                // 3. Асинхронно отправляем обновлённые вершины в VBO OpenGL
+                renderer
+                    .sync_scene(&scene)
+                    .await
+                    .map_err(simple_error_to_lua_error)
+            }
         });
 
         methods.add_method("fork", |_, this, material: Option<LuaMaterial>| {
-            let mut state = this
-                .state
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let mut scene_guard = scene
                 .write()
-                .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-
-            let node = state
-                .get_scene()
+                .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
+            let node = scene_guard
                 .get_node(this.node_id)
                 .ok_or_else(|| LuaError::RuntimeError("Node not found".to_string()))?;
             if let SceneNodeContent::Mesh(mesh_id, old_material) = node.get_content() {
                 let material_id = material.map(|item| item.get_id()).or(old_material);
-                let node_id = state
-                    .get_scene_mut()
+                let node_id = scene_guard
                     .create_mesh_node(mesh_id, material_id)
                     .map_err(simple_error_to_lua_error)?;
-                Ok(LuaMesh::new(node_id, Arc::clone(&this.state)))
+                Ok(LuaMesh::new(
+                    node_id,
+                    Arc::clone(&this.state),
+                    Arc::clone(&this.renderer),
+                ))
             } else {
                 Err(LuaError::RuntimeError("Node is not a mesh".to_string()))
             }

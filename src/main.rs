@@ -4,7 +4,7 @@ mod scripting;
 mod sdl;
 mod utils;
 
-use simple_error::{SimpleResult, simple_error};
+use simple_error::{SimpleError, SimpleResult, simple_error};
 
 /// Инициализация логгера
 pub fn init_logger() -> SimpleResult<()> {
@@ -210,15 +210,16 @@ fn main() -> SimpleResult<()> {
                             .map_err(|_| simple_error!("Application state lock poisoned"))?;
                         state_guard.set_viewport_size(width, height);
 
-                        if let Some(camera_id) = state_guard.get_active_camera()
-                            && let Some(camera) =
-                                state_guard.get_scene_mut().get_camera_mut(camera_id)
-                        {
-                            use graphics::{FieldOfViewKeepAxis, Viewport};
-                            let viewport = Viewport::try_new(width, height, None, None)?;
-                            camera
-                                .get_field_of_view_mut()
-                                .set_viewport(viewport, Some(FieldOfViewKeepAxis::KeepY))?;
+                        if let Some(camera_id) = state_guard.get_active_camera() {
+                            let mut scene_guard =
+                                state_guard.get_scene().write().map_err(SimpleError::from)?;
+                            if let Some(camera) = scene_guard.get_camera_mut(camera_id) {
+                                use graphics::{FieldOfViewKeepAxis, Viewport};
+                                let viewport = Viewport::try_new(width, height, None, None)?;
+                                camera
+                                    .get_field_of_view_mut()
+                                    .set_viewport(viewport, Some(FieldOfViewKeepAxis::KeepY))?;
+                            }
                         }
                     }
                 }
@@ -246,11 +247,12 @@ fn main() -> SimpleResult<()> {
             }
 
             // Пересчитываем мировые матрицы узлов перед отрисовкой
-            state_guard.get_scene_mut().update_world_matrices();
+            let mut scene_guard = state_guard.get_scene().write().map_err(SimpleError::from)?;
+            scene_guard.update_world_matrices();
 
             // 3. Постановка кадра в очередь OpenGL (если Luau уже создал активную камеру)
             if let Some(camera_id) = state_guard.get_active_camera() {
-                Some(renderer.render(state_guard.get_scene(), camera_id)?)
+                Some(renderer.render(&scene_guard, camera_id)?)
             } else {
                 None
             }

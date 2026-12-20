@@ -8,7 +8,7 @@ use super::super::log::DebugLogSeverity;
 use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::scene_cache::OpenGlSceneCache;
 use super::render_pass::{FramePacket, PassContext, RenderPass};
-use crate::graphics::{Material, NodeId, Scene};
+use crate::graphics::{Material, NodeId, Scene, SharedScene};
 use glam::Vec3;
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
@@ -175,7 +175,7 @@ impl RenderPipeline {
     }
 
     /// Синхронизировать новые и удалённые меши/текстуры сцены с GPU
-    pub async fn sync_scene(&self, scene: &Scene) -> SimpleResult<()> {
+    pub async fn sync_scene(&self, scene: &SharedScene) -> SimpleResult<()> {
         self.scene_cache.sync(scene).await
     }
 

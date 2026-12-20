@@ -2,6 +2,7 @@
 
 use super::lua_color::LuaColor;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
+use super::lua_errors::simple_error_to_lua_error;
 use super::lua_texture::LuaTexture;
 use crate::graphics::{Material, MaterialId};
 use crate::opengl::RenderPipeline;
@@ -9,6 +10,50 @@ use getset::CopyGetters;
 use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, Value};
 use palette::Srgba;
 use std::sync::Arc;
+
+/// Макрос, генерирующий метод для чтения свойства материала
+macro_rules! field_getter {
+    ($fields:expr, $name:literal, |$instance_get:ident| $get_expr:expr) => {
+        $fields.add_field_method_get($name, |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let $instance_get = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            Ok($get_expr)
+        });
+    };
+}
+
+/// Макрос, генерирующий метод для записи свойства материала
+macro_rules! field_setter {
+    ($fields:expr, $name:literal, |$instance:ident, $value:ident $(: $value_ty:ty)?| $set_expr:expr) => {
+        $fields.add_field_method_set($name, |_, this, $value $(: $value_ty)?| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let mut scene_guard = scene
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let $instance = scene_guard
+                .get_material_mut(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            $set_expr.map_err(simple_error_to_lua_error)
+        });
+    };
+}
 
 /// Обертка над материалом для Luau-скриптов
 #[derive(Clone, CopyGetters)]
@@ -20,6 +65,7 @@ pub struct LuaMaterial {
     #[getset(skip)]
     state: SharedLuaApplicationState,
     /// Ссылка на рендерер
+    #[getset(skip)]
     renderer: Arc<RenderPipeline>,
 }
 impl LuaMaterial {
@@ -73,11 +119,17 @@ impl LuaStaticMethods for LuaMaterial {
                     Material::default()
                 };
 
-                let mut app_state = state_for_new
+                let scene = {
+                    let app_state = state_for_new
+                        .read()
+                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+                    Arc::clone(app_state.get_scene())
+                };
+                let mut scene_guard = scene
                     .write()
-                    .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+                    .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
 
-                let material_id = app_state.get_scene_mut().register_material(material);
+                let material_id = scene_guard.register_material(material);
 
                 Ok(LuaMaterial::new(
                     material_id,
@@ -93,43 +145,30 @@ impl UserData for LuaMaterial {
     fn add_fields<F: mlua::prelude::LuaUserDataFields<Self>>(fields: &mut F) {
         // Пробрасываем свойства оригинального материала
 
-        fields.add_field_method_get("base_color", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene()
-                .get_material(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
-            Ok(LuaColor::from(material.base_color))
-        });
-        fields.add_field_method_set("base_color", |_, this, color: LuaColor| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene_mut()
-                .get_material_mut(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
-
+        field_getter!(fields, "base_color", |material| LuaColor::from(
+            material.base_color
+        ));
+        field_setter!(fields, "base_color", |material, color: LuaColor| {
             material.base_color = color.into();
-
             Ok(())
         });
 
         fields.add_field_method_get("diffuse_texture", |_, this| {
-            let state = this
-                .state
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
                 .read()
                 .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene()
+            let material = scene_guard
                 .get_material(this.id)
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
             if let Some(texture_id) = material.diffuse_texture {
-                return if state.get_scene().has_texture(texture_id) {
+                return if scene_guard.has_texture(texture_id) {
                     Ok(Some(LuaTexture::new(
                         texture_id,
                         Arc::clone(&this.state),
@@ -142,88 +181,34 @@ impl UserData for LuaMaterial {
                 return Ok(None); // На стороне Luau это будет родной для него "nil"
             }
         });
-        fields.add_field_method_set("diffuse_texture", |_, this, texture: Option<LuaTexture>| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene_mut()
-                .get_material_mut(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
-            material.diffuse_texture = texture.map(|t| t.get_id());
+        field_setter!(
+            fields,
+            "diffuse_texture",
+            |material, texture: Option<LuaTexture>| {
+                material.diffuse_texture = texture.map(|t| t.get_id());
+                Ok(())
+            }
+        );
 
-            Ok(())
-        });
-
-        fields.add_field_method_get("mirror", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene()
-                .get_material(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
-            Ok(material.mirror)
-        });
-        fields.add_field_method_set("mirror", |_, this, mirror: bool| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene_mut()
-                .get_material_mut(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+        field_getter!(fields, "mirror", |material| material.mirror);
+        field_setter!(fields, "mirror", |material, mirror| {
             material.mirror = mirror;
             Ok(())
         });
 
-        fields.add_field_method_get("mirror_multiplier", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene()
-                .get_material(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
-            Ok(material.mirror_multiplier)
-        });
-        fields.add_field_method_set("mirror_multiplier", |_, this, mirror_multiplier: f32| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene_mut()
-                .get_material_mut(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
-            material.mirror_multiplier = mirror_multiplier.clamp(0.0, 1.0);
-            Ok(())
-        });
+        field_getter!(fields, "mirror_multiplier", |material| material
+            .mirror_multiplier);
+        field_setter!(
+            fields,
+            "mirror_multiplier",
+            |material, mirror_multiplier: f32| {
+                material.mirror_multiplier = mirror_multiplier.clamp(0.0, 1.0);
+                Ok(())
+            }
+        );
 
-        fields.add_field_method_get("opacity", |_, this| {
-            let state = this
-                .state
-                .read()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene()
-                .get_material(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
-            Ok(material.opacity)
-        });
-        fields.add_field_method_set("opacity", |_, this, opacity: f32| {
-            let mut state = this
-                .state
-                .write()
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let material = state
-                .get_scene_mut()
-                .get_material_mut(this.id)
-                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+        field_getter!(fields, "opacity", |material| material.opacity);
+        field_setter!(fields, "opacity", |material, opacity: f32| {
             material.opacity = opacity.clamp(0.0, 1.0);
             Ok(())
         });

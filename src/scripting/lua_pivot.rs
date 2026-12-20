@@ -46,11 +46,17 @@ impl LuaStaticMethods for LuaPivot {
             subtable.set(
                 "new",
                 lua.create_function(move |_, ()| {
-                    let mut app_state = state
+                    let scene = {
+                        let app_state = state.read().map_err(|_| {
+                            LuaError::RuntimeError("State lock poisoned".to_string())
+                        })?;
+                        Arc::clone(app_state.get_scene())
+                    };
+                    let mut scene_guard = scene
                         .write()
-                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
+                        .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
 
-                    let node_id = app_state.get_scene_mut().create_pivot();
+                    let node_id = scene_guard.create_pivot();
 
                     Ok(Self::new(node_id, Arc::clone(&state)))
                 })?,
@@ -86,22 +92,29 @@ impl LuaStaticMethods for LuaPivot {
                             .map_err(LuaError::external)?
                             .map_err(simple_error_to_lua_error)?;
 
-                            // 3. Короткая блокировка: добавляем в сцену и ставим в очередь OpenGL
-                            let root_ids = {
-                                let mut app_state = state.write().map_err(|_| {
+                            // 3. Короткая блокировка: инстанцируем узлы/меши/текстуры в сцену
+                            let (root_ids, scene) = {
+                                let app_state = state.write().map_err(|_| {
                                     LuaError::RuntimeError("State lock poisoned".into())
                                 })?;
+                                let scene = Arc::clone(app_state.get_scene());
+
+                                let mut scene_guard = scene.write().map_err(|_| {
+                                    LuaError::RuntimeError("Scene lock poisoned".into())
+                                })?;
                                 let instantiated = prepared
-                                    .instantiate_into(app_state.get_scene_mut())
+                                    .instantiate_into(&mut scene_guard)
                                     .map_err(simple_error_to_lua_error)?;
 
-                                renderer
-                                    .sync_scene(app_state.get_scene())
-                                    .await
-                                    .map_err(simple_error_to_lua_error)?;
+                                drop(scene_guard);
+                                (instantiated.root_ids, scene)
+                            }; // <-- все блокировки сброшены до .await!
 
-                                instantiated.root_ids
-                            }; // <-- RwLockWriteGuard освобождён до .await
+                            // 4. Асинхронно загружаем все меши и текстуры модели в GPU
+                            renderer
+                                .sync_scene(&scene)
+                                .await
+                                .map_err(simple_error_to_lua_error)?;
 
                             // 5. Возвращаем в Luau уже полностью готовую модель на GPU
                             let roots = lua.create_table()?;

@@ -13,12 +13,17 @@ use std::sync::Arc;
 macro_rules! field_getter {
     ($fields:expr, $name:literal, |$instance_get:ident| $get_expr:expr) => {
         $fields.add_field_method_get($name, |_, this| {
-            let state = this
-                .state
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
                 .read()
                 .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            let $instance_get = state
-                .get_scene()
+            let $instance_get = scene_guard
                 .get_cubemap(this.id)
                 .ok_or_else(|| LuaError::RuntimeError(String::from("Cubemap not found")))?;
             Ok($get_expr)
@@ -85,10 +90,24 @@ impl LuaStaticMethods for LuaCubemap {
                     .await
                     .map_err(simple_error_to_lua_error)?;
 
-                    let mut app_state = state
-                        .write()
-                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-                    let id = app_state.get_scene_mut().register_cubemap(cubemap);
+                    let (id, scene) = {
+                        let app_state = state.read().map_err(|_| {
+                            LuaError::RuntimeError("State lock poisoned".to_string())
+                        })?;
+                        let scene = Arc::clone(app_state.get_scene());
+
+                        let mut scene_guard = scene.write().map_err(|_| {
+                            LuaError::RuntimeError("Scene lock poisoned".to_string())
+                        })?;
+                        let id = scene_guard.register_cubemap(cubemap);
+                        drop(scene_guard);
+                        (id, scene)
+                    };
+
+                    renderer
+                        .sync_scene(&scene)
+                        .await
+                        .map_err(simple_error_to_lua_error)?;
 
                     Ok(LuaCubemap::new(
                         id,

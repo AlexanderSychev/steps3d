@@ -3,11 +3,13 @@ use super::buffer_object::{
 };
 use super::queue::RenderQueueCommandProducer;
 use super::texture::{CubemapTexture, RegularTexture};
-use crate::graphics::{CubemapId, MeshId, MeshUsageHint, Picture, Revision, Scene, TextureId};
+use crate::graphics::{
+    CubemapId, MeshId, MeshUsageHint, Picture, Revision, SharedScene, TextureId,
+};
 use futures::future::try_join_all;
 use palette::Srgba;
 use simple_error::{SimpleError, SimpleResult, simple_error};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::{
     sync::{RwLock, RwLockReadGuard, TryLockError},
     try_join,
@@ -109,66 +111,87 @@ impl OpenGlSceneCache {
     }
 
     /// Синхронизировать все меши и текстуры сцены с GPU
-    pub async fn sync(&self, scene: &Scene) -> SimpleResult<()> {
+    pub async fn sync(&self, scene: &SharedScene) -> SimpleResult<()> {
         // Этап 1: Собираем только новые или изменившиеся объекты сцены
+        let (
+            meshes_to_create,
+            meshes_to_update,
+            textures_to_create,
+            textures_to_update,
+            cubemaps_to_create,
+            cubemaps_to_update,
+        ) = {
+            let scene_guard = scene
+                .read()
+                .map_err(|_| simple_error!("Scene lock poisoned"))?;
 
-        // Собираем полигональные сетки для загрузки
-        let (mut meshes_to_create, mut meshes_to_update) = (Vec::new(), Vec::new());
-        {
-            let mut meshes = self.meshes.write().await;
-            for (id, cpu_object) in scene.iter_meshes() {
-                let current_rev = cpu_object.get_revision();
-                match meshes.get(&id) {
-                    Some(entry) if entry.uploaded_revision == current_rev => {}
-                    Some(_) => {
-                        if let Some(entry) = meshes.remove(&id) {
-                            meshes_to_update.push((id, cpu_object, entry));
+            // Собираем полигональные сетки для загрузки
+            let (mut meshes_to_create, mut meshes_to_update) = (Vec::new(), Vec::new());
+            {
+                let mut meshes = self.meshes.write().await;
+                for (id, cpu_object) in scene_guard.iter_meshes() {
+                    let current_rev = cpu_object.get_revision();
+                    match meshes.get(&id) {
+                        Some(entry) if entry.uploaded_revision == current_rev => {}
+                        Some(_) => {
+                            if let Some(entry) = meshes.remove(&id) {
+                                meshes_to_update.push((id, Arc::clone(cpu_object), entry));
+                            }
                         }
+                        None => meshes_to_create.push((id, Arc::clone(cpu_object))),
                     }
-                    None => meshes_to_create.push((id, cpu_object)),
                 }
+                // Сразу удаляем меши, которых больше нет в сцене
+                meshes.retain(|id, _| scene_guard.get_mesh(*id).is_some());
             }
-            // Сразу удаляем меши, которых больше нет в сцене
-            meshes.retain(|id, _| scene.get_mesh(*id).is_some());
-        }
 
-        // Собираем обычные текстуры для загрузки
-        let (mut textures_to_create, mut textures_to_update) = (Vec::new(), Vec::new());
-        {
-            let mut textures = self.textures.write().await;
-            for (id, cpu_object) in scene.iter_textures() {
-                let current_rev = cpu_object.get_revision();
-                match textures.get(&id) {
-                    Some(entry) if entry.uploaded_revision == current_rev => {}
-                    Some(_) => {
-                        if let Some(entry) = textures.remove(&id) {
-                            textures_to_update.push((id, cpu_object, entry));
+            // Собираем обычные текстуры для загрузки
+            let (mut textures_to_create, mut textures_to_update) = (Vec::new(), Vec::new());
+            {
+                let mut textures = self.textures.write().await;
+                for (id, cpu_object) in scene_guard.iter_textures() {
+                    let current_rev = cpu_object.get_revision();
+                    match textures.get(&id) {
+                        Some(entry) if entry.uploaded_revision == current_rev => {}
+                        Some(_) => {
+                            if let Some(entry) = textures.remove(&id) {
+                                textures_to_update.push((id, Arc::clone(cpu_object), entry));
+                            }
                         }
+                        None => textures_to_create.push((id, Arc::clone(cpu_object))),
                     }
-                    None => textures_to_create.push((id, cpu_object)),
                 }
+                textures.retain(|id, _| scene_guard.get_texture(*id).is_some());
             }
-            textures.retain(|id, _| scene.get_texture(*id).is_some());
-        }
 
-        // Собираем кубические текстуры для загрузки
-        let (mut cubemaps_to_create, mut cubemaps_to_update) = (Vec::new(), Vec::new());
-        {
-            let mut cubemaps = self.cubemaps.write().await;
-            for (id, cpu_object) in scene.iter_cubemaps() {
-                let current_rev = cpu_object.get_revision();
-                match cubemaps.get(&id) {
-                    Some(entry) if entry.uploaded_revision == current_rev => {}
-                    Some(_) => {
-                        if let Some(entry) = cubemaps.remove(&id) {
-                            cubemaps_to_update.push((id, cpu_object, entry));
+            // Собираем кубические текстуры для загрузки
+            let (mut cubemaps_to_create, mut cubemaps_to_update) = (Vec::new(), Vec::new());
+            {
+                let mut cubemaps = self.cubemaps.write().await;
+                for (id, cpu_object) in scene_guard.iter_cubemaps() {
+                    let current_rev = cpu_object.get_revision();
+                    match cubemaps.get(&id) {
+                        Some(entry) if entry.uploaded_revision == current_rev => {}
+                        Some(_) => {
+                            if let Some(entry) = cubemaps.remove(&id) {
+                                cubemaps_to_update.push((id, Arc::clone(cpu_object), entry));
+                            }
                         }
+                        None => cubemaps_to_create.push((id, Arc::clone(cpu_object))),
                     }
-                    None => cubemaps_to_create.push((id, cpu_object)),
                 }
+                cubemaps.retain(|id, _| scene_guard.get_cubemap(*id).is_some());
             }
-            cubemaps.retain(|id, _| scene.get_cubemap(*id).is_some());
-        }
+
+            (
+                meshes_to_create,
+                meshes_to_update,
+                textures_to_create,
+                textures_to_update,
+                cubemaps_to_create,
+                cubemaps_to_update,
+            )
+        };
 
         // Сразу "уходим", если синхронизировать нечего
         if meshes_to_create.is_empty()
@@ -192,7 +215,7 @@ impl OpenGlSceneCache {
             );
             async move {
                 let opengl_object =
-                    OpenGlMesh::try_new_async(render_producer, cpu_object, Some(usage), None)
+                    OpenGlMesh::try_new_async(render_producer, &cpu_object, Some(usage), None)
                         .await?;
                 Ok::<_, SimpleError>((
                     id,
@@ -204,7 +227,7 @@ impl OpenGlSceneCache {
             meshes_to_update
                 .into_iter()
                 .map(|(id, cpu_mesh, mut entry)| async move {
-                    entry.opengl_object.refresh(cpu_mesh).await?;
+                    entry.opengl_object.refresh(&cpu_mesh).await?;
                     entry.uploaded_revision = cpu_mesh.get_revision();
                     Ok::<_, SimpleError>((id, entry))
                 });
@@ -214,7 +237,7 @@ impl OpenGlSceneCache {
             let render_producer = self.render_producer.clone();
             async move {
                 let opengl_object =
-                    RegularTexture::try_from_mip_mapped_async(render_producer, cpu_object, None)
+                    RegularTexture::try_from_mip_mapped_async(render_producer, &cpu_object, None)
                         .await?;
                 Ok::<_, SimpleError>((
                     id,
@@ -226,7 +249,7 @@ impl OpenGlSceneCache {
             textures_to_update
                 .into_iter()
                 .map(|(id, cpu_object, mut entry)| async move {
-                    entry.opengl_object.refresh(cpu_object).await?;
+                    entry.opengl_object.refresh(&cpu_object).await?;
                     entry.uploaded_revision = cpu_object.get_revision();
                     Ok::<_, SimpleError>((id, entry))
                 });
@@ -236,7 +259,7 @@ impl OpenGlSceneCache {
             let render_producer = self.render_producer.clone();
             async move {
                 let opengl_object =
-                    CubemapTexture::try_new_async(render_producer, cpu_object).await?;
+                    CubemapTexture::try_new_async(render_producer, &cpu_object).await?;
                 Ok::<_, SimpleError>((
                     id,
                     CacheEntry::new(opengl_object, cpu_object.get_revision()),
@@ -247,7 +270,7 @@ impl OpenGlSceneCache {
             cubemaps_to_update
                 .into_iter()
                 .map(|(id, cpu_object, mut entry)| async move {
-                    entry.opengl_object.refresh(cpu_object).await?;
+                    entry.opengl_object.refresh(&cpu_object).await?;
                     entry.uploaded_revision = cpu_object.get_revision();
                     Ok::<_, SimpleError>((id, entry))
                 });
