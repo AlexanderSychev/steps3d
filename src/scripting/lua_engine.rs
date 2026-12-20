@@ -27,9 +27,11 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use tokio::runtime::Builder;
-use tokio::sync::watch;
-use tokio::task::LocalSet;
+use tokio::{
+    runtime::Builder,
+    sync::{oneshot, watch},
+    task::LocalSet,
+};
 
 const MAX_SCRIPT_WAIT_SECONDS: f64 = 60.0;
 
@@ -159,14 +161,22 @@ impl Drop for ScriptEngineHandle {
 }
 
 /// Запустить фоновый поток со скриптовым движком Luau и рантаймом Tokio
-pub fn spawn_script_engine(
+pub fn spawn_script_engine<F, Fut>(
     state: SharedLuaApplicationState,
-    renderer: Arc<RenderPipeline>,
+    build_renderer: F,
     script_source: String,
     frame_tx: watch::Sender<f64>,
-) -> SimpleResult<ScriptEngineHandle> {
+) -> SimpleResult<(
+    ScriptEngineHandle,
+    oneshot::Receiver<SimpleResult<Arc<RenderPipeline>>>,
+)>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = SimpleResult<Arc<RenderPipeline>>>,
+{
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (exit_tx, exit_rx) = mpsc::channel();
+    let (renderer_tx, renderer_rx) = oneshot::channel();
     let cancel_requested = Arc::new(AtomicBool::new(false));
     let worker_cancel_requested = Arc::clone(&cancel_requested);
 
@@ -176,17 +186,32 @@ pub fn spawn_script_engine(
             let exit = match Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => {
                     let local = LocalSet::new();
-                    let result = local.block_on(
-                        &rt,
+                    let cancel_for_async = Arc::clone(&worker_cancel_requested);
+                    let result = local.block_on(&rt, async move {
+                        // 1. Асинхронно собираем RenderPipeline и проходы
+                        let renderer = match build_renderer().await {
+                            Ok(renderer) => {
+                                let _ = renderer_tx.send(Ok(Arc::clone(&renderer)));
+                                renderer
+                            }
+                            Err(err) => {
+                                let msg = err.to_string();
+                                let _ = renderer_tx.send(Err(simple_error!("{msg}")));
+                                return Err(mlua::Error::RuntimeError(msg));
+                            }
+                        };
+
+                        // 2. Запускаем Luau VM с уже на 100% готовым рендерером
                         run_luau_vm(
                             state,
                             renderer,
                             &script_source,
-                            Arc::clone(&worker_cancel_requested),
+                            Arc::clone(&cancel_for_async),
                             frame_tx,
                             shutdown_rx,
-                        ),
-                    );
+                        )
+                        .await
+                    });
                     match result {
                         Ok(()) if worker_cancel_requested.load(Ordering::Acquire) => {
                             ScriptExit::Stopped
@@ -205,12 +230,15 @@ pub fn spawn_script_engine(
         })
         .map_err(|err| simple_error!("Failed to spawn script thread: {err}"))?;
 
-    Ok(ScriptEngineHandle {
-        shutdown_tx,
-        cancel_requested,
-        exit_rx,
-        join_handle: Some(join_handle),
-    })
+    Ok((
+        ScriptEngineHandle {
+            shutdown_tx,
+            cancel_requested,
+            exit_rx,
+            join_handle: Some(join_handle),
+        },
+        renderer_rx,
+    ))
 }
 
 fn install_luau_shutdown_interrupt(

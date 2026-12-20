@@ -1,8 +1,7 @@
 use super::buffer_object::{
     BufferDataUsage, BufferDataUsageStrategy, BufferDataUsageType, OpenGlMesh,
 };
-use super::context::OpenGlContext;
-use super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
+use super::queue::RenderQueueCommandProducer;
 use super::texture::{CubemapTexture, RegularTexture};
 use crate::graphics::{CubemapId, MeshId, MeshUsageHint, Picture, Revision, Scene, TextureId};
 use futures::future::try_join_all;

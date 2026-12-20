@@ -154,11 +154,6 @@ impl RenderQueueCommandProducer {
         self.context_id
     }
 
-    /// Отправить пустую команду-заглушку
-    pub fn stub(&self) -> RenderTaskHandle<SimpleResult<()>> {
-        self.publish(|_: &mut OpenGlContext| Ok(()))
-    }
-
     /// Отправить команду в очередь. Возвращает хендл, который можно опрашивать или ожидать через `.await`.
     pub fn publish<C>(&self, command: C) -> RenderTaskHandle<C::Output>
     where

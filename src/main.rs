@@ -83,23 +83,6 @@ fn main() -> SimpleResult<()> {
             &[vertex, fragment],
         )?)
     };
-    let planar_reflection_pass = opengl::PlanarReflectionPass::try_new(
-        context.render_command_producer(),
-        WIDTH,
-        HEIGHT,
-        Arc::clone(&main_shader_program),
-        Arc::clone(&mirror_shader_program),
-    )?;
-
-    // Создаем рендерер
-    let renderer = Arc::new(opengl::RenderPipeline::try_new(
-        context.render_command_producer(),
-        WIDTH,
-        HEIGHT,
-        background_color,
-    )?);
-    renderer.add_pass(Box::new(opaque_geometry_pass));
-    renderer.add_pass(Box::new(planar_reflection_pass));
     context.consume_commands()?;
 
     // 1. Создаём канал синхронизации кадров (хранит последнее dt в секундах)
@@ -108,12 +91,57 @@ fn main() -> SimpleResult<()> {
     // Запуск фонового скриптового движка Luau + Tokio
     let script_source = std::fs::read_to_string("./resources/scripts/main.luau")
         .map_err(|err| simple_error!("Failed to load main.luau: {err}"))?;
-    let script_worker = scripting::spawn_script_engine(
+
+    let render_producer = context.render_command_producer();
+    let main_shader_for_init = Arc::clone(&main_shader_program);
+    let mirror_shader_for_init = Arc::clone(&mirror_shader_program);
+
+    let (script_worker, mut renderer_rx) = scripting::spawn_script_engine(
         Arc::clone(&app_state),
-        Arc::clone(&renderer),
+        move || async move {
+            let renderer = Arc::new(
+                opengl::RenderPipeline::try_new(
+                    render_producer.clone(),
+                    WIDTH,
+                    HEIGHT,
+                    background_color,
+                )
+                .await?,
+            );
+
+            let planar_reflection_pass = opengl::PlanarReflectionPass::try_new(
+                render_producer,
+                WIDTH,
+                HEIGHT,
+                main_shader_for_init,
+                mirror_shader_for_init,
+            )
+            .await?;
+
+            renderer.add_pass(Box::new(opaque_geometry_pass)).await?;
+            renderer.add_pass(Box::new(planar_reflection_pass)).await?;
+
+            Ok(renderer)
+        },
         script_source,
         frame_tx.clone(),
     )?;
+
+    // Главный поток обслуживает очередь OpenGL, пока воркер ждёт инициализацию GPU
+    let renderer = loop {
+        context.consume_commands()?;
+        match renderer_rx.try_recv() {
+            Ok(result) => break result?,
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                std::thread::yield_now();
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                return Err(simple_error!(
+                    "Script worker terminated before initializing renderer"
+                ));
+            }
+        }
+    };
 
     const TARGET_FRAME_TIME: Duration = Duration::from_nanos(16_666_667);
     let mut event_pump = window.event_pump()?;

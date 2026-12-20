@@ -320,18 +320,6 @@ pub(super) fn create_utils_table(
                 .spawn(func, Arc::clone(&cancel_children))
         })?,
     )?;
-    utils.set(
-        "await_gpu_ready",
-        lua.create_async_function(move |_, ()| {
-            let renderer = await_gpu_ready_renderer.clone();
-            async move {
-                renderer
-                    .wait_core_initialized()
-                    .await
-                    .map_err(simple_error_to_lua_error)
-            }
-        })?,
-    )?;
     utils.set("Logger", create_logger(&lua)?)?;
     utils.set("RingCounter", LuaRingCounter::create_static_methods(&lua)?)?;
     utils.set(

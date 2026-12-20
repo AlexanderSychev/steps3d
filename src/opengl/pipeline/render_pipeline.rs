@@ -5,10 +5,10 @@ use super::super::context::OpenGlContext;
 use super::super::faces::{CullFaceMode, FrontFaceDirection};
 use super::super::frame_buffer::{FrameBuffer, FrameBufferType};
 use super::super::log::DebugLogSeverity;
-use super::super::queue::{GpuInitStatus, RenderQueueCommandProducer, RenderTaskHandle};
+use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::scene_cache::OpenGlSceneCache;
 use super::render_pass::{FramePacket, PassContext, RenderPass};
-use crate::graphics::{Material, MeshId, NodeId, Scene, TextureId};
+use crate::graphics::{Material, NodeId, Scene};
 use glam::Vec3;
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
@@ -31,19 +31,6 @@ fn clear_main_target(context: &mut OpenGlContext) -> SimpleResult<()> {
         context,
         Some(&[FrameBufferType::ColorBuffer, FrameBufferType::DepthBuffer]),
     )
-}
-
-/// Добавить имя прохода к сообщениям об ошибках инициализации
-fn prefix_init_status(status: GpuInitStatus, source: &str) -> GpuInitStatus {
-    match status {
-        GpuInitStatus::Failed(messages) => GpuInitStatus::Failed(
-            messages
-                .into_iter()
-                .map(|message| format!("{}: {}", source, message))
-                .collect(),
-        ),
-        other => other,
-    }
 }
 
 /// Настройки рендеринга
@@ -172,7 +159,7 @@ impl RenderPipeline {
     ///
     /// Проход встаёт на своё место согласно `RenderPass::stage` и `RenderPass::priority`.
     /// Порядок добавления и выполнения задаётся очередью render-потока.
-    pub fn add_pass(&self, pass: Box<dyn RenderPass>) -> RenderTaskHandle<SimpleResult<()>> {
+    pub async fn add_pass(&self, pass: Box<dyn RenderPass>) -> SimpleResult<()> {
         let passes = Arc::clone(&self.passes);
 
         self.render_producer
@@ -184,16 +171,7 @@ impl RenderPipeline {
                 sort_passes(&mut passes);
                 Ok(())
             })
-    }
-
-    /// Асинхронно дождаться готовности обязательных ресурсов конвейера.
-    ///
-    /// Учитывает ресурсы конвейера и проходов, уже добавленных к моменту вызова.
-    /// Хэндл, возвращённый `add_pass`, нужно дождаться до вызова этого метода,
-    /// чтобы новый проход попал в проверяемый список.
-    #[deprecated]
-    pub async fn wait_core_initialized(&self) -> SimpleResult<()> {
-        Ok(())
+            .await?
     }
 
     /// Синхронизировать новые и удалённые меши/текстуры сцены с GPU
@@ -263,8 +241,7 @@ impl RenderPipeline {
 
     /// Поставить в очередь полную отрисовку кадра сцены.
     ///
-    /// Сцена синхронизируется с GPU сразу, а снимок кадра и сами проходы выполняются
-    /// в render-потоке согласно их стадиям.
+    /// Снимок кадра и сами проходы выполняются в render-потоке согласно их стадиям.
     pub fn render(
         &self,
         scene: &Scene,
