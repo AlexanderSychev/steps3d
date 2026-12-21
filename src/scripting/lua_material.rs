@@ -95,18 +95,33 @@ impl LuaStaticMethods for LuaMaterial {
             "new",
             lua.create_function(move |_, maybe_params: Option<Table>| {
                 let material = if let Some(params) = maybe_params {
-                    // Берем значения из таблицы
+                    // Базовый цвет
                     let maybe_base_color = params.get::<Option<LuaColor>>("base_color")?;
+
+                    // Обычная текстура
                     let maybe_diffuse_texture =
                         params.get::<Option<LuaTexture>>("diffuse_texture")?;
+
+                    // Технические текстуры
+                    let maybe_ambient_map = params.get::<Option<LuaTexture>>("ambient_map")?;
+                    let maybe_displacement_map =
+                        params.get::<Option<LuaTexture>>("displacement_map")?;
+                    let maybe_normal_map = params.get::<Option<LuaTexture>>("normal_map")?;
+                    let maybe_specular_map = params.get::<Option<LuaTexture>>("specular_map")?;
+
+                    // Кубическаея карта с опциями
                     let maybe_cubemap = params.get::<Option<LuaCubemap>>("cubemap")?;
-                    let maybe_mirror = params.get::<Option<bool>>("mirror")?;
-                    let maybe_mirror_multiplier = params.get::<Option<f32>>("mirror_multiplier")?;
                     let maybe_reflection_strength =
                         params.get::<Option<f32>>("reflection_strength")?;
                     let maybe_reflection_tint =
                         params.get::<Option<LuaColor>>("reflection_tint")?;
+
+                    // Настройки отражающей поверхности
+                    let maybe_mirror = params.get::<Option<bool>>("mirror")?;
+                    let maybe_mirror_multiplier = params.get::<Option<f32>>("mirror_multiplier")?;
                     let maybe_opacity = params.get::<Option<f32>>("opacity")?;
+
+                    // Настройки освещения поверхности
                     let maybe_specular_color = params.get::<Option<LuaColor>>("specular_color")?;
                     let maybe_specular_strength = params.get::<Option<f32>>("specular_strength")?;
                     let maybe_shininess = params.get::<Option<f32>>("shininess")?;
@@ -120,6 +135,10 @@ impl LuaStaticMethods for LuaMaterial {
                             .map(|color| Srgba::<u8>::from(color))
                             .unwrap_or(Srgba::new(255, 255, 255, 255)),
                         diffuse_texture: maybe_diffuse_texture.map(|texture| texture.get_id()),
+                        ambient_map: maybe_ambient_map.map(|texture| texture.get_id()),
+                        displacement_map: maybe_displacement_map.map(|texture| texture.get_id()),
+                        normal_map: maybe_normal_map.map(|texture| texture.get_id()),
+                        specular_map: maybe_specular_map.map(|texture| texture.get_id()),
                         cubemap: maybe_cubemap.map(|cubemap| cubemap.get_id()),
                         reflection_strength: maybe_reflection_strength
                             .map(|value| value.clamp(0.0, 1.0))

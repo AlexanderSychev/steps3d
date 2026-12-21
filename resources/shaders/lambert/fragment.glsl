@@ -1,40 +1,40 @@
-// Диффузное освещение Ламберта и блики Блинна—Фонга: фрагментный шейдер
-
 #version 330 core
 
-// Максимальное число источников света
 const int MAX_LIGHTS = 16;
 
-// Типы источников
-const int LIGHT_DIRECTIONAL = 0; // Удаленный и направленный источник света
-const int LIGHT_POINT       = 1; // Точечный источник света
-const int LIGHT_SPOT        = 2; // Прожектор
+const int LIGHT_DIRECTIONAL = 0;
+const int LIGHT_POINT       = 1;
+const int LIGHT_SPOT        = 2;
 
 struct Light {
-  int type;        // 0 = Directional, 1 = Point, 2 = Spot
-  vec3 position;   // Мировая позиция (для Point и Spot)
-  vec3 direction;  // Направление ЛУЧА света в мире (для Directional и Spot)
-  vec3 color;      // Линейный RGB * intensity
-  float range;     // Радиус затухания (для Point и Spot)
-  float inner_cos; // cos(inner_angle * 0.5) для Spot
-  float outer_cos; // cos(outer_angle * 0.5) для Spot
+  int type;
+  vec3 position;
+  vec3 direction;
+  vec3 color;
+  float range;
+  float inner_cos;
+  float outer_cos;
 };
 
-in vec3 frag_world_pos;  // Мировая позиция вершины
-in vec2 frag_tex_coords; // Текстурные координаты
-in vec3 frag_normal;     // Нормаль в мировых координатах
-in vec3 frag_view_dir;   //
+in vec3 frag_world_pos;
+in vec2 frag_tex_coords;
+in mat3 frag_tbn;
+in vec3 frag_view_dir;
 
-uniform sampler2D diffuse_texture; // Текстура
-uniform vec4 object_color;         // Цвет объекта
-uniform vec3 ambient_color;        // Цвет фонового освещения
-uniform bool use_cubemap;          // Использовать кубическую текстуру
-uniform samplerCube cubemap;       // Кубическая текстура
-uniform float reflection_strength; // Сила отражения в диапазоне [0, 1]
-uniform vec4 reflection_tint;      // Тонировка отражения
-uniform vec4 specular_color;       // Линейный RGB цвет блика
-uniform float specular_strength;   // Множитель яркости блика
-uniform float shininess;           // Показатель степени блика (>= 1.0)
+uniform sampler2D diffuse_texture; // Базовый цвет (sRGB)
+uniform sampler2D normal_map;      // Карта нормалей (Linear)
+uniform sampler2D specular_map;    // Карта бликов (Linear)
+uniform sampler2D ambient_map;     // Карта фонового затенения AO (Linear)
+
+uniform vec4 object_color;
+uniform vec3 ambient_color;
+uniform bool use_cubemap;
+uniform samplerCube cubemap;
+uniform float reflection_strength;
+uniform vec4 reflection_tint;
+uniform vec4 specular_color;
+uniform float specular_strength;
+uniform float shininess;
 
 uniform int lights_count;
 uniform Light lights[MAX_LIGHTS];
@@ -46,7 +46,8 @@ vec3 evaluate_light(
   vec3 normal,
   vec3 world_pos,
   vec3 view_dir,
-  vec3 albedo
+  vec3 albedo,
+  float spec_mask
 ) {
   vec3 to_light;
   float attenuation = 1.0;
@@ -77,48 +78,54 @@ vec3 evaluate_light(
   float diff = max(dot(normal, to_light), 0.0);
   vec3 diffuse = diff * albedo;
 
-  // Блик Блинна—Фонга: степень от скалярного произведения нормали и полувектора.
+  // Блик Блинна—Фонга с учётом карты бликов
   vec3 specular = vec3(0.0);
-  if (diff > 0.0 && specular_strength > 0.0) {
+  float effective_spec = specular_strength * spec_mask;
+  if (diff > 0.0 && effective_spec > 0.0) {
     vec3 half_dir = normalize(to_light + view_dir);
     float spec_angle = max(dot(normal, half_dir), 0.0);
     float spec = pow(spec_angle, max(shininess, 1.0));
-    specular = spec * specular_strength * specular_color.rgb;
+    specular = spec * effective_spec * specular_color.rgb;
   }
 
   return (diffuse + specular) * light.color * attenuation;
 }
 
 void main() {
-  vec3 normal = normalize(frag_normal);
-  vec3 view_dir = normalize(frag_view_dir); // Обязательно нормализуем после интерполяции
+  // 1. Нормаль из карты нормалей (из касательного пространства в мировое)
+  vec3 tangent_normal = texture(normal_map, frag_tex_coords).xyz * 2.0 - 1.0;
+  // Примечание: если рельеф выглядит «вдавленным» (DirectX-формат карты нормалей), раскомментируйте строку ниже:
+  // tangent_normal.y = -tangent_normal.y;
+  vec3 normal = normalize(frag_tbn * tangent_normal);
 
-  // 1. Базовый цвет поверхности (альбедо)
+  vec3 view_dir = normalize(frag_view_dir);
+
+  // 2. Сэмплируем текстуры материала
   vec4 tex_sample = texture(diffuse_texture, frag_tex_coords);
   vec3 albedo = tex_sample.rgb * object_color.rgb;
+  float ao = texture(ambient_map, frag_tex_coords).r;
+  float spec_mask = texture(specular_map, frag_tex_coords).r;
 
-  // 2. Прямое освещение (диффузная модель Ламберта + блики Блинна—Фонга) и фоновый свет
-  vec3 lit_color = ambient_color * albedo;
+  // 3. Прямое освещение (Ламберт + Блинн—Фонг) и фоновый свет с учётом AO
+  vec3 lit_color = ambient_color * albedo * ao;
   int count = clamp(lights_count, 0, MAX_LIGHTS);
   for (int i = 0; i < count; ++i) {
-    lit_color += evaluate_light(lights[i], normal, frag_world_pos, view_dir, albedo);
+    lit_color += evaluate_light(lights[i], normal, frag_world_pos, view_dir, albedo, spec_mask);
   }
 
   vec3 final_linear_color = lit_color;
 
-  // 3. Зеркальное отражение окружения
+  // 4. Зеркальное отражение окружения (уже с рельефной нормалью!)
   if (use_cubemap) {
-    // Вектор от камеры к фрагменту: -view_dir
     vec3 reflect_dir = reflect(-view_dir, normal);
     vec3 env_color = texture(cubemap, reflect_dir).rgb;
 
-    // Отражение — отдельный слой: его оттенок и сила не зависят от albedo.
     vec3 reflection = env_color * reflection_tint.rgb;
     float reflection_weight = clamp(reflection_strength, 0.0, 1.0);
     final_linear_color = mix(lit_color, reflection, reflection_weight);
   }
 
-  // 4. Линейное пространство -> sRGB
+  // 5. Линейное пространство -> sRGB
   vec3 srgb = pow(max(final_linear_color, vec3(0.0)), vec3(1.0 / 2.2));
   out_color = vec4(srgb, tex_sample.a * object_color.a);
 }

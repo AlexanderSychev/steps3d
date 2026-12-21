@@ -5,6 +5,8 @@
 layout (location = 0) in vec3 in_position;
 layout (location = 1) in vec2 in_tex_coords;
 layout (location = 2) in vec3 in_normal;
+layout (location = 3) in vec3 in_tangent;
+layout (location = 4) in vec3 in_binormal;
 
 uniform mat4 model;                 // Модель
 uniform mat4 model_view_projection; // Модель-Вид-Проекция
@@ -15,14 +17,19 @@ uniform vec3 camera_position;       // Позиция камеры в миров
 
 out vec3 frag_world_pos;  // Мировая позиция вершины
 out vec2 frag_tex_coords; // Текстурные координаты
-out vec3 frag_normal;     // Нормаль в мировых координатах
+out mat3 frag_tbn;        // Матрица перехода из касательного пространства (TBN) в мировое
 out vec3 frag_view_dir;   // Направление на камеру
 
 void main() {
   vec4 world_pos = model * vec4(in_position, 1.0);
   frag_world_pos = world_pos.xyz;
   frag_tex_coords = in_tex_coords;
-  frag_normal = normalize(normal_matrix * in_normal);
+
+  vec3 T = normalize(normal_matrix * in_tangent);
+  vec3 B = normalize(normal_matrix * in_binormal);
+  vec3 N = normalize(normal_matrix * in_normal);
+  frag_tbn = mat3(T, B, N);
+
   frag_view_dir = normalize(camera_position - world_pos.xyz);
 
   gl_ClipDistance[0] = use_clip_plane

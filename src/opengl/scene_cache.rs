@@ -2,7 +2,7 @@ use super::buffer_object::{
     BufferDataUsage, BufferDataUsageStrategy, BufferDataUsageType, OpenGlMesh,
 };
 use super::queue::RenderQueueCommandProducer;
-use super::texture::{CubemapTexture, RegularTexture};
+use super::texture::{CubemapTexture, RegularTexture, TextureColorSpace};
 use crate::graphics::{
     CubemapId, MeshId, MeshUsageHint, Picture, Revision, SharedScene, TextureId,
 };
@@ -55,6 +55,8 @@ pub struct OpenGlSceneCacheReadGuard<'a> {
     cubemaps: RwLockReadGuard<'a, BTreeMap<CubemapId, CacheEntry<CubemapTexture>>>,
     /// Текстура по-умолчанию
     fallback_white_texture: &'a RegularTexture,
+    /// Нормаль по-умолчанию
+    fallback_normal: &'a RegularTexture,
 }
 
 impl<'a> OpenGlSceneCacheReadGuard<'a> {
@@ -67,6 +69,12 @@ impl<'a> OpenGlSceneCacheReadGuard<'a> {
     pub fn get_texture_or_fallback(&self, id: Option<TextureId>) -> &RegularTexture {
         id.and_then(|tex_id| self.textures.get(&tex_id).map(|entry| &entry.opengl_object))
             .unwrap_or(self.fallback_white_texture)
+    }
+
+    /// Получить карту нормалей по дескриптору из сцены, либо плоскую нормаль (0, 0, 1) по умолчанию
+    pub fn get_normal_or_fallback(&self, id: Option<TextureId>) -> &RegularTexture {
+        id.and_then(|tex_id| self.textures.get(&tex_id).map(|entry| &entry.opengl_object))
+            .unwrap_or(self.fallback_normal)
     }
 
     /// Получить OpenGL-кубическую текстуру по дескриптору кубической текстуры из сцены
@@ -91,26 +99,37 @@ pub struct OpenGlSceneCache {
     cubemaps: RwLock<BTreeMap<CubemapId, CacheEntry<CubemapTexture>>>,
     /// Текстура по-умолчанию (белый пиксель)
     fallback_white_texture: RegularTexture,
+    /// Нормаль по-умолчанию
+    fallback_normal: RegularTexture,
 }
 impl OpenGlSceneCache {
     /// Создать кэш
     pub async fn try_new(
         render_producer: RenderQueueCommandProducer,
     ) -> SimpleResult<OpenGlSceneCache> {
-        let white_pixel: Picture = Picture::try_new(1, 1, Some(Srgba::new(255, 255, 255, 255)))?;
         let fallback_white_texture = RegularTexture::try_from_picture_async(
             render_producer.clone(),
-            &white_pixel,
+            &Picture::try_new(1, 1, Some(Srgba::new(255, 255, 255, 255)))?,
             None,
             None,
         )
         .await?;
+
+        let fallback_normal = RegularTexture::try_from_picture_async(
+            render_producer.clone(),
+            &Picture::try_new(1, 1, Some(Srgba::new(128, 128, 255, 255)))?,
+            Some(TextureColorSpace::Linear),
+            None,
+        )
+        .await?;
+
         Ok(Self {
             render_producer,
             meshes: RwLock::new(BTreeMap::new()),
             textures: RwLock::new(BTreeMap::new()),
             cubemaps: RwLock::new(BTreeMap::new()),
             fallback_white_texture,
+            fallback_normal,
         })
     }
 
@@ -332,6 +351,7 @@ impl OpenGlSceneCache {
                 .try_read()
                 .map_err(try_lock_error_to_simple_error)?,
             fallback_white_texture: &self.fallback_white_texture,
+            fallback_normal: &self.fallback_normal,
         })
     }
 }

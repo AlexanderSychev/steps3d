@@ -26,6 +26,8 @@ declare extern type Texture with
   pixels_count: number
   --[[ Количество MIP-уровней. Только для чтения. ]]
   mip_levels_count: number
+  --[[ Назначение текстуры ]]
+  purpose: TexturePurpose
   --[[
     Перекрасить пиксель текстуры. Вызовет перерасчет MIP-уровней.
     @param x Координата пикселя по ширине
@@ -81,6 +83,14 @@ type NewMaterialOptions = {
   base_color: Color?,
   --[[ Текстура ]]
   diffuse_texture: Texture?,
+  --[[ Карта фонового затенения ]]
+  ambient_map: Texture?,
+  --[[ Карта смещения ]]
+  displacement_map: Texture?,
+  --[[ Карта нормалей ]]
+  normal_map: Texture?,
+  --[[ Карта отражений ]]
+  specular_map: Texture?,
   --[[ Кубическая текстура ]]
   cubemap: Cubemap?,
   --[[ Флаг зеркального отражения ]]
@@ -157,23 +167,39 @@ export type TexturePurposeModule = {
   Specular: TexturePurpose,
 };
 
+--[[ Дополнительные опции для конструктора `cranberry.Texture.new_from_file` ]]
+export type TextureNewFromFileOptions = {
+  --[[ Фильтр для построения MIP-уровней (Lanczos3 по умолчанию) ]]
+  filter: MipmapFilter?,
+  --[[ Предназначение текстуры ]]
+  purpose: TexturePurpose?,
+};
+
+--[[ Дополнительные опции для конструктора `cranberry.Texture.new` ]]
+export type TextureNewOptions = {
+  --[[ Цвет заливки (черный по-умолчанию) ]]
+  fill: Color?,
+  --[[ Фильтр для построения MIP-уровней (`cranberry.MipmapFilter.Lanczos3` по умолчанию) ]]
+  filter: MipmapFilter?,
+  --[[ Предназначение текстуры (`cranberry.TexturePurpose.Color` по умолчанию) ]]
+  purpose: TexturePurpose?,
+};
+
 --[[ Модуль для работы с текстурами ]]
 export type TextureModule = {
   --[[
     Загрузить текстуру из файла
     @param path Путь до файла текстуры
-    @param filter Фильтр для построения MIP-уровней (Lanczos3 по умолчанию)
-    @param purpose Предназначение текстуры
+    @param options Дополнительные настройки
   ]]
-  new_from_file: (path: string, filter: MipmapFilter?, purpose: TexturePurpose?) -> Texture,
+  new_from_file: (path: string, options: TextureNewFromFileOptions?) -> Texture,
   --[[
     Создать "пустую" текстуру
     @param width Ширина в пикселях
     @param height Высота в пикселях
-    @param fill Цвет заливки (черный по-умолчанию)
-    @param filter Фильтр для построения MIP-уровней (Lanczos3 по умолчанию)
+    @param options Дополнительные настройки
   ]]
-  new: (width: number, height: number, fill: Color?, filter: MipmapFilter?, purpose: TexturePurpose?) -> Texture,
+  new: (width: number, height: number, options: TextureNewOptions?) -> Texture,
 }
 
 --[[ Модуль для работы с материалами ]]

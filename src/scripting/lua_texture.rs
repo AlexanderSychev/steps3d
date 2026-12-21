@@ -101,40 +101,40 @@ impl LuaStaticMethods for LuaTexture {
             let renderer = Arc::clone(&renderer);
             texture_subtable.set(
                 "new_from_file",
-                lua.create_async_function(
-                    move |_,
-                          (path, maybe_filter, maybe_purpose): (
-                        String,
-                        Option<LuaMipmapFilter>,
-                        Option<LuaTexturePurpose>,
-                    )| {
-                        let renderer = Arc::clone(&renderer);
-                        let state_for_new = Arc::clone(&state);
-                        async move {
-                            // 1. Асинхронное чтение файла с диска (не занимает пул blocking)
-                            let bytes = tokio::fs::read(&path).await.map_err(|e| {
-                                mlua::Error::external(format!("Failed to read '{path}': {e}"))
-                            })?;
-
-                            // 2. Декодирование изображения и генерация MIP-уровней в фоновом пуле CPU
-                            let mip_tex = tokio::task::spawn_blocking(move || {
-                                MipMappedTexture::try_from_bytes(
-                                    &bytes,
-                                    maybe_filter.map(|value| value.into()),
-                                    maybe_purpose.map(|value| value.into()),
-                                )
-                            })
-                            .await
-                            .map_err(mlua::Error::external)?
-                            .map_err(|e| mlua::Error::external(e.to_string()))?;
-
-                            // TODO: Реализовать асинхронную загрузку текстуры в самом `MipMappedTexture`
-
-                            // 3. Регистрация в сцене и постановка в очередь OpenGL
-                            Self::register_and_spawn(&state_for_new, &renderer, mip_tex).await
+                lua.create_async_function(move |_, (path, options): (String, Option<Table>)| {
+                    let renderer = Arc::clone(&renderer);
+                    let state_for_new = Arc::clone(&state);
+                    async move {
+                        let mut maybe_filter: Option<LuaMipmapFilter> = None;
+                        let mut maybe_purpose: Option<LuaTexturePurpose> = None;
+                        if let Some(options) = options {
+                            maybe_filter = options.get::<Option<LuaMipmapFilter>>("filter")?;
+                            maybe_purpose = options.get::<Option<LuaTexturePurpose>>("purpose")?;
                         }
-                    },
-                )?,
+
+                        // 1. Асинхронное чтение файла с диска (не занимает пул blocking)
+                        let bytes = tokio::fs::read(&path).await.map_err(|e| {
+                            mlua::Error::external(format!("Failed to read '{path}': {e}"))
+                        })?;
+
+                        // 2. Декодирование изображения и генерация MIP-уровней в фоновом пуле CPU
+                        let mip_tex = tokio::task::spawn_blocking(move || {
+                            MipMappedTexture::try_from_bytes(
+                                &bytes,
+                                maybe_filter.map(|value| value.into()),
+                                maybe_purpose.map(|value| value.into()),
+                            )
+                        })
+                        .await
+                        .map_err(mlua::Error::external)?
+                        .map_err(|e| mlua::Error::external(e.to_string()))?;
+
+                        // TODO: Реализовать асинхронную загрузку текстуры в самом `MipMappedTexture`
+
+                        // 3. Регистрация в сцене и постановка в очередь OpenGL
+                        Self::register_and_spawn(&state_for_new, &renderer, mip_tex).await
+                    }
+                })?,
             )?;
         }
 
@@ -145,17 +145,20 @@ impl LuaStaticMethods for LuaTexture {
             texture_subtable.set(
                 "new",
                 lua.create_async_function(
-                    move |_,
-                          (width, height, maybe_fill, maybe_filter, maybe_purpose): (
-                        usize,
-                        usize,
-                        Option<LuaColor>,
-                        Option<LuaMipmapFilter>,
-                        Option<LuaTexturePurpose>,
-                    )| {
+                    move |_, (width, height, options): (usize, usize, Option<Table>)| {
                         let renderer = Arc::clone(&renderer);
                         let state_for_new = Arc::clone(&state);
                         async move {
+                            let mut maybe_fill: Option<LuaColor> = None;
+                            let mut maybe_filter: Option<LuaMipmapFilter> = None;
+                            let mut maybe_purpose: Option<LuaTexturePurpose> = None;
+                            if let Some(options) = options {
+                                maybe_fill = options.get::<Option<LuaColor>>("fill")?;
+                                maybe_filter = options.get::<Option<LuaMipmapFilter>>("filter")?;
+                                maybe_purpose =
+                                    options.get::<Option<LuaTexturePurpose>>("purpose")?;
+                            }
+
                             let mip_tex = tokio::task::spawn_blocking(move || {
                                 let picture = Picture::try_new(
                                     width,
@@ -198,6 +201,11 @@ impl UserData for LuaTexture {
         // Число MIP-уровней
         field_getter!(fields, "mip_levels_count", |texture| texture
             .get_mip_levels_count());
+
+        // Назначение текстуры
+        field_getter!(fields, "purpose", |texture| LuaTexturePurpose::from(
+            texture.get_purpose()
+        ));
     }
 
     fn add_methods<M: mlua::prelude::LuaUserDataMethods<Self>>(methods: &mut M) {

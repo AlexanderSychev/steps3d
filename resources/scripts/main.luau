@@ -17,9 +17,30 @@ local cubemap = cranberry.Cubemap.new({
   up = "./resources/textures/nebular/up.jpg",
 });
 
+
 -- 1. Ресурсы и материалы
+
+-- Материал ящика
 local crate_tex = cranberry.Texture.new_from_file("./resources/textures/crate/color.png")
-local crate_mat = cranberry.Material.new({ diffuse_texture = crate_tex })
+local crate_ambient = cranberry.Texture.new_from_file("./resources/textures/crate/ambient.png", {
+  purpose = cranberry.TexturePurpose.Ambient
+})
+local crate_displacement = cranberry.Texture.new_from_file("./resources/textures/crate/displacement.png", {
+  purpose = cranberry.TexturePurpose.Normal
+})
+local crate_normal = cranberry.Texture.new_from_file("./resources/textures/crate/normal.png", {
+  purpose = cranberry.TexturePurpose.Normal
+})
+local crate_specular = cranberry.Texture.new_from_file("./resources/textures/crate/specular.png", {
+  purpose = cranberry.TexturePurpose.Normal
+})
+local crate_mat = cranberry.Material.new({
+  diffuse_texture = crate_tex,
+  ambient_map = crate_ambient,
+  displacement_map = crate_displacement,
+  normal_map = crate_normal,
+  specular_map = crate_specular
+})
 
 local floor_mat = cranberry.Material.new({
   base_color = cranberry.Color.new(180, 175, 165),

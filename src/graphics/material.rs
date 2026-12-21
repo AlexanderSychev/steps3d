@@ -12,6 +12,14 @@ pub struct Material {
     pub base_color: Srgba<u8>,
     /// Дескриптор текстуры
     pub diffuse_texture: Option<TextureId>,
+    /// Карта фонового затенения
+    pub ambient_map: Option<TextureId>,
+    /// Карта смещения
+    pub displacement_map: Option<TextureId>,
+    /// Карта нормалей
+    pub normal_map: Option<TextureId>,
+    /// Карта отражений
+    pub specular_map: Option<TextureId>,
     /// Дескриптор кубической карты
     pub cubemap: Option<CubemapId>,
     /// Сила отражения окружения в диапазоне `0.0..=1.0`.
@@ -34,6 +42,10 @@ impl Default for Material {
             mirror_multiplier: 1.0,
             base_color: Srgba::new(255, 255, 255, 255),
             diffuse_texture: None,
+            ambient_map: None,
+            displacement_map: None,
+            normal_map: None,
+            specular_map: None,
             cubemap: None,
             reflection_strength: 0.0,
             reflection_tint: Srgba::new(255, 255, 255, 255),

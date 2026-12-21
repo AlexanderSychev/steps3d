@@ -59,6 +59,12 @@ pub struct RenderItemSnapshot {
     pub mesh_id: MeshId,
     /// Дескриптор текстуры (если есть)
     pub texture_id: Option<TextureId>,
+    /// Карта нормалей (если есть)
+    pub normal_map_id: Option<TextureId>,
+    /// Карта отражений (если есть)
+    pub specular_map_id: Option<TextureId>,
+    /// Карта фонового затенения (если есть)
+    pub ambient_map_id: Option<TextureId>,
     /// Дескриптор кубической текстуры (если есть)
     pub cubemap_id: Option<CubemapId>,
     /// Сила отражения окружения
@@ -176,6 +182,9 @@ impl FramePacket {
             let snapshot = RenderItemSnapshot {
                 mesh_id,
                 texture_id: material.diffuse_texture,
+                normal_map_id: material.normal_map,
+                specular_map_id: material.specular_map,
+                ambient_map_id: material.ambient_map,
                 cubemap_id: material.cubemap,
                 reflection_strength: material.reflection_strength,
                 reflection_tint: material.reflection_tint,
@@ -282,13 +291,19 @@ fn upload_mesh_batch_uniforms(
 ) -> SimpleResult<()> {
     let diffuse_texture_unit =
         TextureUnit::from_index(0).ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
-    // let cubemap_unit =
-    //     TextureUnit::from_index(1).ok_or_else(|| simple_error!("Texture unit 1 is unavailable"))?;
+    let normal_unit =
+        TextureUnit::from_index(1).ok_or_else(|| simple_error!("Texture unit 1 is unavailable"))?;
+    let specular_unit =
+        TextureUnit::from_index(2).ok_or_else(|| simple_error!("Texture unit 2 is unavailable"))?;
+    let ambient_unit =
+        TextureUnit::from_index(3).ok_or_else(|| simple_error!("Texture unit 3 is unavailable"))?;
 
     shader_guard.set_uniform("ambient_color", &frame.ambient_color)?;
     GpuLight::upload_all(&frame.lights, shader_guard)?;
     shader_guard.set_uniform("diffuse_texture", &diffuse_texture_unit)?;
-    // shader_guard.set_uniform("cubemap", &cubemap_unit)?;
+    shader_guard.set_uniform("normal_map", &normal_unit)?;
+    shader_guard.set_uniform("specular_map", &specular_unit)?;
+    shader_guard.set_uniform("ambient_map", &ambient_unit)?;
     shader_guard.set_uniform("use_clip_plane", &clip_plane.is_some())?;
     shader_guard.set_uniform("camera_position", &frame.camera_world_pos)?;
 
@@ -306,10 +321,16 @@ fn draw_mesh_items(
     items: &[RenderItemSnapshot],
     view_projection: Mat4,
 ) -> SimpleResult<()> {
-    let diffuse_texture_unit =
+    let diffuse_unit =
         TextureUnit::from_index(0).ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
-    let cubemap_unit =
+    let normal_unit =
         TextureUnit::from_index(1).ok_or_else(|| simple_error!("Texture unit 1 is unavailable"))?;
+    let specular_unit =
+        TextureUnit::from_index(2).ok_or_else(|| simple_error!("Texture unit 2 is unavailable"))?;
+    let ambient_unit =
+        TextureUnit::from_index(3).ok_or_else(|| simple_error!("Texture unit 3 is unavailable"))?;
+    let cubemap_unit =
+        TextureUnit::from_index(4).ok_or_else(|| simple_error!("Texture unit 4 is unavailable"))?;
 
     for item in items {
         let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
@@ -333,15 +354,22 @@ fn draw_mesh_items(
         shader_guard.set_uniform("specular_strength", &item.specular_strength)?;
         shader_guard.set_uniform("shininess", &item.shininess)?;
 
-        let texture = cache.get_texture_or_fallback(item.texture_id);
-        let mut bound_texture =
-            texture.bind(shader_guard.get_context_mut(), diffuse_texture_unit)?;
+        let diffuse_tex = cache.get_texture_or_fallback(item.texture_id);
+        let normal_tex = cache.get_normal_or_fallback(item.normal_map_id);
+        let specular_tex = cache.get_texture_or_fallback(item.specular_map_id);
+        let ambient_tex = cache.get_texture_or_fallback(item.ambient_map_id);
+
+        let mut bound_diffuse = diffuse_tex.bind(shader_guard.get_context_mut(), diffuse_unit)?;
+        let mut bound_normal = normal_tex.bind(bound_diffuse.get_context_mut(), normal_unit)?;
+        let mut bound_specular =
+            specular_tex.bind(bound_normal.get_context_mut(), specular_unit)?;
+        let mut bound_ambient = ambient_tex.bind(bound_specular.get_context_mut(), ambient_unit)?;
 
         if let Some(cubemap) = cubemap {
-            let bound_cubemap = cubemap.bind(bound_texture.get_context_mut(), cubemap_unit)?;
+            let bound_cubemap = cubemap.bind(bound_ambient.get_context_mut(), cubemap_unit)?;
             gl_mesh.draw(bound_cubemap.get_context(), None)?;
         } else {
-            gl_mesh.draw(bound_texture.get_context(), None)?;
+            gl_mesh.draw(bound_ambient.get_context(), None)?;
         }
     }
 
