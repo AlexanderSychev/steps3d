@@ -28,8 +28,10 @@ local floor_mat = cranberry.Material.new({
 })
 
 local sphere_mat = cranberry.Material.new({
-  base_color = cranberry.Color.new(140, 210, 255),
+  -- base_color = cranberry.Color.new(140, 210, 255),
   cubemap = cubemap,
+  reflection_strength = 0.95,
+  reflection_tint = cranberry.Color.new(230, 220, 128),
 })
 local hero_mat = cranberry.Material.new({
   base_color = cranberry.Color.new(255, 255, 180),

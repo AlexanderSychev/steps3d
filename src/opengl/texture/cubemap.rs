@@ -293,11 +293,11 @@ mod tests {
         );
         assert_eq!(
             CubemapFaceDirection::from(CubemapTextureFace::Left),
-            CubemapFaceDirection::NegativeX
+            CubemapFaceDirection::PositiveX
         );
         assert_eq!(
             CubemapFaceDirection::from(CubemapTextureFace::Right),
-            CubemapFaceDirection::PositiveX
+            CubemapFaceDirection::NegativeX
         );
     }
 }

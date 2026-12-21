@@ -13,7 +13,9 @@ use super::super::queue::RenderQueueCommandProducer;
 use super::super::scene_cache::OpenGlSceneCacheReadGuard;
 use super::super::shader::{GpuLight, ProgramBindGuard, ShaderProgram};
 use super::super::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
-use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId, CubemapId};
+use crate::graphics::{
+    CubemapId, Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
+};
 use crate::opengl::pipeline::utils::{LOCAL_PLANE, reflection_matrix};
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use palette::Srgba;
@@ -59,6 +61,10 @@ pub struct RenderItemSnapshot {
     pub texture_id: Option<TextureId>,
     /// Дескриптор кубической текстуры (если есть)
     pub cubemap_id: Option<CubemapId>,
+    /// Сила отражения окружения
+    pub reflection_strength: f32,
+    /// Цвет отражения окружения
+    pub reflection_tint: Srgba<u8>,
     /// Модельная матрица
     pub model: Mat4,
     /// Нормальная матрица (для преобразования нормалей)
@@ -165,6 +171,8 @@ impl FramePacket {
                 mesh_id,
                 texture_id: material.diffuse_texture,
                 cubemap_id: material.cubemap,
+                reflection_strength: material.reflection_strength,
+                reflection_tint: material.reflection_tint,
                 model,
                 normal_matrix,
                 base_color: material.base_color,
@@ -310,9 +318,12 @@ fn draw_mesh_items(
             shader_guard.set_uniform("cubemap", &cubemap_unit)?;
         }
         shader_guard.set_uniform("use_cubemap", &cubemap.is_some())?;
+        shader_guard.set_uniform("reflection_strength", &item.reflection_strength)?;
+        shader_guard.set_uniform("reflection_tint", &item.reflection_tint)?;
 
         let texture = cache.get_texture_or_fallback(item.texture_id);
-        let mut bound_texture = texture.bind(shader_guard.get_context_mut(), diffuse_texture_unit)?;
+        let mut bound_texture =
+            texture.bind(shader_guard.get_context_mut(), diffuse_texture_unit)?;
 
         if let Some(cubemap) = cubemap {
             let bound_cubemap = cubemap.bind(bound_texture.get_context_mut(), cubemap_unit)?;

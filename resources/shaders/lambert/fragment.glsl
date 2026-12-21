@@ -30,6 +30,8 @@ uniform vec4 object_color;         // Цвет объекта
 uniform vec3 ambient_color;        // Цвет фонового освещения
 uniform bool use_cubemap;         // Использовать кубическую текстуру
 uniform samplerCube cubemap;      // Кубическая текстура
+uniform float reflection_strength; // Сила отражения в диапазоне [0, 1]
+uniform vec4 reflection_tint;      // Тонировка отражения
 
 uniform int lights_count;
 uniform Light lights[MAX_LIGHTS];
@@ -94,15 +96,10 @@ void main() {
     // переводим её в линейное пространство перед расчетами:
     // env_color = pow(env_color, vec3(2.2));
 
-    // Умножаем на object_color.rgb, чтобы можно было тонировать металл (например, золото)
-    vec3 reflection = env_color * object_color.rgb;
-
-    // ВАРИАНТ А: Чистое 100% зеркало / хром (отражение полностью заменяет диффузный свет)
-    final_linear_color = reflection;
-
-    // ВАРИАНТ Б: Глянцевый материал (лак, стекло, пластик) — смешивание по Френелю
-    // float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(normal, view_dir), 0.0), 5.0);
-    // final_linear_color = mix(diffuse_light, env_color, fresnel);
+    // Отражение — отдельный слой: его оттенок и сила не зависят от albedo.
+    vec3 reflection = env_color * reflection_tint.rgb;
+    float reflection_weight = clamp(reflection_strength, 0.0, 1.0);
+    final_linear_color = mix(diffuse_light, reflection, reflection_weight);
   }
 
   // 4. Линейное пространство -> sRGB

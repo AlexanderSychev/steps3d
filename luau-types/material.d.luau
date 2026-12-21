@@ -54,6 +54,10 @@ declare extern type Material with
   mirror: boolean
   --[[ Множитель цветовых координат для отражения ]]
   mirror_multiplier: number
+  --[[ Сила отражения (от 0 до 1, по-умолчанию 0) ]]
+  reflection_strength: number
+  --[[ Цвет отражения (белый по-умолчанию) ]]
+  reflection_tint: Color
   --[[ Прозрачность ]]
   opacity: number
 end
@@ -69,6 +73,10 @@ type NewMaterialOptions = {
   mirror: boolean?,
   --[[ Множитель цветовых координат для отражения (1.0 по-умолчанию) ]]
   mirror_multiplier: number?,
+  --[[ Сила отражения (от 0 до 1, по-умолчанию 0) ]]
+  reflection_strength: number?,
+  --[[ Цвет отражения (белый по-умолчанию) ]]
+  reflection_tint: Color?,
   --[[ Прозрачность (непрозрачный по-умолчанию) ]]
   opacity: number?,
 };

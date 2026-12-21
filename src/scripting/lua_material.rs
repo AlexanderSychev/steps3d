@@ -1,10 +1,10 @@
 //! Интеграция материалов в Luau-скрипты
 
 use super::lua_color::LuaColor;
+use super::lua_cubemap::LuaCubemap;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_errors::simple_error_to_lua_error;
 use super::lua_texture::LuaTexture;
-use super::lua_cubemap::LuaCubemap;
 use crate::graphics::{Material, MaterialId};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
@@ -99,10 +99,13 @@ impl LuaStaticMethods for LuaMaterial {
                     let maybe_base_color = params.get::<Option<LuaColor>>("base_color")?;
                     let maybe_diffuse_texture =
                         params.get::<Option<LuaTexture>>("diffuse_texture")?;
-                    let maybe_cubemap =
-                        params.get::<Option<LuaCubemap>>("cubemap")?;
+                    let maybe_cubemap = params.get::<Option<LuaCubemap>>("cubemap")?;
                     let maybe_mirror = params.get::<Option<bool>>("mirror")?;
                     let maybe_mirror_multiplier = params.get::<Option<f32>>("mirror_multiplier")?;
+                    let maybe_reflection_strength =
+                        params.get::<Option<f32>>("reflection_strength")?;
+                    let maybe_reflection_tint =
+                        params.get::<Option<LuaColor>>("reflection_tint")?;
                     let maybe_opacity = params.get::<Option<f32>>("opacity")?;
 
                     Material {
@@ -115,6 +118,12 @@ impl LuaStaticMethods for LuaMaterial {
                             .unwrap_or(Srgba::new(255, 255, 255, 255)),
                         diffuse_texture: maybe_diffuse_texture.map(|texture| texture.get_id()),
                         cubemap: maybe_cubemap.map(|cubemap| cubemap.get_id()),
+                        reflection_strength: maybe_reflection_strength
+                            .map(|value| value.clamp(0.0, 1.0))
+                            .unwrap_or(0.0),
+                        reflection_tint: maybe_reflection_tint
+                            .map(|color| Srgba::<u8>::from(color))
+                            .unwrap_or(Srgba::new(255, 255, 255, 255)),
                         opacity: maybe_opacity
                             .map(|value| value.clamp(0.0, 1.0))
                             .unwrap_or(1.0),
@@ -149,6 +158,26 @@ impl UserData for LuaMaterial {
     fn add_fields<F: mlua::prelude::LuaUserDataFields<Self>>(fields: &mut F) {
         // Пробрасываем свойства оригинального материала
 
+        // "mirror"
+        field_getter!(fields, "mirror", |material| material.mirror);
+        field_setter!(fields, "mirror", |material, mirror| {
+            material.mirror = mirror;
+            Ok(())
+        });
+
+        // "mirror_multiplier"
+        field_getter!(fields, "mirror_multiplier", |material| material
+            .mirror_multiplier);
+        field_setter!(
+            fields,
+            "mirror_multiplier",
+            |material, mirror_multiplier: f32| {
+                material.mirror_multiplier = mirror_multiplier.clamp(0.0, 1.0);
+                Ok(())
+            }
+        );
+
+        // "base_color"
         field_getter!(fields, "base_color", |material| LuaColor::from(
             material.base_color
         ));
@@ -157,6 +186,7 @@ impl UserData for LuaMaterial {
             Ok(())
         });
 
+        // "diffuse_texture"
         fields.add_field_method_get("diffuse_texture", |_, this| {
             let scene = {
                 let state = this
@@ -194,23 +224,66 @@ impl UserData for LuaMaterial {
             }
         );
 
-        field_getter!(fields, "mirror", |material| material.mirror);
-        field_setter!(fields, "mirror", |material, mirror| {
-            material.mirror = mirror;
-            Ok(())
+        // "cubemap"
+        fields.add_field_method_get("cubemap", |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            if let Some(cubemap_id) = material.cubemap {
+                return if scene_guard.has_cubemap(cubemap_id) {
+                    Ok(Some(LuaCubemap::new(
+                        cubemap_id,
+                        Arc::clone(&this.state),
+                        Arc::clone(&this.renderer),
+                    )))
+                } else {
+                    Err(LuaError::RuntimeError(String::from("Cubemap not found")))
+                };
+            } else {
+                return Ok(None); // На стороне Luau это будет родной для него "nil"
+            }
         });
-
-        field_getter!(fields, "mirror_multiplier", |material| material
-            .mirror_multiplier);
         field_setter!(
             fields,
-            "mirror_multiplier",
-            |material, mirror_multiplier: f32| {
-                material.mirror_multiplier = mirror_multiplier.clamp(0.0, 1.0);
+            "cubemap",
+            |material, cubemap: Option<LuaCubemap>| {
+                material.cubemap = cubemap.map(|t| t.get_id());
                 Ok(())
             }
         );
 
+        // "reflection_strength"
+        field_getter!(fields, "reflection_strength", |material| material
+            .reflection_strength);
+        field_setter!(
+            fields,
+            "reflection_strength",
+            |material, reflection_strength: f32| {
+                material.reflection_strength = reflection_strength.clamp(0.0, 1.0);
+                Ok(())
+            }
+        );
+
+        // "reflection_tint"
+        field_getter!(fields, "reflection_tint", |material| LuaColor::from(
+            material.reflection_tint
+        ));
+        field_setter!(fields, "reflection_tint", |material, color: LuaColor| {
+            material.reflection_tint = color.into();
+            Ok(())
+        });
+
+        // "opacity"
         field_getter!(fields, "opacity", |material| material.opacity);
         field_setter!(fields, "opacity", |material, opacity: f32| {
             material.opacity = opacity.clamp(0.0, 1.0);
