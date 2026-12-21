@@ -42,6 +42,22 @@ local crate_mat = cranberry.Material.new({
   specular_map = crate_specular
 })
 
+-- Материал кирпичной стены
+local brick_color = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/color.png")
+local brick_ambient = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/ambient.png")
+local brick_displacement = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/displacement.png")
+local brick_normal = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/normal.png")
+local brick_specular = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/specular.png")
+local brick_mat = cranberry.Material.new({
+  diffuse_texture = brick_color,
+  ambient_map = brick_ambient,
+  displacement_map = brick_displacement,
+  normal_map = brick_normal,
+  specular_map = brick_specular,
+  specular_strength = 96,
+  shininess = 128
+});
+
 local floor_mat = cranberry.Material.new({
   base_color = cranberry.Color.new(180, 175, 165),
   mirror = true,
@@ -57,9 +73,15 @@ local sphere_mat = cranberry.Material.new({
 local hero_mat = cranberry.Material.new({
   base_color = cranberry.Color.new(255, 255, 180),
   diffuse_texture = crate_tex,
+  ambient_map = crate_ambient,
+  displacement_map = crate_displacement,
+  normal_map = crate_normal,
+  specular_map = crate_specular
 })
 
-local checkerboard_texture = cranberry.Texture.new(2, 2, WHITE)
+local checkerboard_texture = cranberry.Texture.new(2, 2, {
+  fill = WHITE
+})
 local checkerboard_material = cranberry.Material.new({
   diffuse_texture = checkerboard_texture,
 })
@@ -67,6 +89,9 @@ local checkerboard_material = cranberry.Material.new({
 -- 2. Геометрия сцены
 local checkerboard_cube = cranberry.Mesh.new_cube(checkerboard_material)
 checkerboard_cube:set_position(0.0, 0.0, 10.0)
+
+local brick_cube = cranberry.Mesh.new_cube(brick_mat, 2, 2, 2);
+brick_cube:set_position(5.0, 0.0, 10.0)
 
 local cube = cranberry.Mesh.new_cube(crate_mat)
 cube:set_position(0.0, 0.0, 5.0)
