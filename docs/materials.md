@@ -35,6 +35,12 @@ final_color = mix(lit_color, cubemap_color × reflection_tint, reflection_streng
 
 `reflection_strength` ограничивается диапазоном `0..1`: `0` отключает вклад отражения, `1` заменяет им освещённый цвет, промежуточные значения смешивают оба слоя. Без cubemap слой отражения не используется. `reflection_tint` по умолчанию белый; его alpha-канал не используется.
 
+### Импорт материалов glTF 2.0
+
+Загрузчик glTF импортирует `baseColorFactor`/`baseColorTexture`, normal map и её scale, occlusion map и её strength, metallic-roughness factors/map (G — roughness, B — metallic), а также emissive factor/map и `KHR_materials_emissive_strength`. Для `KHR_materials_specular` импортируются фактор и RGB-множитель цвета блика, strength-карта по alpha-каналу и цветовая карта `specular_color_map`. Значение metallic/roughness аппроксимируется существующим шейдером Ламберта—Блинна—Фонга и не превращает его в полноценный glTF metallic-roughness PBR. Смещение вершин (`displacement_map`) остаётся свойством движка, glTF core такой карту не задаёт.
+
+Текстуры glTF, назначенные нескольким ролям, загружаются отдельно для нужных цветовых пространств. Поддерживаются только `TEXCOORD_0`; ссылки на другие UV-наборы приводят к ошибке загрузки, а не к незаметной подстановке неверных координат. Режимы alpha, double-sided и `KHR_texture_transform` пока не переносятся в материал.
+
 ### Планарные зеркала
 
 `mirror` и `mirror_multiplier` относятся к отдельному проходу планарных отражений в экранном пространстве. Они не включают отражение cubemap и настраиваются независимо от `reflection_strength`.
@@ -59,8 +65,14 @@ specular = max(dot(N, H), 0)^shininess × specular_strength × specular_color
 | `base_color` | Базовый цвет; умножается на diffuse-текстуру | белый |
 | `diffuse_texture` | 2D-текстура albedo | отсутствует |
 | `ambient_map` | Карта фонового затенения AO | отсутствует (значение 1) |
+| `ambient_strength` | Сила карты AO из glTF, диапазон `0..1` | `1` |
 | `normal_map` | Карта нормалей в касательном пространстве | отсутствует (плоская нормаль) |
-| `specular_map` | Маска бликов по красному каналу | отсутствует (значение 1) |
+| `normal_scale` | Множитель силы карты нормалей glTF | `1` |
+| `specular_map` | Маска бликов; alpha для KHR specular, иначе красный канал | отсутствует (значение 1) |
+| `specular_color_map` | RGB-карта цвета блика KHR_materials_specular | отсутствует |
+| `metallic_roughness_map` | Карта metallic (B) / roughness (G) glTF | отсутствует |
+| `metallic_factor` / `roughness_factor` | Факторы metallic / roughness glTF | `0` / `1` |
+| `emissive_map` / `emissive_color` | Карта и линейный фактор собственного свечения glTF | нет карты / чёрный |
 | `displacement_map` | Карта высот для смещения вершин | отсутствует |
 | `displacement_scale` | Неотрицательная амплитуда смещения в единицах модели | `0.05` |
 | `cubemap` | Кубическая карта окружения | отсутствует |

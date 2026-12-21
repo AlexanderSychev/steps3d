@@ -3,7 +3,7 @@
 use super::handles::{MaterialId, MeshId, NodeId, TextureId};
 use super::material::Material;
 use super::mesh::{Mesh, MeshUsageHint, Vertex};
-use super::pictures::{MipMappedTexture, Picture};
+use super::pictures::{MipMappedTexture, Picture, TexturePurpose};
 use super::scene::Scene;
 use crate::utils::ExecutionTimer;
 use glam::{EulerRot, Quat, Vec2, Vec3};
@@ -54,6 +54,22 @@ struct PreparedPrimitive {
 struct PreparedMaterial {
     base_color: Srgba<u8>,
     texture_index: Option<usize>,
+    ambient_map_index: Option<usize>,
+    ambient_strength: f32,
+    metallic_roughness_map_index: Option<usize>,
+    metallic_factor: f32,
+    roughness_factor: f32,
+    normal_map_index: Option<usize>,
+    normal_scale: f32,
+    specular_map_index: Option<usize>,
+    specular_map_alpha: bool,
+    specular_color_map_index: Option<usize>,
+    specular_color_factor: Vec3,
+    specular_strength: f32,
+    specular_color: Srgba<u8>,
+    has_specular_color_map: bool,
+    emissive_map_index: Option<usize>,
+    emissive_color: Vec3,
 }
 
 struct PreparedNode {
@@ -191,18 +207,86 @@ impl PreparedGltfModel {
 
         let timer = ExecutionTimer::new("select images");
         let mut selected_images = vec![false; document.images().count()];
+        let mut image_purposes = vec![Vec::<TexturePurpose>::new(); document.images().count()];
         for material in document.materials().filter(|material| {
             material
                 .index()
                 .is_some_and(|index| selected_materials[index])
         }) {
-            if let Some(image_index) = material
-                .pbr_metallic_roughness()
-                .base_color_texture()
-                .map(|info| info.texture().source().index())
-                && let Some(selected) = selected_images.get_mut(image_index)
-            {
-                *selected = true;
+            let pbr = material.pbr_metallic_roughness();
+            let specular = material.specular();
+            let specular_texture = specular
+                .as_ref()
+                .and_then(|specular| specular.specular_texture());
+            let specular_color_texture = specular
+                .as_ref()
+                .and_then(|specular| specular.specular_color_texture());
+            let image_refs = [
+                pbr.base_color_texture().map(|info| {
+                    (
+                        info.texture().source().index(),
+                        TexturePurpose::Color,
+                        info.tex_coord(),
+                    )
+                }),
+                pbr.metallic_roughness_texture().map(|info| {
+                    (
+                        info.texture().source().index(),
+                        TexturePurpose::MetallicRoughness,
+                        info.tex_coord(),
+                    )
+                }),
+                material.normal_texture().map(|info| {
+                    (
+                        info.texture().source().index(),
+                        TexturePurpose::Normal,
+                        info.tex_coord(),
+                    )
+                }),
+                material.occlusion_texture().map(|info| {
+                    (
+                        info.texture().source().index(),
+                        TexturePurpose::Ambient,
+                        info.tex_coord(),
+                    )
+                }),
+                material.emissive_texture().map(|info| {
+                    (
+                        info.texture().source().index(),
+                        TexturePurpose::Color,
+                        info.tex_coord(),
+                    )
+                }),
+                specular_texture.as_ref().map(|info| {
+                    (
+                        info.texture().source().index(),
+                        TexturePurpose::Specular,
+                        info.tex_coord(),
+                    )
+                }),
+                specular_color_texture.as_ref().map(|info| {
+                    (
+                        info.texture().source().index(),
+                        TexturePurpose::SpecularColor,
+                        info.tex_coord(),
+                    )
+                }),
+            ];
+            for (image_index, purpose, tex_coord) in image_refs.into_iter().flatten() {
+                if tex_coord != 0 {
+                    return Err(simple_error!(
+                        "glTF material texture coordinates set {tex_coord} is unsupported; only TEXCOORD_0 is currently available"
+                    ));
+                }
+                if let (Some(selected), Some(purposes)) = (
+                    selected_images.get_mut(image_index),
+                    image_purposes.get_mut(image_index),
+                ) {
+                    *selected = true;
+                    if !purposes.contains(&purpose) {
+                        purposes.push(purpose);
+                    }
+                }
             }
         }
         timer.finish();
@@ -215,36 +299,42 @@ impl PreparedGltfModel {
         // 1. Конвертируем только используемые изображения в MipMappedTexture.
         let timer = ExecutionTimer::new("create textures");
         let mut textures = Vec::new();
-        let mut texture_indices = vec![None; images.len()];
-        for (image_index, maybe_img) in images.into_iter().enumerate() {
+        let mut texture_indices = HashMap::new();
+        for (image_index, maybe_img) in images.iter().enumerate() {
             let Some(img) = maybe_img else {
                 continue;
             };
+            let purposes = &image_purposes[image_index];
+            if purposes.is_empty() {
+                continue;
+            }
             let width = usize::try_from(img.width).map_err(|_| simple_error!("Invalid width"))?;
             let height =
                 usize::try_from(img.height).map_err(|_| simple_error!("Invalid height"))?;
 
             let timer = ExecutionTimer::new("convert pixels");
-            let pixels = convert_gltf_image_to_srgba(&img)?;
+            let pixels = convert_gltf_image_to_srgba(img)?;
             timer.finish();
 
             let timer = ExecutionTimer::new("create picture");
             let picture = Picture::try_from_raw(width, height, pixels)?;
             timer.finish();
-            texture_indices[image_index] = Some(textures.len());
-
-            let timer = ExecutionTimer::new("create texture");
-            textures.push(MipMappedTexture::try_from_picture(
-                picture,
-                maybe_filter,
-                None,
-            )?);
-            timer.finish();
+            for purpose in purposes.iter().copied() {
+                let timer = ExecutionTimer::new("create texture");
+                texture_indices.insert((image_index, purpose), textures.len());
+                let texture_picture = picture.clone();
+                textures.push(MipMappedTexture::try_from_picture(
+                    texture_picture,
+                    maybe_filter,
+                    Some(purpose),
+                )?);
+                timer.finish();
+            }
         }
         timer.finish();
 
-        // 2. Извлекаем используемые базовый цвет и текстуру материалов.
-        let timer = ExecutionTimer::new("extract base color and texture for materials");
+        // 2. Извлекаем базовые факторы, текстурные карты и параметры освещения glTF.
+        let timer = ExecutionTimer::new("extract material factors and texture maps");
         let mut materials = Vec::new();
         let mut material_indices = vec![None; selected_materials.len()];
         for mat in document.materials().filter(|material| {
@@ -260,11 +350,38 @@ impl PreparedGltfModel {
                 (factor[2].clamp(0.0, 1.0) * 255.0).round() as u8,
                 (factor[3].clamp(0.0, 1.0) * 255.0).round() as u8,
             );
-            let texture_index = pbr.base_color_texture().and_then(|info| {
-                texture_indices
-                    .get(info.texture().source().index())
-                    .copied()
-                    .flatten()
+            let resolve = |image_index: Option<usize>, purpose: TexturePurpose| {
+                image_index.and_then(|index| texture_indices.get(&(index, purpose)).copied())
+            };
+            let texture_index = resolve(
+                pbr.base_color_texture()
+                    .map(|info| info.texture().source().index()),
+                TexturePurpose::Color,
+            );
+            let emissive_texture = mat.emissive_texture();
+            let ambient_texture = mat.occlusion_texture();
+            let normal_texture = mat.normal_texture();
+            let metallic_roughness = pbr.metallic_roughness_texture();
+            let emissive_factor = mat.emissive_factor();
+            let emissive_strength = mat.emissive_strength().unwrap_or(1.0);
+            let specular = mat.specular();
+            let specular_strength = specular
+                .as_ref()
+                .map_or(0.5, |value| 0.5 * value.specular_factor());
+            let specular_color_factor = specular
+                .as_ref()
+                .map_or([1.0; 3], |value| value.specular_color_factor());
+            let specular_color = Srgba::new(255, 255, 255, 255);
+            let specular_texture = specular.as_ref().and_then(|value| value.specular_texture());
+            let specular_color_texture = specular
+                .as_ref()
+                .and_then(|value| value.specular_color_texture());
+            let specular_map_alpha = specular_texture.is_some();
+            let specular_map_index = specular_texture.and_then(|info| {
+                resolve(
+                    Some(info.texture().source().index()),
+                    TexturePurpose::Specular,
+                )
             });
 
             if let Some(material_index) = mat.index() {
@@ -273,6 +390,45 @@ impl PreparedGltfModel {
             materials.push(PreparedMaterial {
                 base_color,
                 texture_index,
+                ambient_map_index: ambient_texture.as_ref().and_then(|info| {
+                    resolve(
+                        Some(info.texture().source().index()),
+                        TexturePurpose::Ambient,
+                    )
+                }),
+                ambient_strength: ambient_texture
+                    .map_or(1.0, |info| info.strength().clamp(0.0, 1.0)),
+                metallic_roughness_map_index: metallic_roughness.as_ref().and_then(|info| {
+                    resolve(
+                        Some(info.texture().source().index()),
+                        TexturePurpose::MetallicRoughness,
+                    )
+                }),
+                metallic_factor: pbr.metallic_factor().clamp(0.0, 1.0),
+                roughness_factor: pbr.roughness_factor().clamp(0.0, 1.0),
+                normal_map_index: normal_texture.as_ref().and_then(|info| {
+                    resolve(
+                        Some(info.texture().source().index()),
+                        TexturePurpose::Normal,
+                    )
+                }),
+                normal_scale: normal_texture.map_or(1.0, |info| info.scale().max(0.0)),
+                specular_map_index,
+                specular_map_alpha,
+                specular_color_map_index: specular_color_texture.as_ref().and_then(|info| {
+                    resolve(
+                        Some(info.texture().source().index()),
+                        TexturePurpose::SpecularColor,
+                    )
+                }),
+                has_specular_color_map: specular_color_texture.is_some(),
+                specular_color_factor: Vec3::from_array(specular_color_factor),
+                specular_strength,
+                specular_color,
+                emissive_map_index: emissive_texture.as_ref().and_then(|info| {
+                    resolve(Some(info.texture().source().index()), TexturePurpose::Color)
+                }),
+                emissive_color: Vec3::from_array(emissive_factor) * emissive_strength,
             });
         }
         timer.finish();
@@ -390,12 +546,28 @@ impl PreparedGltfModel {
             .materials
             .into_iter()
             .map(|mat| {
-                let diffuse_texture = mat
-                    .texture_index
-                    .and_then(|idx| texture_ids.get(idx).copied());
+                let resolve_texture =
+                    |index: Option<usize>| index.and_then(|index| texture_ids.get(index).copied());
+                let diffuse_texture = resolve_texture(mat.texture_index);
                 scene.register_material(Material {
                     base_color: mat.base_color,
                     diffuse_texture,
+                    ambient_map: resolve_texture(mat.ambient_map_index),
+                    ambient_strength: mat.ambient_strength,
+                    metallic_roughness_map: resolve_texture(mat.metallic_roughness_map_index),
+                    metallic_factor: mat.metallic_factor,
+                    roughness_factor: mat.roughness_factor,
+                    normal_map: resolve_texture(mat.normal_map_index),
+                    normal_scale: mat.normal_scale,
+                    specular_map: resolve_texture(mat.specular_map_index),
+                    specular_map_alpha: mat.specular_map_alpha,
+                    specular_color_map: resolve_texture(mat.specular_color_map_index),
+                    has_specular_color_map: mat.has_specular_color_map,
+                    specular_color_factor: mat.specular_color_factor,
+                    specular_strength: mat.specular_strength,
+                    specular_color: mat.specular_color,
+                    emissive_map: resolve_texture(mat.emissive_map_index),
+                    emissive_color: mat.emissive_color,
                     ..Default::default()
                 })
             })
@@ -476,7 +648,7 @@ mod tests {
     use glam::{EulerRot, Quat, Vec2, Vec3};
     use image::{DynamicImage, RgbaImage};
     use std::io::Cursor;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TemporaryDirectory(PathBuf);
@@ -643,6 +815,36 @@ mod tests {
         let included = collect_reachable_nodes(&children, &[0]).unwrap();
 
         assert_eq!(included, [true, true, false, false]);
+    }
+
+    #[test]
+    fn imports_maps_and_factors_from_bundled_lantern_model() {
+        let model = PreparedGltfModel::load_from_file(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/models/Lantern.glb"),
+            None,
+        )
+        .expect("bundled model should load");
+        let mut scene = Scene::default();
+        model
+            .instantiate_into(&mut scene)
+            .expect("model should instantiate");
+
+        let material = scene
+            .iter()
+            .find_map(|(_, node)| match node.get_content() {
+                crate::graphics::SceneNodeContent::Mesh(_, Some(material_id)) => {
+                    scene.get_material(material_id)
+                }
+                _ => None,
+            })
+            .expect("bundled model should use a material");
+
+        assert!(material.diffuse_texture.is_some());
+        assert!(material.normal_map.is_some());
+        assert!(material.metallic_roughness_map.is_some());
+        assert!(material.emissive_map.is_some());
+        assert!((0.0..=1.0).contains(&material.metallic_factor));
+        assert!((0.0..=1.0).contains(&material.roughness_factor));
     }
 
     #[test]

@@ -61,6 +61,21 @@ pub struct RenderItemSnapshot {
     pub texture_id: Option<TextureId>,
     /// Карта нормалей (если есть)
     pub normal_map_id: Option<TextureId>,
+    /// Масштаб карты нормалей.
+    pub normal_scale: f32,
+    /// Карта metallic-roughness из glTF (metalness — B, roughness — G).
+    pub metallic_roughness_map_id: Option<TextureId>,
+    pub metallic_factor: f32,
+    pub roughness_factor: f32,
+    /// Карта собственного свечения.
+    pub emissive_map_id: Option<TextureId>,
+    /// Карта цвета блика (sRGB).
+    pub specular_color_map_id: Option<TextureId>,
+    pub has_specular_color_map: bool,
+    pub emissive_color: Vec3,
+    pub specular_map_alpha: bool,
+    pub specular_color_factor: Vec3,
+    pub ambient_strength: f32,
     /// Карта смещения (если есть)
     pub displacement_map_id: Option<TextureId>,
     /// Амплитуда смещения в локальных единицах
@@ -187,6 +202,17 @@ impl FramePacket {
                 mesh_id,
                 texture_id: material.diffuse_texture,
                 normal_map_id: material.normal_map,
+                normal_scale: material.normal_scale,
+                metallic_roughness_map_id: material.metallic_roughness_map,
+                metallic_factor: material.metallic_factor,
+                roughness_factor: material.roughness_factor,
+                emissive_map_id: material.emissive_map,
+                specular_color_map_id: material.specular_color_map,
+                has_specular_color_map: material.has_specular_color_map,
+                emissive_color: material.emissive_color,
+                specular_map_alpha: material.specular_map_alpha,
+                specular_color_factor: material.specular_color_factor,
+                ambient_strength: material.ambient_strength,
                 displacement_map_id: material.displacement_map,
                 displacement_scale: material.displacement_scale,
                 specular_map_id: material.specular_map,
@@ -305,6 +331,12 @@ fn upload_mesh_batch_uniforms(
         TextureUnit::from_index(3).ok_or_else(|| simple_error!("Texture unit 3 is unavailable"))?;
     let displacement_unit =
         TextureUnit::from_index(4).ok_or_else(|| simple_error!("Texture unit 4 is unavailable"))?;
+    let metallic_roughness_unit =
+        TextureUnit::from_index(5).ok_or_else(|| simple_error!("Texture unit 5 is unavailable"))?;
+    let emissive_unit =
+        TextureUnit::from_index(6).ok_or_else(|| simple_error!("Texture unit 6 is unavailable"))?;
+    let specular_color_unit =
+        TextureUnit::from_index(7).ok_or_else(|| simple_error!("Texture unit 7 is unavailable"))?;
 
     shader_guard.set_uniform("ambient_color", &frame.ambient_color)?;
     GpuLight::upload_all(&frame.lights, shader_guard)?;
@@ -313,6 +345,9 @@ fn upload_mesh_batch_uniforms(
     shader_guard.set_uniform("specular_map", &specular_unit)?;
     shader_guard.set_uniform("ambient_map", &ambient_unit)?;
     shader_guard.set_uniform("displacement_map", &displacement_unit)?;
+    shader_guard.set_uniform("metallic_roughness_map", &metallic_roughness_unit)?;
+    shader_guard.set_uniform("emissive_map", &emissive_unit)?;
+    shader_guard.set_uniform("specular_color_map", &specular_color_unit)?;
     shader_guard.set_uniform("use_clip_plane", &clip_plane.is_some())?;
     shader_guard.set_uniform("camera_position", &frame.camera_world_pos)?;
 
@@ -340,8 +375,14 @@ fn draw_mesh_items(
         TextureUnit::from_index(3).ok_or_else(|| simple_error!("Texture unit 3 is unavailable"))?;
     let displacement_unit =
         TextureUnit::from_index(4).ok_or_else(|| simple_error!("Texture unit 4 is unavailable"))?;
-    let cubemap_unit =
+    let metallic_roughness_unit =
         TextureUnit::from_index(5).ok_or_else(|| simple_error!("Texture unit 5 is unavailable"))?;
+    let emissive_unit =
+        TextureUnit::from_index(6).ok_or_else(|| simple_error!("Texture unit 6 is unavailable"))?;
+    let specular_color_unit =
+        TextureUnit::from_index(7).ok_or_else(|| simple_error!("Texture unit 7 is unavailable"))?;
+    let cubemap_unit =
+        TextureUnit::from_index(8).ok_or_else(|| simple_error!("Texture unit 8 is unavailable"))?;
 
     for item in items {
         let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
@@ -353,6 +394,14 @@ fn draw_mesh_items(
         shader_guard.set_uniform("model_view_projection", &mvp)?;
         shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
         shader_guard.set_uniform("object_color", &item.base_color)?;
+        shader_guard.set_uniform("normal_scale", &item.normal_scale)?;
+        shader_guard.set_uniform("ambient_strength", &item.ambient_strength)?;
+        shader_guard.set_uniform("metallic_factor", &item.metallic_factor)?;
+        shader_guard.set_uniform("roughness_factor", &item.roughness_factor)?;
+        shader_guard.set_uniform("specular_map_alpha", &item.specular_map_alpha)?;
+        shader_guard.set_uniform("emissive_color", &item.emissive_color)?;
+        shader_guard.set_uniform("specular_color_factor", &item.specular_color_factor)?;
+        shader_guard.set_uniform("has_specular_color_map", &item.has_specular_color_map)?;
         shader_guard.set_uniform("has_displacement_map", &item.displacement_map_id.is_some())?;
         shader_guard.set_uniform("displacement_scale", &item.displacement_scale)?;
 
@@ -372,6 +421,9 @@ fn draw_mesh_items(
         let specular_tex = cache.get_texture_or_fallback(item.specular_map_id);
         let ambient_tex = cache.get_texture_or_fallback(item.ambient_map_id);
         let displacement_tex = cache.get_texture_or_fallback(item.displacement_map_id);
+        let metallic_roughness_tex = cache.get_texture_or_fallback(item.metallic_roughness_map_id);
+        let emissive_tex = cache.get_texture_or_fallback(item.emissive_map_id);
+        let specular_color_tex = cache.get_texture_or_fallback(item.specular_color_map_id);
 
         let mut bound_diffuse = diffuse_tex.bind(shader_guard.get_context_mut(), diffuse_unit)?;
         let mut bound_normal = normal_tex.bind(bound_diffuse.get_context_mut(), normal_unit)?;
@@ -380,12 +432,21 @@ fn draw_mesh_items(
         let mut bound_ambient = ambient_tex.bind(bound_specular.get_context_mut(), ambient_unit)?;
         let mut bound_displacement =
             displacement_tex.bind(bound_ambient.get_context_mut(), displacement_unit)?;
+        let mut bound_metallic_roughness = metallic_roughness_tex.bind(
+            bound_displacement.get_context_mut(),
+            metallic_roughness_unit,
+        )?;
+        let mut bound_emissive =
+            emissive_tex.bind(bound_metallic_roughness.get_context_mut(), emissive_unit)?;
+        let mut bound_specular_color =
+            specular_color_tex.bind(bound_emissive.get_context_mut(), specular_color_unit)?;
 
         if let Some(cubemap) = cubemap {
-            let bound_cubemap = cubemap.bind(bound_displacement.get_context_mut(), cubemap_unit)?;
+            let bound_cubemap =
+                cubemap.bind(bound_specular_color.get_context_mut(), cubemap_unit)?;
             gl_mesh.draw(bound_cubemap.get_context(), None)?;
         } else {
-            gl_mesh.draw(bound_displacement.get_context(), None)?;
+            gl_mesh.draw(bound_specular_color.get_context(), None)?;
         }
     }
 

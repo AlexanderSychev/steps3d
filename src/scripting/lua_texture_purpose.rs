@@ -20,6 +20,8 @@ impl LuaTexturePurpose {
             TexturePurpose::Displacement => "Displacement",
             TexturePurpose::Normal => "Normal",
             TexturePurpose::Specular => "Specular",
+            TexturePurpose::MetallicRoughness => "MetallicRoughness",
+            TexturePurpose::SpecularColor => "SpecularColor",
         }
     }
 }

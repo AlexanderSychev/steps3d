@@ -13,6 +13,10 @@ pub enum TexturePurpose {
     Displacement,
     /// Текстура с картой нормалей
     Normal,
-    /// Текстура с картой отражений
+    /// Текстура с картой бликов
     Specular,
+    /// Линейная карта metallic-roughness (metalness в B, roughness в G)
+    MetallicRoughness,
+    /// Цветная карта блика KHR_materials_specular (sRGB)
+    SpecularColor,
 }

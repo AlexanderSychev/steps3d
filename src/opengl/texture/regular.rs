@@ -30,11 +30,12 @@ impl TryFrom<TexturePurpose> for TextureColorSpace {
 
     fn try_from(value: TexturePurpose) -> Result<Self, Self::Error> {
         match value {
-            TexturePurpose::Color => Ok(TextureColorSpace::Srgb),
+            TexturePurpose::Color | TexturePurpose::SpecularColor => Ok(TextureColorSpace::Srgb),
             TexturePurpose::Ambient
             | TexturePurpose::Displacement
             | TexturePurpose::Normal
-            | TexturePurpose::Specular => Ok(TextureColorSpace::Linear),
+            | TexturePurpose::Specular
+            | TexturePurpose::MetallicRoughness => Ok(TextureColorSpace::Linear),
         }
     }
 }

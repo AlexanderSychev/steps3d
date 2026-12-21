@@ -35,6 +35,16 @@ macro_rules! field_getter {
 }
 
 /// Макрос, генерирующий метод для записи свойства материала
+fn vec3_from_table(value: &Table) -> LuaResult<glam::Vec3> {
+    let vector = glam::Vec3::new(value.get("x")?, value.get("y")?, value.get("z")?);
+    if !vector.is_finite() {
+        return Err(LuaError::RuntimeError(
+            "Vector components must be finite".into(),
+        ));
+    }
+    Ok(vector)
+}
+
 macro_rules! field_setter {
     ($fields:expr, $name:literal, |$instance:ident, $value:ident $(: $value_ty:ty)?| $set_expr:expr) => {
         $fields.add_field_method_set($name, |_, this, $value $(: $value_ty)?| {
@@ -104,6 +114,21 @@ impl LuaStaticMethods for LuaMaterial {
 
                     // Технические текстуры
                     let maybe_ambient_map = params.get::<Option<LuaTexture>>("ambient_map")?;
+                    let maybe_ambient_strength = params.get::<Option<f32>>("ambient_strength")?;
+                    let maybe_metallic_roughness_map =
+                        params.get::<Option<LuaTexture>>("metallic_roughness_map")?;
+                    let maybe_metallic_factor = params.get::<Option<f32>>("metallic_factor")?;
+                    let maybe_roughness_factor = params.get::<Option<f32>>("roughness_factor")?;
+                    let maybe_emissive_map = params.get::<Option<LuaTexture>>("emissive_map")?;
+                    let maybe_specular_color_map =
+                        params.get::<Option<LuaTexture>>("specular_color_map")?;
+                    let maybe_emissive_color = params.get::<Option<Table>>("emissive_color")?;
+                    let emissive_color = maybe_emissive_color
+                        .as_ref()
+                        .map(vec3_from_table)
+                        .transpose()?
+                        .unwrap_or(glam::Vec3::ZERO);
+                    let maybe_normal_scale = params.get::<Option<f32>>("normal_scale")?;
                     let maybe_displacement_map =
                         params.get::<Option<LuaTexture>>("displacement_map")?;
                     let maybe_displacement_scale =
@@ -138,6 +163,23 @@ impl LuaStaticMethods for LuaMaterial {
                             .unwrap_or(Srgba::new(255, 255, 255, 255)),
                         diffuse_texture: maybe_diffuse_texture.map(|texture| texture.get_id()),
                         ambient_map: maybe_ambient_map.map(|texture| texture.get_id()),
+                        ambient_strength: maybe_ambient_strength
+                            .map(|value| value.clamp(0.0, 1.0))
+                            .unwrap_or(1.0),
+                        metallic_roughness_map: maybe_metallic_roughness_map
+                            .map(|texture| texture.get_id()),
+                        metallic_factor: maybe_metallic_factor
+                            .map(|value| value.clamp(0.0, 1.0))
+                            .unwrap_or(0.0),
+                        roughness_factor: maybe_roughness_factor
+                            .map(|value| value.clamp(0.0, 1.0))
+                            .unwrap_or(1.0),
+                        normal_scale: maybe_normal_scale
+                            .filter(|value| value.is_finite())
+                            .unwrap_or(1.0),
+                        emissive_map: maybe_emissive_map.map(|texture| texture.get_id()),
+                        emissive_color,
+                        specular_map_alpha: false,
                         displacement_map: maybe_displacement_map.map(|texture| texture.get_id()),
                         displacement_scale: maybe_displacement_scale
                             .filter(|value| value.is_finite())
@@ -145,6 +187,11 @@ impl LuaStaticMethods for LuaMaterial {
                             .unwrap_or(0.05),
                         normal_map: maybe_normal_map.map(|texture| texture.get_id()),
                         specular_map: maybe_specular_map.map(|texture| texture.get_id()),
+                        specular_color_map: maybe_specular_color_map
+                            .as_ref()
+                            .map(|texture| texture.get_id()),
+                        has_specular_color_map: maybe_specular_color_map.as_ref().is_some(),
+                        specular_color_factor: glam::Vec3::ONE,
                         cubemap: maybe_cubemap.map(|cubemap| cubemap.get_id()),
                         reflection_strength: maybe_reflection_strength
                             .map(|value| value.clamp(0.0, 1.0))
@@ -344,6 +391,242 @@ impl UserData for LuaMaterial {
             }
             material.displacement_scale = value.max(0.0);
             Ok(())
+        });
+
+        // metallic_roughness_map
+        fields.add_field_method_get("metallic_roughness_map", |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError("Material not found".into()))?;
+            if let Some(texture_id) = material.metallic_roughness_map {
+                if !scene_guard.has_texture(texture_id) {
+                    return Err(LuaError::RuntimeError("Texture not found".into()));
+                }
+                Ok(Some(LuaTexture::new(
+                    texture_id,
+                    Arc::clone(&this.state),
+                    Arc::clone(&this.renderer),
+                )))
+            } else {
+                Ok(None)
+            }
+        });
+        field_setter!(fields, "metallic_roughness_map", |material,
+                                                         texture: Option<
+            LuaTexture,
+        >| {
+            material.metallic_roughness_map = texture.map(|texture| texture.get_id());
+            Ok(())
+        });
+
+        // specular_color_map
+        fields.add_field_method_get("specular_color_map", |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|error| LuaError::RuntimeError(error.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|error| LuaError::RuntimeError(error.to_string()))?;
+            let material = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError("Material not found".into()))?;
+            if let Some(texture_id) = material.specular_color_map {
+                if !scene_guard.has_texture(texture_id) {
+                    return Err(LuaError::RuntimeError("Texture not found".into()));
+                }
+                Ok(Some(LuaTexture::new(
+                    texture_id,
+                    Arc::clone(&this.state),
+                    Arc::clone(&this.renderer),
+                )))
+            } else {
+                Ok(None)
+            }
+        });
+        field_setter!(fields, "specular_color_map", |material,
+                                                     texture: Option<
+            LuaTexture,
+        >| {
+            material.specular_color_map = texture.map(|texture| texture.get_id());
+            material.has_specular_color_map = material.specular_color_map.is_some();
+            Ok(())
+        });
+
+        // emissive_map
+        fields.add_field_method_get("emissive_map", |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError("Material not found".into()))?;
+            if let Some(texture_id) = material.emissive_map {
+                if !scene_guard.has_texture(texture_id) {
+                    return Err(LuaError::RuntimeError("Texture not found".into()));
+                }
+                Ok(Some(LuaTexture::new(
+                    texture_id,
+                    Arc::clone(&this.state),
+                    Arc::clone(&this.renderer),
+                )))
+            } else {
+                Ok(None)
+            }
+        });
+        field_setter!(
+            fields,
+            "emissive_map",
+            |material, texture: Option<LuaTexture>| {
+                material.emissive_map = texture.map(|texture| texture.get_id());
+                Ok(())
+            }
+        );
+
+        // emissive_color is a linear Vector3D table.
+        fields.add_field_method_get("emissive_color", |lua, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let color = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError("Material not found".into()))?
+                .emissive_color;
+            lua.create_table_from([("x", color.x), ("y", color.y), ("z", color.z)])
+        });
+        fields.add_field_method_set("emissive_color", |_, this, value: Table| {
+            let color = vec3_from_table(&value)?;
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let mut scene_guard = scene
+                .write()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = scene_guard
+                .get_material_mut(this.id)
+                .ok_or_else(|| LuaError::RuntimeError("Material not found".into()))?;
+            material.emissive_color = color;
+            Ok(())
+        });
+
+        // Материальные карты и параметры PBR, также импортируемые из glTF
+        field_getter!(fields, "ambient_strength", |material| material
+            .ambient_strength);
+        field_setter!(fields, "ambient_strength", |material, value: f32| {
+            material.ambient_strength = value.clamp(0.0, 1.0);
+            Ok(())
+        });
+        field_getter!(fields, "metallic_factor", |material| material
+            .metallic_factor);
+        field_setter!(fields, "metallic_factor", |material, value: f32| {
+            material.metallic_factor = value.clamp(0.0, 1.0);
+            Ok(())
+        });
+        field_getter!(fields, "roughness_factor", |material| material
+            .roughness_factor);
+        field_setter!(fields, "roughness_factor", |material, value: f32| {
+            material.roughness_factor = value.clamp(0.0, 1.0);
+            Ok(())
+        });
+        fields.add_field_method_get("specular_color_factor", |lua, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|error| LuaError::RuntimeError(error.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|error| LuaError::RuntimeError(error.to_string()))?;
+            let color = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError("Material not found".into()))?
+                .specular_color_factor;
+            lua.create_table_from([("x", color.x), ("y", color.y), ("z", color.z)])
+        });
+        fields.add_field_method_set("specular_color_factor", |_, this, value: Table| {
+            let color = vec3_from_table(&value)?;
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|error| LuaError::RuntimeError(error.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let mut scene_guard = scene
+                .write()
+                .map_err(|error| LuaError::RuntimeError(error.to_string()))?;
+            let material = scene_guard
+                .get_material_mut(this.id)
+                .ok_or_else(|| LuaError::RuntimeError("Material not found".into()))?;
+            material.specular_color_factor = color;
+            Ok(())
+        });
+
+        field_getter!(fields, "has_specular_color_map", |material| material
+            .has_specular_color_map);
+        field_setter!(fields, "has_specular_color_map", |material, value: bool| {
+            material.has_specular_color_map = value;
+            Ok(())
+        });
+        field_getter!(fields, "normal_scale", |material| material.normal_scale);
+        field_setter!(fields, "normal_scale", |material, value: f32| {
+            if !value.is_finite() {
+                return Err(LuaError::RuntimeError(
+                    "normal_scale must be finite".to_string(),
+                ));
+            }
+            material.normal_scale = value;
+            Ok(())
+        });
+        fields.add_field_method_get("emissive_color", |lua, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|error| LuaError::RuntimeError(error.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|error| LuaError::RuntimeError(error.to_string()))?;
+            let color = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError("Material not found".into()))?
+                .emissive_color;
+            lua.create_table_from([("x", color.x), ("y", color.y), ("z", color.z)])
         });
 
         // "normal_map"

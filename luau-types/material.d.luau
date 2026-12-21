@@ -51,8 +51,8 @@ end
 --[[
   Материал поверхности.
   Базовый цвет умножается на diffuse-текстуру. Поддерживаются карты AO,
-  смещения вершин, нормалей и силы блика; отражение cubemap смешивается
-  с освещённым albedo отдельно и управляется reflection_strength.
+  смещения вершин, нормалей, metallic-roughness, свечения и блика;
+  отражение cubemap смешивается с освещённым albedo отдельно.
 ]]
 declare extern type Material with
   --[[ Базовый цвет поверхности (белый по-умолчанию) ]]
@@ -61,14 +61,31 @@ declare extern type Material with
   diffuse_texture: Texture?
   --[[ Карта фонового затенения (AO); линейные данные ]]
   ambient_map: Texture?
+  --[[ Сила AO в диапазоне 0..1 (1 по умолчанию) ]]
+  ambient_strength: number
   --[[ Карта смещения вершин по локальной нормали; линейные данные ]]
   displacement_map: Texture?
   --[[ Амплитуда смещения в единицах модели (0.05 по умолчанию; неотрицательная) ]]
   displacement_scale: number
   --[[ Карта нормалей в касательном пространстве; линейные данные ]]
   normal_map: Texture?
-  --[[ Карта силы блика; красный канал умножает specular_strength ]]
+  --[[ Множитель рельефа normal map (1 по умолчанию) ]]
+  normal_scale: number
+  --[[ Карта силы блика; красный канал или alpha glTF ]]
   specular_map: Texture?
+  --[[ Карта цвета блика KHR_materials_specular (RGB sRGB) ]]
+  specular_color_map: Texture?
+  --[[ Применять RGB-множитель specular_color_factor ]]
+  has_specular_color_map: boolean
+  --[[ Факторы металличности (0) и шероховатости (1), диапазон 0..1 ]]
+  metallic_factor: number
+  roughness_factor: number
+  --[[ Карта metallic-roughness glTF: metalness в B, roughness в G ]]
+  metallic_roughness_map: Texture?
+  --[[ Цвет собственного свечения в линейном пространстве ]]
+  emissive_color: Vector3D
+  --[[ Карта собственного свечения (sRGB) ]]
+  emissive_map: Texture?
   --[[ Кубическая текстура окружения ]]
   cubemap: Cubemap?
   --[[ Включить планарное зеркальное отражение ]]
@@ -96,14 +113,31 @@ type NewMaterialOptions = {
   diffuse_texture: Texture?,
   --[[ Карта фонового затенения ]]
   ambient_map: Texture?,
+  --[[ Сила AO в диапазоне 0..1 ]]
+  ambient_strength: number?,
   --[[ Карта смещения вершин по локальной нормали (линейные данные) ]]
   displacement_map: Texture?,
   --[[ Амплитуда смещения в единицах модели (0.05 по умолчанию; неотрицательная) ]]
   displacement_scale: number?,
   --[[ Карта нормалей в касательном пространстве (линейные данные) ]]
   normal_map: Texture?,
-  --[[ Карта силы блика; красный канал умножает specular_strength ]]
+  --[[ Множитель рельефа normal map ]]
+  normal_scale: number?,
+  --[[ Карта силы блика; красный канал или alpha glTF ]]
   specular_map: Texture?,
+  --[[ Карта цвета блика KHR_materials_specular (RGB sRGB) ]]
+  specular_color_map: Texture?,
+  --[[ Применять RGB-множитель specular_color_factor ]]
+  has_specular_color_map: boolean?,
+  --[[ Факторы металличности и шероховатости в диапазоне 0..1 ]]
+  metallic_factor: number?,
+  roughness_factor: number?,
+  --[[ Карта metallic-roughness glTF: metalness в B, roughness в G ]]
+  metallic_roughness_map: Texture?,
+  --[[ Цвет собственного свечения (Vector3D, линейное пространство) ]]
+  emissive_color: Vector3D?,
+  --[[ Карта собственного свечения (sRGB) ]]
+  emissive_map: Texture?,
   --[[ Кубическая текстура ]]
   cubemap: Cubemap?,
   --[[ Флаг зеркального отражения ]]
@@ -178,6 +212,8 @@ export type TexturePurposeModule = {
   Normal: TexturePurpose,
   --[[ Текстура с картой отражений ]]
   Specular: TexturePurpose,
+  --[[ Линейная metallic-roughness карта glTF (metalness в B, roughness в G) ]]
+  MetallicRoughness: TexturePurpose,
 };
 
 --[[ Дополнительные опции для конструктора `cranberry.Texture.new_from_file` ]]

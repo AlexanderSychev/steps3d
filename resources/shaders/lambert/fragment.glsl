@@ -25,6 +25,9 @@ uniform sampler2D diffuse_texture; // Базовый цвет (sRGB)
 uniform sampler2D normal_map;      // Карта нормалей (Linear)
 uniform sampler2D specular_map;    // Карта бликов (Linear)
 uniform sampler2D ambient_map;     // Карта фонового затенения AO (Linear)
+uniform sampler2D metallic_roughness_map; // glTF: roughness=G, metallic=B (Linear)
+uniform sampler2D emissive_map;     // Карта свечения (sRGB)
+uniform sampler2D specular_color_map; // Specular color map KHR (sRGB)
 
 uniform vec4 object_color;
 uniform vec3 ambient_color;
@@ -35,6 +38,14 @@ uniform vec4 reflection_tint;
 uniform vec4 specular_color;
 uniform float specular_strength;
 uniform float shininess;
+uniform float ambient_strength;
+uniform float normal_scale;
+uniform float metallic_factor;
+uniform float roughness_factor;
+uniform bool specular_map_alpha;
+uniform vec3 emissive_color;
+uniform vec3 specular_color_factor;
+uniform bool has_specular_color_map;
 
 uniform int lights_count;
 uniform Light lights[MAX_LIGHTS];
@@ -47,7 +58,10 @@ vec3 evaluate_light(
   vec3 world_pos,
   vec3 view_dir,
   vec3 albedo,
-  float spec_mask
+  vec3 specular_tint,
+  float specular_color_mask,
+  float spec_mask,
+  float effective_shininess
 ) {
   vec3 to_light;
   float attenuation = 1.0;
@@ -84,8 +98,8 @@ vec3 evaluate_light(
   if (diff > 0.0 && effective_spec > 0.0) {
     vec3 half_dir = normalize(to_light + view_dir);
     float spec_angle = max(dot(normal, half_dir), 0.0);
-    float spec = pow(spec_angle, max(shininess, 1.0));
-    specular = spec * effective_spec * specular_color.rgb;
+    float spec = pow(spec_angle, max(effective_shininess, 1.0));
+    specular = spec * effective_spec * specular_tint;
   }
 
   return (diffuse + specular) * light.color * attenuation;
@@ -94,25 +108,41 @@ vec3 evaluate_light(
 void main() {
   // 1. Нормаль из карты нормалей (из касательного пространства в мировое)
   vec3 tangent_normal = texture(normal_map, frag_tex_coords).xyz * 2.0 - 1.0;
-  // Примечание: если рельеф выглядит «вдавленным» (DirectX-формат карты нормалей), раскомментируйте строку ниже:
-  // tangent_normal.y = -tangent_normal.y;
-  vec3 normal = normalize(frag_tbn * tangent_normal);
+  tangent_normal.xy *= normal_scale;
+  vec3 normal = normalize(frag_tbn * normalize(tangent_normal));
 
   vec3 view_dir = normalize(frag_view_dir);
 
   // 2. Сэмплируем текстуры материала
   vec4 tex_sample = texture(diffuse_texture, frag_tex_coords);
   vec3 albedo = tex_sample.rgb * object_color.rgb;
-  float ao = texture(ambient_map, frag_tex_coords).r;
-  float spec_mask = texture(specular_map, frag_tex_coords).r;
+  float ao_sample = texture(ambient_map, frag_tex_coords).r;
+  float ao = mix(1.0, ao_sample, clamp(ambient_strength, 0.0, 1.0));
+  vec4 spec_sample = texture(specular_map, frag_tex_coords);
+  float spec_mask = specular_map_alpha ? spec_sample.a : spec_sample.r;
+  vec4 mr_sample = texture(metallic_roughness_map, frag_tex_coords);
+  float metallic = clamp(metallic_factor * mr_sample.b, 0.0, 1.0);
+  float roughness = clamp(roughness_factor * mr_sample.g, 0.0, 1.0);
+  // glTF PBR-факторы аппроксимируются параметрами классической модели Блинна—Фонга.
+  float effective_shininess = mix(256.0, 2.0, roughness);
+  vec3 diffuse_albedo = albedo * (1.0 - metallic);
+  vec4 specular_color_sample = texture(specular_color_map, frag_tex_coords);
+  vec3 specular_tint = has_specular_color_map
+    ? specular_color_sample.rgb * specular_color_factor
+    : specular_color.rgb * specular_color_factor;
+  specular_tint = mix(specular_tint, albedo, metallic);
+  float specular_color_mask = 0.0;
 
-  // 3. Прямое освещение (Ламберт + Блинн—Фонг) и фоновый свет с учётом AO
+  // 3. Прямое освещение и фоновый свет с учётом AO
   vec3 lit_color = ambient_color * albedo * ao;
   int count = clamp(lights_count, 0, MAX_LIGHTS);
   for (int i = 0; i < count; ++i) {
-    lit_color += evaluate_light(lights[i], normal, frag_world_pos, view_dir, albedo, spec_mask);
+    lit_color += evaluate_light(
+      lights[i], normal, frag_world_pos, view_dir,
+      diffuse_albedo, specular_tint, specular_color_mask, spec_mask, effective_shininess
+    );
   }
-
+  vec3 emission = emissive_color * texture(emissive_map, frag_tex_coords).rgb;
   vec3 final_linear_color = lit_color;
 
   // 4. Зеркальное отражение окружения (уже с рельефной нормалью!)
@@ -124,6 +154,8 @@ void main() {
     float reflection_weight = clamp(reflection_strength, 0.0, 1.0);
     final_linear_color = mix(lit_color, reflection, reflection_weight);
   }
+
+  final_linear_color += emission;
 
   // 5. Линейное пространство -> sRGB
   vec3 srgb = pow(max(final_linear_color, vec3(0.0)), vec3(1.0 / 2.2));
