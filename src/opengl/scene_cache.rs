@@ -98,9 +98,13 @@ impl OpenGlSceneCache {
         render_producer: RenderQueueCommandProducer,
     ) -> SimpleResult<OpenGlSceneCache> {
         let white_pixel: Picture = Picture::try_new(1, 1, Some(Srgba::new(255, 255, 255, 255)))?;
-        let fallback_white_texture =
-            RegularTexture::try_from_picture_async(render_producer.clone(), &white_pixel, None)
-                .await?;
+        let fallback_white_texture = RegularTexture::try_from_picture_async(
+            render_producer.clone(),
+            &white_pixel,
+            None,
+            None,
+        )
+        .await?;
         Ok(Self {
             render_producer,
             meshes: RwLock::new(BTreeMap::new()),

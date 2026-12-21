@@ -11,6 +11,7 @@ use super::lua_mesh::LuaMesh;
 use super::lua_mipmap_filter::register_mipmap_filter;
 use super::lua_pivot::LuaPivot;
 use super::lua_texture::LuaTexture;
+use super::lua_texture_purpose::register_texture_purpose;
 use super::lua_utils::{ScriptTaskGroup, create_utils_table};
 use crate::graphics::{NodeId, Scene, SharedScene};
 use crate::opengl::RenderPipeline;
@@ -354,6 +355,7 @@ async fn run_luau_vm(
         LuaLight::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
     cranberry.set("MipmapFilter", register_mipmap_filter(&lua)?)?;
+    cranberry.set("TexturePurpose", register_texture_purpose(&lua)?)?;
     cranberry.set(
         "Cubemap",
         LuaCubemap::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,

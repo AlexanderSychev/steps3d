@@ -108,8 +108,7 @@ impl LuaStaticMethods for LuaMaterial {
                         params.get::<Option<LuaColor>>("reflection_tint")?;
                     let maybe_opacity = params.get::<Option<f32>>("opacity")?;
                     let maybe_specular_color = params.get::<Option<LuaColor>>("specular_color")?;
-                    let maybe_specular_strength =
-                        params.get::<Option<f32>>("specular_strength")?;
+                    let maybe_specular_strength = params.get::<Option<f32>>("specular_strength")?;
                     let maybe_shininess = params.get::<Option<f32>>("shininess")?;
 
                     Material {
@@ -313,11 +312,16 @@ impl UserData for LuaMaterial {
         });
 
         // "specular_strength"
-        field_getter!(fields, "specular_strength", |material| material.specular_strength);
-        field_setter!(fields, "specular_strength", |material, specular_strength: f32| {
-            material.specular_strength = specular_strength.max(0.0);
-            Ok(())
-        });
+        field_getter!(fields, "specular_strength", |material| material
+            .specular_strength);
+        field_setter!(
+            fields,
+            "specular_strength",
+            |material, specular_strength: f32| {
+                material.specular_strength = specular_strength.max(0.0);
+                Ok(())
+            }
+        );
 
         // "shininess"
         field_getter!(fields, "shininess", |material| material.shininess);

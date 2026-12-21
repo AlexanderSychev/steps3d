@@ -6,7 +6,7 @@ use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::shader_object::Shader;
 use super::uniform::{UniformData, UniformMetadata};
 use crate::utils::Rollbacker;
-use simple_error::{bail, simple_error, SimpleResult};
+use simple_error::{SimpleResult, bail, simple_error};
 use std::num::NonZeroU32;
 
 /// Управляющая структура для шейдерных программ контекста OpenGL.
@@ -136,10 +136,7 @@ impl<'guard, 'native> ProgramBindGuard<'guard, 'native> {
         // OpenGL может вырезать uniform-переменную (если она не используется, например), поэтому это не считается ошибкой.
         if let Some(&info) = self.descriptor.get_uniform_metadata().get(name) {
             if !T::is_compatible_with(info.get_opengl_type()) {
-                bail!(
-                    "Invalid type of uniform variable \"{}\"",
-                    name
-                );
+                bail!("Invalid type of uniform variable \"{}\"", name);
             }
             value.set_uniform_value(info.get_location())?;
             Ok(true)

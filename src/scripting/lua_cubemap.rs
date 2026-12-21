@@ -6,7 +6,9 @@ use super::lua_mipmap_filter::LuaMipmapFilter;
 use crate::graphics::{CubemapId, CubemapTexture, CubemapTextureParams};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
-use mlua::{Error as LuaError, Lua, Result as LuaResult, Table as LuaTable, UserData, FromLua, Value};
+use mlua::{
+    Error as LuaError, FromLua, Lua, Result as LuaResult, Table as LuaTable, UserData, Value,
+};
 use std::sync::Arc;
 
 /// Макрос, генерирующий код для проброса поля объекта кубической карты в Luau-скрипты

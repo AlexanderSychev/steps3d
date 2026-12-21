@@ -2,6 +2,10 @@
 declare extern type MipmapFilter with
 end
 
+--[[ Назначение текстуры ]]
+declare extern type TexturePurpose with
+end
+
 --[[ Изменямый пиксель (для метода `bulk_set_pixel` класса `Texture`) ]]
 export type BulkSetPixelItem = {
   --[[ Координата пикселя по ширине ]]
@@ -119,7 +123,7 @@ export type NewCubemapParams = {
   filter: MipmapFilter?,
 }
 
---[[ Стетические методы кубической текстуры ]]
+--[[ Статические методы кубической текстуры ]]
 export type CubemapModule = {
   --[[ Загрузить новую кубическую текстуру ]]
   new: (params: NewCubemapParams) -> Cubemap,
@@ -139,14 +143,29 @@ export type MipmapFilterModule = {
   Lanczos3: MipmapFilter,
 }
 
+--[[ Назначение текстуры ]]
+export type TexturePurpose = {
+  --[[ Обычная текстура с цветами ]]
+  Color: TexturePurpose,
+  --[[ Текстура с картой окружения ]]
+  Ambient: TexturePurpose,
+  --[[ Текстура с картой смещения ]]
+  Displacement: TexturePurpose,
+  --[[ Текстура с картой нормалей ]]
+  Normal: TexturePurpose,
+  --[[ Текстура с картой отражений ]]
+  Specular: TexturePurpose,
+};
+
 --[[ Модуль для работы с текстурами ]]
 export type TextureModule = {
   --[[
     Загрузить текстуру из файла
     @param path Путь до файла текстуры
     @param filter Фильтр для построения MIP-уровней (Lanczos3 по умолчанию)
+    @param purpose Предназначение текстуры
   ]]
-  new_from_file: (path: string, filter: MipmapFilter?) -> Texture,
+  new_from_file: (path: string, filter: MipmapFilter?, purpose: TexturePurpose?) -> Texture,
   --[[
     Создать "пустую" текстуру
     @param width Ширина в пикселях
@@ -154,7 +173,7 @@ export type TextureModule = {
     @param fill Цвет заливки (черный по-умолчанию)
     @param filter Фильтр для построения MIP-уровней (Lanczos3 по умолчанию)
   ]]
-  new: (width: number, height: number, fill: Color?, filter: MipmapFilter?) -> Texture,
+  new: (width: number, height: number, fill: Color?, filter: MipmapFilter?, purpose: TexturePurpose?) -> Texture,
 }
 
 --[[ Модуль для работы с материалами ]]

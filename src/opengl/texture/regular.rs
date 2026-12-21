@@ -11,10 +11,33 @@ use super::parameter::{
 use super::pixel_storage::{PixelAlignment, PixelAlignmentGuard, PixelStorageParamsGroup};
 use super::target::{MipmappedTextureTarget, TextureUnit};
 use super::texture_manager::TextureBindingGuard;
-use crate::graphics::{MipMappedTexture, Picture};
+use crate::graphics::{MipMappedTexture, Picture, TexturePurpose};
 use crate::utils::Rollbacker;
 use simple_error::{SimpleError, SimpleResult, bail, simple_error};
 use std::num::NonZeroU32;
+
+/// Цветовое пространство хранения текстуры в видеопамяти
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextureColorSpace {
+    /// Цветное изображение (Albedo / Diffuse) — хранится как GL_SRGB8_ALPHA8
+    #[default]
+    Srgb,
+    /// Линейные данные (Normal Map, Specular, AO, Height) — хранится как GL_RGBA8
+    Linear,
+}
+impl TryFrom<TexturePurpose> for TextureColorSpace {
+    type Error = SimpleError;
+
+    fn try_from(value: TexturePurpose) -> Result<Self, Self::Error> {
+        match value {
+            TexturePurpose::Color => Ok(TextureColorSpace::Srgb),
+            TexturePurpose::Ambient
+            | TexturePurpose::Displacement
+            | TexturePurpose::Normal
+            | TexturePurpose::Specular => Ok(TextureColorSpace::Linear),
+        }
+    }
+}
 
 /// Применить настройки по умолчанию для текстуры, созданной из изображения:
 ///   - Повторение по осям S/T;
@@ -98,12 +121,15 @@ fn generate_texture() -> SimpleResult<NonZeroU32> {
 }
 
 /// Получить форматы и назначение текстуры
-fn get_formats_and_target() -> SimpleResult<(i32, u32, MipmappedTextureTarget)> {
-    // Форматы текстуры
-    let gl_gpu_format = i32::try_from(gl::SRGB8_ALPHA8).map_err(SimpleError::from)?;
+fn get_formats_and_target(
+    color_space: TextureColorSpace,
+) -> SimpleResult<(i32, u32, MipmappedTextureTarget)> {
+    let internal_format = match color_space {
+        TextureColorSpace::Srgb => gl::SRGB8_ALPHA8,
+        TextureColorSpace::Linear => gl::RGBA8,
+    };
+    let gl_gpu_format = i32::try_from(internal_format).map_err(SimpleError::from)?;
     let gl_app_format = gl::RGBA;
-
-    // Назначение текстуры
     let target = MipmappedTextureTarget::Texture2d;
 
     Ok((gl_gpu_format, gl_app_format, target))
@@ -133,6 +159,8 @@ pub struct RegularTexture {
     width: usize,
     /// Высота текстуры в пикселях
     height: usize,
+    /// Цветовое пространство текстуры
+    color_space: TextureColorSpace,
     /// Отправитель команд OpenGL
     render_producer: RenderQueueCommandProducer,
 }
@@ -165,6 +193,7 @@ impl RegularTexture {
     /// Загрузить текстуру в GPU из изображения. Параметры
     ///   - `context`: ссылка на текущий контекст OpenGL;
     ///   - `pic`: изображение текстуры (MIP-уровни будут созданы на стороне OpenGL);
+    ///   - `color_space`: цветовое пространство текстуры;
     ///   - `maybe_unit`: опциональный слот текстуры для привязки;
     ///   - `configure`: коллбэк для задания настроек текстуры;
     ///
@@ -172,6 +201,7 @@ impl RegularTexture {
     fn init_from_picture<F>(
         context: &mut OpenGlContext,
         pic: &Picture,
+        color_space: TextureColorSpace,
         maybe_unit: Option<TextureUnit>,
         configure: F,
     ) -> SimpleResult<TextureId>
@@ -191,7 +221,7 @@ impl RegularTexture {
         let (gl_width, gl_height) = validate_width(context, pic.get_width(), pic.get_height())?;
 
         // Форматы и назначение текстуры
-        let (gl_gpu_format, gl_app_format, target) = get_formats_and_target()?;
+        let (gl_gpu_format, gl_app_format, target) = get_formats_and_target(color_space)?;
 
         // Переворачиваем изображение по вертикали (OpenGL ожидает начало координат в левом нижнем углу))
         let flipped_pixels = flip_rows_vertically(pic.get_pixels(), pic.get_width());
@@ -261,6 +291,7 @@ impl RegularTexture {
     /// Создать текстуру из изображения и загрузить ее в GPU в текущем контексте OpenGL. Параметры:
     ///   - `context`: ссылка на текущий контекст OpenGL;
     ///   - `pic`: изображение текстуры (MIP-уровни будут созданы на стороне OpenGL);
+    ///   - `maybe_color_space`: опциональное цветовое пространство (`TextureColorSpace::Srgb` по умолчанию);
     ///   - `maybe_unit`: опциональный слот текстуры для привязки;
     ///   - `configure`: коллбэк для задания настроек текстуры;
     ///
@@ -268,6 +299,7 @@ impl RegularTexture {
     pub fn try_from_picture_with_configure_in_context<F>(
         context: &mut OpenGlContext,
         pic: &Picture,
+        maybe_color_space: Option<TextureColorSpace>,
         maybe_unit: Option<TextureUnit>,
         configure: F,
     ) -> SimpleResult<Self>
@@ -276,13 +308,15 @@ impl RegularTexture {
             + Send
             + 'static,
     {
+        let color_space = maybe_color_space.unwrap_or_default();
         let width = pic.get_width();
         let height = pic.get_height();
-        let id = Self::init_from_picture(context, pic, maybe_unit, configure)?;
+        let id = Self::init_from_picture(context, pic, color_space, maybe_unit, configure)?;
         Ok(Self {
             id,
             width,
             height,
+            color_space,
             render_producer: context.render_command_producer(),
         })
     }
@@ -291,6 +325,7 @@ impl RegularTexture {
     /// Параметры:
     ///   - `context`: ссылка на текущий контекст OpenGL;
     ///   - `pic`: изображение текстуры (MIP-уровни будут созданы на стороне OpenGL);
+    ///   - `maybe_color_space`: опциональное цветовое пространство (`TextureColorSpace::Srgb` по умолчанию);
     ///   - `maybe_unit`: опциональный слот текстуры для привязки;
     ///   - `configure`: коллбэк для задания настроек текстуры;
     ///
@@ -298,11 +333,13 @@ impl RegularTexture {
     pub fn try_from_picture_in_context(
         context: &mut OpenGlContext,
         pic: &Picture,
+        maybe_color_space: Option<TextureColorSpace>,
         maybe_unit: Option<TextureUnit>,
     ) -> SimpleResult<Self> {
         Self::try_from_picture_with_configure_in_context(
             context,
             pic,
+            maybe_color_space,
             maybe_unit,
             default_picture_configure,
         )
@@ -311,6 +348,7 @@ impl RegularTexture {
     /// Создать текстуру из изображения и загрузить ее в GPU асинхронно. Параметры:
     ///   - `render_producer`: отправитель команд в OpenGL;
     ///   - `pic`: изображение текстуры (MIP-уровни будут созданы на стороне OpenGL);
+    ///   - `maybe_color_space`: опциональное цветовое пространство (`TextureColorSpace::Srgb` по умолчанию);
     ///   - `maybe_unit`: опциональный слот текстуры для привязки;
     ///   - `configure`: коллбэк для задания настроек текстуры;
     ///
@@ -318,6 +356,7 @@ impl RegularTexture {
     pub async fn try_from_picture_with_configure_async<F>(
         render_producer: RenderQueueCommandProducer,
         pic: &Picture,
+        maybe_color_space: Option<TextureColorSpace>,
         maybe_unit: Option<TextureUnit>,
         configure: F,
     ) -> SimpleResult<Self>
@@ -328,9 +367,10 @@ impl RegularTexture {
     {
         let width = pic.get_width();
         let height = pic.get_height();
+        let color_space: TextureColorSpace = maybe_color_space.unwrap_or_default();
         let pic = pic.clone();
         let init_handle = render_producer.publish(move |context: &mut OpenGlContext| {
-            Self::init_from_picture(context, &pic, maybe_unit, configure)
+            Self::init_from_picture(context, &pic, color_space, maybe_unit, configure)
         });
         let id = init_handle.await??;
 
@@ -338,6 +378,7 @@ impl RegularTexture {
             id,
             width,
             height,
+            color_space,
             render_producer: render_producer.clone(),
         })
     }
@@ -353,11 +394,13 @@ impl RegularTexture {
     pub async fn try_from_picture_async(
         render_producer: RenderQueueCommandProducer,
         pic: &Picture,
+        maybe_color_space: Option<TextureColorSpace>,
         maybe_unit: Option<TextureUnit>,
     ) -> SimpleResult<Self> {
         Self::try_from_picture_with_configure_async(
             render_producer,
             pic,
+            maybe_color_space,
             maybe_unit,
             default_picture_configure,
         )
@@ -367,6 +410,7 @@ impl RegularTexture {
     /// Загрузить текстуру в GPU из изображения. Параметры
     ///   - `context`: ссылка на текущий контекст OpenGL;
     ///   - `mipmapped`: текстура с готовыми MIP-уровнями;
+    ///   - `color_space`: цветовое пространство текстуры;
     ///   - `maybe_unit`: опциональный слот текстуры для привязки;
     ///   - `configure`: коллбэк для задания настроек текстуры;
     ///
@@ -374,6 +418,7 @@ impl RegularTexture {
     fn init_from_mip_mapped<F>(
         context: &mut OpenGlContext,
         mipmapped: &MipMappedTexture,
+        color_space: TextureColorSpace,
         maybe_unit: Option<TextureUnit>,
         configure: F,
     ) -> SimpleResult<TextureId>
@@ -392,7 +437,7 @@ impl RegularTexture {
             validate_width(context, mipmapped.get_width(), mipmapped.get_height())?;
 
         // Форматы и назначение текстуры
-        let (gl_gpu_format, gl_app_format, target) = get_formats_and_target()?;
+        let (gl_gpu_format, gl_app_format, target) = get_formats_and_target(color_space)?;
 
         // Переворачиваем изображение по вертикали (OpenGL ожидает начало координат в левом нижнем углу))
         let mut flipped_levels: Vec<Vec<palette::Srgba<u8>>> =
@@ -494,13 +539,16 @@ impl RegularTexture {
             + Send
             + 'static,
     {
+        let color_space = TextureColorSpace::try_from(mipmapped.get_purpose())?;
         let width = mipmapped.get_width();
         let height = mipmapped.get_height();
-        let id = Self::init_from_mip_mapped(context, mipmapped, maybe_unit, configure)?;
+        let id =
+            Self::init_from_mip_mapped(context, mipmapped, color_space, maybe_unit, configure)?;
         Ok(Self {
             id,
             width,
             height,
+            color_space,
             render_producer: context.render_command_producer(),
         })
     }
@@ -546,10 +594,11 @@ impl RegularTexture {
     {
         let width = mipmapped.get_width();
         let height = mipmapped.get_height();
+        let color_space = TextureColorSpace::try_from(mipmapped.get_purpose())?;
 
         let mipmapped = mipmapped.clone();
         let init_handle = render_producer.publish(move |context: &mut OpenGlContext| {
-            Self::init_from_mip_mapped(context, &mipmapped, maybe_unit, configure)
+            Self::init_from_mip_mapped(context, &mipmapped, color_space, maybe_unit, configure)
         });
         let id = init_handle.await??;
 
@@ -557,6 +606,7 @@ impl RegularTexture {
             id,
             width,
             height,
+            color_space,
             render_producer,
         })
     }
@@ -601,10 +651,7 @@ impl RegularTexture {
         let gl_height = i32::try_from(height).map_err(|err| simple_error!(err.to_string()))?;
 
         // Форматы текстуры
-        let gl_app_format = gl::RGBA;
-
-        // Назначение текстуры
-        let target = MipmappedTextureTarget::Texture2d;
+        let (_, gl_app_format, target) = get_formats_and_target(self.color_space)?;
 
         let mut flipped_levels: Vec<Vec<palette::Srgba<u8>>> =
             Vec::with_capacity(mipmapped.get_mip_levels_count());

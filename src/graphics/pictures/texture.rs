@@ -3,6 +3,7 @@
 use super::super::revision::Revision;
 use super::mipmapping::MipMappedTextureGenerator;
 use super::picture::Picture;
+use super::purpose::TexturePurpose;
 use image::{ImageReader, imageops::FilterType};
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
@@ -15,6 +16,8 @@ use std::path::Path;
 pub struct MipMappedTexture {
     /// Версия текстуры ("поднимается" при каждом изменении)
     revision: Revision,
+    /// Предназначение текстуры
+    purpose: TexturePurpose,
     /// Ширина в пикселях
     width: usize,
     /// Высота в пикселях
@@ -28,7 +31,7 @@ impl TryFrom<Picture> for MipMappedTexture {
     type Error = simple_error::SimpleError;
 
     fn try_from(picture: Picture) -> SimpleResult<Self> {
-        Self::try_from_picture(picture, None)
+        Self::try_from_picture(picture, None, None)
     }
 }
 impl MipMappedTexture {
@@ -97,6 +100,7 @@ impl MipMappedTexture {
     pub fn try_from_picture(
         picture: Picture,
         maybe_filter: Option<FilterType>,
+        maybe_purpose: Option<TexturePurpose>,
     ) -> SimpleResult<Self> {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
         let pixels = MipMappedTextureGenerator::Pixels(picture.get_pixels().to_vec())
@@ -105,6 +109,7 @@ impl MipMappedTexture {
             revision: Revision::new(),
             width: picture.get_width(),
             height: picture.get_height(),
+            purpose: maybe_purpose.unwrap_or_default(),
             filter,
             pixels,
         })
@@ -114,13 +119,18 @@ impl MipMappedTexture {
     pub fn try_from_file<P: AsRef<Path>>(
         path: P,
         maybe_filter: Option<FilterType>,
+        maybe_purpose: Option<TexturePurpose>,
     ) -> SimpleResult<Self> {
         let bytes = read_sync(path).map_err(|err| simple_error!(err.to_string()))?;
-        Self::try_from_bytes(&bytes, maybe_filter)
+        Self::try_from_bytes(&bytes, maybe_filter, maybe_purpose)
     }
 
     /// Создать текстуру из набора байт с автоматическим созданием MIP-уровней
-    pub fn try_from_bytes(bytes: &[u8], maybe_filter: Option<FilterType>) -> SimpleResult<Self> {
+    pub fn try_from_bytes(
+        bytes: &[u8],
+        maybe_filter: Option<FilterType>,
+        maybe_purpose: Option<TexturePurpose>,
+    ) -> SimpleResult<Self> {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
         let reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
@@ -146,6 +156,7 @@ impl MipMappedTexture {
 
         Ok(MipMappedTexture {
             revision: Revision::new(),
+            purpose: maybe_purpose.unwrap_or_default(),
             width,
             height,
             filter,
@@ -238,6 +249,11 @@ impl MipMappedTexture {
     pub fn get_revision(&self) -> Revision {
         self.revision
     }
+
+    /// Получить предназначение текстуры
+    pub fn get_purpose(&self) -> TexturePurpose {
+        self.purpose
+    }
 }
 
 #[cfg(test)]
@@ -252,7 +268,7 @@ mod tests {
 
     fn new_mip_texture(width: usize, height: usize, fill: Srgba<u8>) -> MipMappedTexture {
         let picture = Picture::try_new(width, height, Some(fill)).unwrap();
-        MipMappedTexture::try_from_picture(picture, Some(FilterType::Lanczos3)).unwrap()
+        MipMappedTexture::try_from_picture(picture, Some(FilterType::Lanczos3), None).unwrap()
     }
 
     #[test]
@@ -263,7 +279,7 @@ mod tests {
         let mut expected_picture = Picture::try_new(4, 4, Some(original)).unwrap();
         assert!(expected_picture.set_pixel(1, 2, replacement));
         let expected_texture =
-            MipMappedTexture::try_from_picture(expected_picture, Some(FilterType::Lanczos3))
+            MipMappedTexture::try_from_picture(expected_picture, Some(FilterType::Lanczos3), None)
                 .unwrap();
 
         assert!(texture.set_pixel(1, 2, replacement));

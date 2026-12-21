@@ -4,6 +4,7 @@ use super::lua_color::LuaColor;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_errors::simple_error_to_lua_error;
 use super::lua_mipmap_filter::LuaMipmapFilter;
+use super::lua_texture_purpose::LuaTexturePurpose;
 use crate::graphics::TextureId;
 use crate::graphics::{MipMappedTexture, Picture};
 use crate::opengl::RenderPipeline;
@@ -101,7 +102,12 @@ impl LuaStaticMethods for LuaTexture {
             texture_subtable.set(
                 "new_from_file",
                 lua.create_async_function(
-                    move |_, (path, maybe_filter): (String, Option<LuaMipmapFilter>)| {
+                    move |_,
+                          (path, maybe_filter, maybe_purpose): (
+                        String,
+                        Option<LuaMipmapFilter>,
+                        Option<LuaTexturePurpose>,
+                    )| {
                         let renderer = Arc::clone(&renderer);
                         let state_for_new = Arc::clone(&state);
                         async move {
@@ -115,6 +121,7 @@ impl LuaStaticMethods for LuaTexture {
                                 MipMappedTexture::try_from_bytes(
                                     &bytes,
                                     maybe_filter.map(|value| value.into()),
+                                    maybe_purpose.map(|value| value.into()),
                                 )
                             })
                             .await
@@ -139,11 +146,12 @@ impl LuaStaticMethods for LuaTexture {
                 "new",
                 lua.create_async_function(
                     move |_,
-                          (width, height, maybe_fill, maybe_filter): (
+                          (width, height, maybe_fill, maybe_filter, maybe_purpose): (
                         usize,
                         usize,
                         Option<LuaColor>,
                         Option<LuaMipmapFilter>,
+                        Option<LuaTexturePurpose>,
                     )| {
                         let renderer = Arc::clone(&renderer);
                         let state_for_new = Arc::clone(&state);
@@ -157,6 +165,7 @@ impl LuaStaticMethods for LuaTexture {
                                 MipMappedTexture::try_from_picture(
                                     picture,
                                     maybe_filter.map(|value| value.into()),
+                                    maybe_purpose.map(|value| value.into()),
                                 )
                             })
                             .await

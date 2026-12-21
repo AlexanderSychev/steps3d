@@ -234,7 +234,11 @@ impl PreparedGltfModel {
             texture_indices[image_index] = Some(textures.len());
 
             let timer = ExecutionTimer::new("create texture");
-            textures.push(MipMappedTexture::try_from_picture(picture, maybe_filter)?);
+            textures.push(MipMappedTexture::try_from_picture(
+                picture,
+                maybe_filter,
+                None,
+            )?);
             timer.finish();
         }
         timer.finish();

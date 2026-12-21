@@ -13,6 +13,7 @@ mod lua_mipmap_filter;
 mod lua_pivot;
 mod lua_scene;
 mod lua_texture;
+mod lua_texture_purpose;
 mod lua_utils;
 
 pub use lua_engine::{LuaApplicationState, ScriptExit, spawn_script_engine};
