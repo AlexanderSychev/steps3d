@@ -18,7 +18,7 @@ local cubemap = cranberry.Cubemap.new({
 });
 
 -- 1. Ресурсы и материалы
-local crate_tex = cranberry.Texture.new_from_file("./resources/textures/crate.png")
+local crate_tex = cranberry.Texture.new_from_file("./resources/textures/crate/color.png")
 local crate_mat = cranberry.Material.new({ diffuse_texture = crate_tex })
 
 local floor_mat = cranberry.Material.new({
