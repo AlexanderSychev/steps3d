@@ -107,6 +107,10 @@ impl LuaStaticMethods for LuaMaterial {
                     let maybe_reflection_tint =
                         params.get::<Option<LuaColor>>("reflection_tint")?;
                     let maybe_opacity = params.get::<Option<f32>>("opacity")?;
+                    let maybe_specular_color = params.get::<Option<LuaColor>>("specular_color")?;
+                    let maybe_specular_strength =
+                        params.get::<Option<f32>>("specular_strength")?;
+                    let maybe_shininess = params.get::<Option<f32>>("shininess")?;
 
                     Material {
                         mirror: maybe_mirror.unwrap_or(false),
@@ -127,6 +131,15 @@ impl LuaStaticMethods for LuaMaterial {
                         opacity: maybe_opacity
                             .map(|value| value.clamp(0.0, 1.0))
                             .unwrap_or(1.0),
+                        specular_color: maybe_specular_color
+                            .map(|color| Srgba::<u8>::from(color))
+                            .unwrap_or(Srgba::new(255, 255, 255, 255)),
+                        specular_strength: maybe_specular_strength
+                            .map(|value| value.max(0.0))
+                            .unwrap_or(0.5),
+                        shininess: maybe_shininess
+                            .map(|value| value.clamp(2.0, 256.0))
+                            .unwrap_or(32.0),
                     }
                 } else {
                     Material::default()
@@ -287,6 +300,29 @@ impl UserData for LuaMaterial {
         field_getter!(fields, "opacity", |material| material.opacity);
         field_setter!(fields, "opacity", |material, opacity: f32| {
             material.opacity = opacity.clamp(0.0, 1.0);
+            Ok(())
+        });
+
+        // "specular_color"
+        field_getter!(fields, "specular_color", |material| LuaColor::from(
+            material.specular_color
+        ));
+        field_setter!(fields, "specular_color", |material, color: LuaColor| {
+            material.specular_color = color.into();
+            Ok(())
+        });
+
+        // "specular_strength"
+        field_getter!(fields, "specular_strength", |material| material.specular_strength);
+        field_setter!(fields, "specular_strength", |material, specular_strength: f32| {
+            material.specular_strength = specular_strength.max(0.0);
+            Ok(())
+        });
+
+        // "shininess"
+        field_getter!(fields, "shininess", |material| material.shininess);
+        field_setter!(fields, "shininess", |material, shininess: f32| {
+            material.shininess = shininess.clamp(2.0, 256.0);
             Ok(())
         });
     }

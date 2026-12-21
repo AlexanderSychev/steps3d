@@ -65,6 +65,12 @@ pub struct RenderItemSnapshot {
     pub reflection_strength: f32,
     /// Цвет отражения окружения
     pub reflection_tint: Srgba<u8>,
+    /// Цвет блика (для диэлектриков — белый, для металлов — оттенок металла)
+    pub specular_color: Srgba<u8>,
+    /// Сила блика (>= 0.0)
+    pub specular_strength: f32,
+    /// Блеск / резкость блика (обычно от 2.0 до 256.0)
+    pub shininess: f32,
     /// Модельная матрица
     pub model: Mat4,
     /// Нормальная матрица (для преобразования нормалей)
@@ -173,6 +179,9 @@ impl FramePacket {
                 cubemap_id: material.cubemap,
                 reflection_strength: material.reflection_strength,
                 reflection_tint: material.reflection_tint,
+                specular_color: material.specular_color,
+                specular_strength: material.specular_strength,
+                shininess: material.shininess,
                 model,
                 normal_matrix,
                 base_color: material.base_color,
@@ -320,6 +329,9 @@ fn draw_mesh_items(
         shader_guard.set_uniform("use_cubemap", &cubemap.is_some())?;
         shader_guard.set_uniform("reflection_strength", &item.reflection_strength)?;
         shader_guard.set_uniform("reflection_tint", &item.reflection_tint)?;
+        shader_guard.set_uniform("specular_color", &item.specular_color)?;
+        shader_guard.set_uniform("specular_strength", &item.specular_strength)?;
+        shader_guard.set_uniform("shininess", &item.shininess)?;
 
         let texture = cache.get_texture_or_fallback(item.texture_id);
         let mut bound_texture =

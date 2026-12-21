@@ -28,17 +28,26 @@ in vec3 frag_view_dir;   //
 uniform sampler2D diffuse_texture; // Текстура
 uniform vec4 object_color;         // Цвет объекта
 uniform vec3 ambient_color;        // Цвет фонового освещения
-uniform bool use_cubemap;         // Использовать кубическую текстуру
-uniform samplerCube cubemap;      // Кубическая текстура
+uniform bool use_cubemap;          // Использовать кубическую текстуру
+uniform samplerCube cubemap;       // Кубическая текстура
 uniform float reflection_strength; // Сила отражения в диапазоне [0, 1]
 uniform vec4 reflection_tint;      // Тонировка отражения
+uniform vec4 specular_color;       // Линейный RGB цвет блика
+uniform float specular_strength;   // Множитель яркости блика
+uniform float shininess;           // Показатель степени блика (>= 1.0)
 
 uniform int lights_count;
 uniform Light lights[MAX_LIGHTS];
 
 out vec4 out_color;
 
-vec3 evaluate_light(Light light, vec3 normal, vec3 world_pos, vec3 albedo) {
+vec3 evaluate_light(
+  Light light,
+  vec3 normal,
+  vec3 world_pos,
+  vec3 view_dir,
+  vec3 albedo
+) {
   vec3 to_light;
   float attenuation = 1.0;
 
@@ -52,7 +61,6 @@ vec3 evaluate_light(Light light, vec3 normal, vec3 world_pos, vec3 albedo) {
     }
     to_light = offset / max(dist, 0.0001);
 
-    // Затухание с плавным обнулением на границе range
     float ratio = dist / light.range;
     float window = pow(clamp(1.0 - pow(ratio, 4.0), 0.0, 1.0), 2.0);
     attenuation = window / (1.0 + dist * dist);
@@ -65,8 +73,20 @@ vec3 evaluate_light(Light light, vec3 normal, vec3 world_pos, vec3 albedo) {
     }
   }
 
+  // Диффузная составляющая (Ламберт)
   float diff = max(dot(normal, to_light), 0.0);
-  return diff * light.color * albedo * attenuation;
+  vec3 diffuse = diff * albedo;
+
+  // Бликовая составляющая (Блинн — Фонг)
+  vec3 specular = vec3(0.0);
+  if (diff > 0.0 && specular_strength > 0.0) {
+    vec3 half_dir = normalize(to_light + view_dir);
+    float spec_angle = max(dot(normal, half_dir), 0.0);
+    float spec = pow(spec_angle, max(shininess, 1.0));
+    specular = spec * specular_strength * specular_color.rgb;
+  }
+
+  return (diffuse + specular) * light.color * attenuation;
 }
 
 void main() {
@@ -77,14 +97,14 @@ void main() {
   vec4 tex_sample = texture(diffuse_texture, frag_tex_coords);
   vec3 albedo = tex_sample.rgb * object_color.rgb;
 
-  // 2. Диффузное освещение по Ламберту
-  vec3 diffuse_light = ambient_color * albedo;
+  // 2. Прямое освещение (Ламберт + блики Блинна — Фонга) и фоновый свет
+  vec3 lit_color = ambient_color * albedo;
   int count = clamp(lights_count, 0, MAX_LIGHTS);
   for (int i = 0; i < count; ++i) {
-    diffuse_light += evaluate_light(lights[i], normal, frag_world_pos, albedo);
+    lit_color += evaluate_light(lights[i], normal, frag_world_pos, view_dir, albedo);
   }
 
-  vec3 final_linear_color = diffuse_light;
+  vec3 final_linear_color = lit_color;
 
   // 3. Зеркальное отражение окружения
   if (use_cubemap) {
@@ -92,14 +112,10 @@ void main() {
     vec3 reflect_dir = reflect(-view_dir, normal);
     vec3 env_color = texture(cubemap, reflect_dir).rgb;
 
-    // Если текстура cubemap загружена как GL_RGBA8 (а не GL_SRGB8_ALPHA8),
-    // переводим её в линейное пространство перед расчетами:
-    // env_color = pow(env_color, vec3(2.2));
-
     // Отражение — отдельный слой: его оттенок и сила не зависят от albedo.
     vec3 reflection = env_color * reflection_tint.rgb;
     float reflection_weight = clamp(reflection_strength, 0.0, 1.0);
-    final_linear_color = mix(diffuse_light, reflection, reflection_weight);
+    final_linear_color = mix(lit_color, reflection, reflection_weight);
   }
 
   // 4. Линейное пространство -> sRGB

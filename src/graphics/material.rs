@@ -20,6 +20,12 @@ pub struct Material {
     pub reflection_tint: Srgba<u8>,
     /// Прозрачность поверхности
     pub opacity: f32,
+    /// Цвет блика (для диэлектриков — белый, для металлов — оттенок металла)
+    pub specular_color: Srgba<u8>,
+    /// Сила блика (>= 0.0)
+    pub specular_strength: f32,
+    /// Блеск / резкость блика (обычно от 2.0 до 256.0)
+    pub shininess: f32,
 }
 impl Default for Material {
     fn default() -> Self {
@@ -32,6 +38,9 @@ impl Default for Material {
             reflection_strength: 0.0,
             reflection_tint: Srgba::new(255, 255, 255, 255),
             opacity: 1.0,
+            specular_color: Srgba::new(255, 255, 255, 255),
+            specular_strength: 0.5,
+            shininess: 32.0,
         }
     }
 }
