@@ -1,4 +1,4 @@
-// Освещение по модели Ламберта: фрагментный шейдер
+// Диффузное освещение Ламберта и блики Блинна—Фонга: фрагментный шейдер
 
 #version 330 core
 
@@ -77,7 +77,7 @@ vec3 evaluate_light(
   float diff = max(dot(normal, to_light), 0.0);
   vec3 diffuse = diff * albedo;
 
-  // Бликовая составляющая (Блинн — Фонг)
+  // Блик Блинна—Фонга: степень от скалярного произведения нормали и полувектора.
   vec3 specular = vec3(0.0);
   if (diff > 0.0 && specular_strength > 0.0) {
     vec3 half_dir = normalize(to_light + view_dir);
@@ -97,7 +97,7 @@ void main() {
   vec4 tex_sample = texture(diffuse_texture, frag_tex_coords);
   vec3 albedo = tex_sample.rgb * object_color.rgb;
 
-  // 2. Прямое освещение (Ламберт + блики Блинна — Фонга) и фоновый свет
+  // 2. Прямое освещение (диффузная модель Ламберта + блики Блинна—Фонга) и фоновый свет
   vec3 lit_color = ambient_color * albedo;
   int count = clamp(lights_count, 0, MAX_LIGHTS);
   for (int i = 0; i < count; ++i) {
