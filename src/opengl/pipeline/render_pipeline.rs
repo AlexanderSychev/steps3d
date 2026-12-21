@@ -85,6 +85,7 @@ fn base_init(
         capability_manager.enable(Capability::DepthTest);
         capability_manager.enable(Capability::CullFace);
         capability_manager.enable(Capability::Multisample);
+        capability_manager.enable(Capability::TextureCubeMapSeamless);
     }
 
     context

@@ -36,8 +36,8 @@ impl From<CubemapTextureFace> for CubemapFaceDirection {
             CubemapTextureFace::Back => CubemapFaceDirection::NegativeZ,
             CubemapTextureFace::Up => CubemapFaceDirection::PositiveY,
             CubemapTextureFace::Down => CubemapFaceDirection::NegativeY,
-            CubemapTextureFace::Left => CubemapFaceDirection::NegativeX,
-            CubemapTextureFace::Right => CubemapFaceDirection::PositiveX,
+            CubemapTextureFace::Left => CubemapFaceDirection::PositiveX,
+            CubemapTextureFace::Right => CubemapFaceDirection::NegativeX,
         }
     }
 }
@@ -48,8 +48,8 @@ impl From<CubemapFaceDirection> for CubemapTextureFace {
             CubemapFaceDirection::NegativeZ => CubemapTextureFace::Back,
             CubemapFaceDirection::PositiveY => CubemapTextureFace::Up,
             CubemapFaceDirection::NegativeY => CubemapTextureFace::Down,
-            CubemapFaceDirection::NegativeX => CubemapTextureFace::Left,
-            CubemapFaceDirection::PositiveX => CubemapTextureFace::Right,
+            CubemapFaceDirection::NegativeX => CubemapTextureFace::Right,
+            CubemapFaceDirection::PositiveX => CubemapTextureFace::Left,
         }
     }
 }
@@ -174,7 +174,7 @@ impl CubemapTexture {
 
         // Настраиваем параметры текстуры
         let wizard = MipmappedTextureParametersWizard::new(binding_guard.get_context(), target);
-        wizard.apply(MipmappedTextureMinFilter::Linear)?;
+        wizard.apply(MipmappedTextureMinFilter::LinearMipmapLinear)?;
         wizard.apply(TextureMagFilter::Linear)?;
         wizard.apply(MipmappedTextureWrap::new(
             TextureWrapAxis::S,
