@@ -48,6 +48,8 @@ declare extern type Material with
   base_color: Color
   --[[ Текстура ]]
   diffuse_texture: Texture?
+  --[[ Кубическая текстура ]]
+  cubemap: Cubemap?
   --[[ Флаг зеркального отражения ]]
   mirror: boolean
   --[[ Множитель цветовых координат для отражения ]]
@@ -61,6 +63,8 @@ type NewMaterialOptions = {
   base_color: Color?,
   --[[ Текстура ]]
   diffuse_texture: Texture?,
+  --[[ Кубическая текстура ]]
+  cubemap: Cubemap?,
   --[[ Флаг зеркального отражения ]]
   mirror: boolean?,
   --[[ Множитель цветовых координат для отражения (1.0 по-умолчанию) ]]

@@ -240,6 +240,29 @@ impl CubemapTexture {
         })
     }
 
+    /// Сделать текстуру текущей
+    pub fn bind<'guard, 'native>(
+        &self,
+        context: &'guard mut OpenGlContext<'native>,
+        unit: TextureUnit,
+    ) -> SimpleResult<TextureBindingGuard<'guard, 'native>> {
+        context.ensure_same(self.render_producer.get_context_id())?;
+        context.ensure_current()?;
+
+        let descriptor = context
+            .get_handlers_registry()
+            .get_textures_mapper()
+            .get_native_descriptor(self.id)
+            .ok_or_else(|| simple_error!("Texture #{:?} not initialized yet", self.id))?;
+
+        TextureBindingGuard::try_new(
+            context,
+            descriptor.get_target(),
+            descriptor.get_opengl_id(),
+            unit,
+        )
+    }
+
     pub async fn refresh(&self, texture: &CpuCubemapTexture) -> SimpleResult<()> {
         // TODO: Добавить обновление текстуры
         Ok(())

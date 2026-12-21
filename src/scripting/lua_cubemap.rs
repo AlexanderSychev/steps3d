@@ -6,7 +6,7 @@ use super::lua_mipmap_filter::LuaMipmapFilter;
 use crate::graphics::{CubemapId, CubemapTexture, CubemapTextureParams};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
-use mlua::{Error as LuaError, Lua, Result as LuaResult, Table as LuaTable, UserData};
+use mlua::{Error as LuaError, Lua, Result as LuaResult, Table as LuaTable, UserData, FromLua, Value};
 use std::sync::Arc;
 
 /// Макрос, генерирующий код для проброса поля объекта кубической карты в Luau-скрипты
@@ -131,5 +131,17 @@ impl UserData for LuaCubemap {
         field_getter!(fields, "filter", |instance| LuaMipmapFilter::from(
             instance.get_filter()
         ));
+    }
+}
+impl FromLua for LuaCubemap {
+    fn from_lua(value: Value, _lua: &Lua) -> LuaResult<Self> {
+        match value {
+            Value::UserData(ud) => Ok(<LuaCubemap as Clone>::clone(&*ud.borrow::<Self>()?)),
+            other => Err(mlua::Error::FromLuaConversionError {
+                from: other.type_name(),
+                to: "LuaCubemap".to_string(),
+                message: Some("expected LuaCubemap userdata".to_string()),
+            }),
+        }
     }
 }

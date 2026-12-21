@@ -1,4 +1,4 @@
-use super::handles::TextureId;
+use super::handles::{TextureId, CubemapId};
 use palette::Srgba;
 
 /// Материал текстуры
@@ -12,6 +12,8 @@ pub struct Material {
     pub base_color: Srgba<u8>,
     /// Дескриптор текстуры
     pub diffuse_texture: Option<TextureId>,
+    /// Дескриптор кубической карты
+    pub cubemap: Option<CubemapId>,
     /// Прозрачность поверхности
     pub opacity: f32,
 }
@@ -22,6 +24,7 @@ impl Default for Material {
             mirror_multiplier: 1.0,
             base_color: Srgba::new(255, 255, 255, 255),
             diffuse_texture: None,
+            cubemap: None,
             opacity: 1.0,
         }
     }

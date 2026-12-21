@@ -8,14 +8,14 @@ local Logger = cranberry.utils.Logger
 
 Logger.debug("Cranberry Engine: инициализация сцены из Luau...")
 
--- local cubemap = cranberry.Cubemap.new({
---   back = "./resources/textures/nebular/back.jpg",
---   down = "./resources/textures/nebular/down.jpg",
---   front = "./resources/textures/nebular/front.jpg",
---   left = "./resources/textures/nebular/left.jpg",
---   right = "./resources/textures/nebular/right.jpg",
---   up = "./resources/textures/nebular/up.jpg",
--- });
+local cubemap = cranberry.Cubemap.new({
+  back = "./resources/textures/nebular/back.jpg",
+  down = "./resources/textures/nebular/down.jpg",
+  front = "./resources/textures/nebular/front.jpg",
+  left = "./resources/textures/nebular/left.jpg",
+  right = "./resources/textures/nebular/right.jpg",
+  up = "./resources/textures/nebular/up.jpg",
+});
 
 -- 1. Ресурсы и материалы
 local crate_tex = cranberry.Texture.new_from_file("./resources/textures/crate.png")
@@ -29,6 +29,7 @@ local floor_mat = cranberry.Material.new({
 
 local sphere_mat = cranberry.Material.new({
   base_color = cranberry.Color.new(140, 210, 255),
+  cubemap = cubemap,
 })
 local hero_mat = cranberry.Material.new({
   base_color = cranberry.Color.new(255, 255, 180),

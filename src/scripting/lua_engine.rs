@@ -355,7 +355,7 @@ async fn run_luau_vm(
     )?;
     cranberry.set("MipmapFilter", register_mipmap_filter(&lua)?)?;
     cranberry.set(
-        "LuaCubemap",
+        "Cubemap",
         LuaCubemap::create_static_methods(&lua, Arc::clone(&state), Arc::clone(&renderer))?,
     )?;
     cranberry.set(

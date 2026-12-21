@@ -11,16 +11,19 @@ uniform mat4 model_view_projection; // Модель-Вид-Проекция
 uniform mat3 normal_matrix;         // Матрица нормали
 uniform bool use_clip_plane;        // Нужно ли использовать плоскость отсечения
 uniform vec4 clip_plane;            // Плоскость отсечения
+uniform vec3 camera_position;       // Позиция камеры в мировых координатах
 
 out vec3 frag_world_pos;  // Мировая позиция вершины
 out vec2 frag_tex_coords; // Текстурные координаты
 out vec3 frag_normal;     // Нормаль в мировых координатах
+out vec3 frag_view_dir;   // Направление на камеру
 
 void main() {
   vec4 world_pos = model * vec4(in_position, 1.0);
   frag_world_pos = world_pos.xyz;
   frag_tex_coords = in_tex_coords;
   frag_normal = normalize(normal_matrix * in_normal);
+  frag_view_dir = normalize(camera_position - world_pos.xyz);
 
   gl_ClipDistance[0] = use_clip_plane
     ? dot(clip_plane, world_pos)

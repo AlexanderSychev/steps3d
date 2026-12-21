@@ -4,6 +4,7 @@ use super::lua_color::LuaColor;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_errors::simple_error_to_lua_error;
 use super::lua_texture::LuaTexture;
+use super::lua_cubemap::LuaCubemap;
 use crate::graphics::{Material, MaterialId};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
@@ -98,6 +99,8 @@ impl LuaStaticMethods for LuaMaterial {
                     let maybe_base_color = params.get::<Option<LuaColor>>("base_color")?;
                     let maybe_diffuse_texture =
                         params.get::<Option<LuaTexture>>("diffuse_texture")?;
+                    let maybe_cubemap =
+                        params.get::<Option<LuaCubemap>>("cubemap")?;
                     let maybe_mirror = params.get::<Option<bool>>("mirror")?;
                     let maybe_mirror_multiplier = params.get::<Option<f32>>("mirror_multiplier")?;
                     let maybe_opacity = params.get::<Option<f32>>("opacity")?;
@@ -111,6 +114,7 @@ impl LuaStaticMethods for LuaMaterial {
                             .map(|color| Srgba::<u8>::from(color))
                             .unwrap_or(Srgba::new(255, 255, 255, 255)),
                         diffuse_texture: maybe_diffuse_texture.map(|texture| texture.get_id()),
+                        cubemap: maybe_cubemap.map(|cubemap| cubemap.get_id()),
                         opacity: maybe_opacity
                             .map(|value| value.clamp(0.0, 1.0))
                             .unwrap_or(1.0),

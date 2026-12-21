@@ -481,7 +481,7 @@ impl UniformData for TextureUnit {
     fn is_compatible_with(opengl_type: u32) -> bool {
         matches!(
             opengl_type,
-            gl::SAMPLER_1D | gl::SAMPLER_2D | gl::SAMPLER_3D
+            gl::SAMPLER_1D | gl::SAMPLER_2D | gl::SAMPLER_3D | gl::SAMPLER_CUBE
         )
     }
 

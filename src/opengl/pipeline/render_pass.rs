@@ -13,7 +13,7 @@ use super::super::queue::RenderQueueCommandProducer;
 use super::super::scene_cache::OpenGlSceneCacheReadGuard;
 use super::super::shader::{GpuLight, ProgramBindGuard, ShaderProgram};
 use super::super::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
-use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId};
+use crate::graphics::{Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId, CubemapId};
 use crate::opengl::pipeline::utils::{LOCAL_PLANE, reflection_matrix};
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use palette::Srgba;
@@ -57,6 +57,8 @@ pub struct RenderItemSnapshot {
     pub mesh_id: MeshId,
     /// Дескриптор текстуры (если есть)
     pub texture_id: Option<TextureId>,
+    /// Дескриптор кубической текстуры (если есть)
+    pub cubemap_id: Option<CubemapId>,
     /// Модельная матрица
     pub model: Mat4,
     /// Нормальная матрица (для преобразования нормалей)
@@ -162,6 +164,7 @@ impl FramePacket {
             let snapshot = RenderItemSnapshot {
                 mesh_id,
                 texture_id: material.diffuse_texture,
+                cubemap_id: material.cubemap,
                 model,
                 normal_matrix,
                 base_color: material.base_color,
@@ -260,13 +263,17 @@ fn upload_mesh_batch_uniforms(
     frame: &FramePacket,
     clip_plane: Option<Vec4>,
 ) -> SimpleResult<()> {
-    let unit =
+    let diffuse_texture_unit =
         TextureUnit::from_index(0).ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+    // let cubemap_unit =
+    //     TextureUnit::from_index(1).ok_or_else(|| simple_error!("Texture unit 1 is unavailable"))?;
 
     shader_guard.set_uniform("ambient_color", &frame.ambient_color)?;
     GpuLight::upload_all(&frame.lights, shader_guard)?;
-    shader_guard.set_uniform("diffuse_texture", &unit)?;
+    shader_guard.set_uniform("diffuse_texture", &diffuse_texture_unit)?;
+    // shader_guard.set_uniform("cubemap", &cubemap_unit)?;
     shader_guard.set_uniform("use_clip_plane", &clip_plane.is_some())?;
+    shader_guard.set_uniform("camera_position", &frame.camera_world_pos)?;
 
     if let Some(plane) = clip_plane {
         shader_guard.set_uniform("clip_plane", &plane)?;
@@ -282,8 +289,10 @@ fn draw_mesh_items(
     items: &[RenderItemSnapshot],
     view_projection: Mat4,
 ) -> SimpleResult<()> {
-    let unit =
+    let diffuse_texture_unit =
         TextureUnit::from_index(0).ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+    let cubemap_unit =
+        TextureUnit::from_index(1).ok_or_else(|| simple_error!("Texture unit 1 is unavailable"))?;
 
     for item in items {
         let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
@@ -296,9 +305,21 @@ fn draw_mesh_items(
         shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
         shader_guard.set_uniform("object_color", &item.base_color)?;
 
+        let cubemap = cache.get_cubemap(item.cubemap_id);
+        if cubemap.is_some() {
+            shader_guard.set_uniform("cubemap", &cubemap_unit)?;
+        }
+        shader_guard.set_uniform("use_cubemap", &cubemap.is_some())?;
+
         let texture = cache.get_texture_or_fallback(item.texture_id);
-        let bound_texture = texture.bind(shader_guard.get_context_mut(), unit)?;
-        gl_mesh.draw(bound_texture.get_context(), None)?;
+        let mut bound_texture = texture.bind(shader_guard.get_context_mut(), diffuse_texture_unit)?;
+
+        if let Some(cubemap) = cubemap {
+            let bound_cubemap = cubemap.bind(bound_texture.get_context_mut(), cubemap_unit)?;
+            gl_mesh.draw(bound_cubemap.get_context(), None)?;
+        } else {
+            gl_mesh.draw(bound_texture.get_context(), None)?;
+        }
     }
 
     Ok(())
