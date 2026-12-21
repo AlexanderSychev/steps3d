@@ -61,7 +61,11 @@ pub struct RenderItemSnapshot {
     pub texture_id: Option<TextureId>,
     /// Карта нормалей (если есть)
     pub normal_map_id: Option<TextureId>,
-    /// Карта отражений (если есть)
+    /// Карта смещения (если есть)
+    pub displacement_map_id: Option<TextureId>,
+    /// Амплитуда смещения в локальных единицах
+    pub displacement_scale: f32,
+    /// Карта маски блика (если есть)
     pub specular_map_id: Option<TextureId>,
     /// Карта фонового затенения (если есть)
     pub ambient_map_id: Option<TextureId>,
@@ -183,6 +187,8 @@ impl FramePacket {
                 mesh_id,
                 texture_id: material.diffuse_texture,
                 normal_map_id: material.normal_map,
+                displacement_map_id: material.displacement_map,
+                displacement_scale: material.displacement_scale,
                 specular_map_id: material.specular_map,
                 ambient_map_id: material.ambient_map,
                 cubemap_id: material.cubemap,
@@ -297,6 +303,8 @@ fn upload_mesh_batch_uniforms(
         TextureUnit::from_index(2).ok_or_else(|| simple_error!("Texture unit 2 is unavailable"))?;
     let ambient_unit =
         TextureUnit::from_index(3).ok_or_else(|| simple_error!("Texture unit 3 is unavailable"))?;
+    let displacement_unit =
+        TextureUnit::from_index(4).ok_or_else(|| simple_error!("Texture unit 4 is unavailable"))?;
 
     shader_guard.set_uniform("ambient_color", &frame.ambient_color)?;
     GpuLight::upload_all(&frame.lights, shader_guard)?;
@@ -304,6 +312,7 @@ fn upload_mesh_batch_uniforms(
     shader_guard.set_uniform("normal_map", &normal_unit)?;
     shader_guard.set_uniform("specular_map", &specular_unit)?;
     shader_guard.set_uniform("ambient_map", &ambient_unit)?;
+    shader_guard.set_uniform("displacement_map", &displacement_unit)?;
     shader_guard.set_uniform("use_clip_plane", &clip_plane.is_some())?;
     shader_guard.set_uniform("camera_position", &frame.camera_world_pos)?;
 
@@ -329,8 +338,10 @@ fn draw_mesh_items(
         TextureUnit::from_index(2).ok_or_else(|| simple_error!("Texture unit 2 is unavailable"))?;
     let ambient_unit =
         TextureUnit::from_index(3).ok_or_else(|| simple_error!("Texture unit 3 is unavailable"))?;
-    let cubemap_unit =
+    let displacement_unit =
         TextureUnit::from_index(4).ok_or_else(|| simple_error!("Texture unit 4 is unavailable"))?;
+    let cubemap_unit =
+        TextureUnit::from_index(5).ok_or_else(|| simple_error!("Texture unit 5 is unavailable"))?;
 
     for item in items {
         let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
@@ -342,6 +353,8 @@ fn draw_mesh_items(
         shader_guard.set_uniform("model_view_projection", &mvp)?;
         shader_guard.set_uniform("normal_matrix", &item.normal_matrix)?;
         shader_guard.set_uniform("object_color", &item.base_color)?;
+        shader_guard.set_uniform("has_displacement_map", &item.displacement_map_id.is_some())?;
+        shader_guard.set_uniform("displacement_scale", &item.displacement_scale)?;
 
         let cubemap = cache.get_cubemap(item.cubemap_id);
         if cubemap.is_some() {
@@ -358,18 +371,21 @@ fn draw_mesh_items(
         let normal_tex = cache.get_normal_or_fallback(item.normal_map_id);
         let specular_tex = cache.get_texture_or_fallback(item.specular_map_id);
         let ambient_tex = cache.get_texture_or_fallback(item.ambient_map_id);
+        let displacement_tex = cache.get_texture_or_fallback(item.displacement_map_id);
 
         let mut bound_diffuse = diffuse_tex.bind(shader_guard.get_context_mut(), diffuse_unit)?;
         let mut bound_normal = normal_tex.bind(bound_diffuse.get_context_mut(), normal_unit)?;
         let mut bound_specular =
             specular_tex.bind(bound_normal.get_context_mut(), specular_unit)?;
         let mut bound_ambient = ambient_tex.bind(bound_specular.get_context_mut(), ambient_unit)?;
+        let mut bound_displacement =
+            displacement_tex.bind(bound_ambient.get_context_mut(), displacement_unit)?;
 
         if let Some(cubemap) = cubemap {
-            let bound_cubemap = cubemap.bind(bound_ambient.get_context_mut(), cubemap_unit)?;
+            let bound_cubemap = cubemap.bind(bound_displacement.get_context_mut(), cubemap_unit)?;
             gl_mesh.draw(bound_cubemap.get_context(), None)?;
         } else {
-            gl_mesh.draw(bound_ambient.get_context(), None)?;
+            gl_mesh.draw(bound_displacement.get_context(), None)?;
         }
     }
 

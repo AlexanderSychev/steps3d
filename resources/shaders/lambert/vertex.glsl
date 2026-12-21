@@ -14,6 +14,9 @@ uniform mat3 normal_matrix;         // Матрица нормали
 uniform bool use_clip_plane;        // Нужно ли использовать плоскость отсечения
 uniform vec4 clip_plane;            // Плоскость отсечения
 uniform vec3 camera_position;       // Позиция камеры в мировых координатах
+uniform sampler2D displacement_map;  // Карта высот (линейные данные)
+uniform bool has_displacement_map;
+uniform float displacement_scale;    // Максимальное смещение относительно средней высоты
 
 out vec3 frag_world_pos;  // Мировая позиция вершины
 out vec2 frag_tex_coords; // Текстурные координаты
@@ -21,7 +24,13 @@ out mat3 frag_tbn;        // Матрица перехода из касател
 out vec3 frag_view_dir;   // Направление на камеру
 
 void main() {
-  vec4 world_pos = model * vec4(in_position, 1.0);
+  vec3 local_position = in_position;
+  if (has_displacement_map) {
+    float height = textureLod(displacement_map, in_tex_coords, 0.0).r;
+    local_position += normalize(in_normal) * ((height * 2.0 - 1.0) * displacement_scale);
+  }
+
+  vec4 world_pos = model * vec4(local_position, 1.0);
   frag_world_pos = world_pos.xyz;
   frag_tex_coords = in_tex_coords;
 
@@ -36,5 +45,5 @@ void main() {
     ? dot(clip_plane, world_pos)
     : 1.0;
 
-  gl_Position = model_view_projection * vec4(in_position, 1.0);
+  gl_Position = model_view_projection * vec4(local_position, 1.0);
 }

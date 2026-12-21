@@ -14,11 +14,13 @@ pub struct Material {
     pub diffuse_texture: Option<TextureId>,
     /// Карта фонового затенения
     pub ambient_map: Option<TextureId>,
-    /// Карта смещения
+    /// Карта смещения вершин вдоль нормали (высота 0.5 соответствует нулевому смещению).
     pub displacement_map: Option<TextureId>,
+    /// Максимальная амплитуда смещения в локальных единицах модели.
+    pub displacement_scale: f32,
     /// Карта нормалей
     pub normal_map: Option<TextureId>,
-    /// Карта отражений
+    /// Карта маски блика (красный канал).
     pub specular_map: Option<TextureId>,
     /// Дескриптор кубической карты
     pub cubemap: Option<CubemapId>,
@@ -44,6 +46,7 @@ impl Default for Material {
             diffuse_texture: None,
             ambient_map: None,
             displacement_map: None,
+            displacement_scale: 0.05,
             normal_map: None,
             specular_map: None,
             cubemap: None,

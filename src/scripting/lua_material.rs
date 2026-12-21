@@ -106,6 +106,8 @@ impl LuaStaticMethods for LuaMaterial {
                     let maybe_ambient_map = params.get::<Option<LuaTexture>>("ambient_map")?;
                     let maybe_displacement_map =
                         params.get::<Option<LuaTexture>>("displacement_map")?;
+                    let maybe_displacement_scale =
+                        params.get::<Option<f32>>("displacement_scale")?;
                     let maybe_normal_map = params.get::<Option<LuaTexture>>("normal_map")?;
                     let maybe_specular_map = params.get::<Option<LuaTexture>>("specular_map")?;
 
@@ -137,6 +139,10 @@ impl LuaStaticMethods for LuaMaterial {
                         diffuse_texture: maybe_diffuse_texture.map(|texture| texture.get_id()),
                         ambient_map: maybe_ambient_map.map(|texture| texture.get_id()),
                         displacement_map: maybe_displacement_map.map(|texture| texture.get_id()),
+                        displacement_scale: maybe_displacement_scale
+                            .filter(|value| value.is_finite())
+                            .map(|value| value.max(0.0))
+                            .unwrap_or(0.05),
                         normal_map: maybe_normal_map.map(|texture| texture.get_id()),
                         specular_map: maybe_specular_map.map(|texture| texture.get_id()),
                         cubemap: maybe_cubemap.map(|cubemap| cubemap.get_id()),
@@ -251,6 +257,165 @@ impl UserData for LuaMaterial {
             "diffuse_texture",
             |material, texture: Option<LuaTexture>| {
                 material.diffuse_texture = texture.map(|t| t.get_id());
+                Ok(())
+            }
+        );
+
+        // "ambient_map"
+        fields.add_field_method_get("ambient_map", |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            if let Some(texture_id) = material.ambient_map {
+                if !scene_guard.has_texture(texture_id) {
+                    return Err(LuaError::RuntimeError(String::from("Texture not found")));
+                }
+                Ok(Some(LuaTexture::new(
+                    texture_id,
+                    Arc::clone(&this.state),
+                    Arc::clone(&this.renderer),
+                )))
+            } else {
+                Ok(None)
+            }
+        });
+        field_setter!(
+            fields,
+            "ambient_map",
+            |material, texture: Option<LuaTexture>| {
+                material.ambient_map = texture.map(|value| value.get_id());
+                Ok(())
+            }
+        );
+
+        // "displacement_map"
+        fields.add_field_method_get("displacement_map", |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            if let Some(texture_id) = material.displacement_map {
+                if !scene_guard.has_texture(texture_id) {
+                    return Err(LuaError::RuntimeError(String::from("Texture not found")));
+                }
+                Ok(Some(LuaTexture::new(
+                    texture_id,
+                    Arc::clone(&this.state),
+                    Arc::clone(&this.renderer),
+                )))
+            } else {
+                Ok(None)
+            }
+        });
+        field_setter!(
+            fields,
+            "displacement_map",
+            |material, texture: Option<LuaTexture>| {
+                material.displacement_map = texture.map(|value| value.get_id());
+                Ok(())
+            }
+        );
+        field_getter!(fields, "displacement_scale", |material| material
+            .displacement_scale);
+        field_setter!(fields, "displacement_scale", |material, value: f32| {
+            if !value.is_finite() {
+                return Err(LuaError::RuntimeError(
+                    "displacement_scale must be finite".to_string(),
+                ));
+            }
+            material.displacement_scale = value.max(0.0);
+            Ok(())
+        });
+
+        // "normal_map"
+        fields.add_field_method_get("normal_map", |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            if let Some(texture_id) = material.normal_map {
+                if !scene_guard.has_texture(texture_id) {
+                    return Err(LuaError::RuntimeError(String::from("Texture not found")));
+                }
+                Ok(Some(LuaTexture::new(
+                    texture_id,
+                    Arc::clone(&this.state),
+                    Arc::clone(&this.renderer),
+                )))
+            } else {
+                Ok(None)
+            }
+        });
+        field_setter!(
+            fields,
+            "normal_map",
+            |material, texture: Option<LuaTexture>| {
+                material.normal_map = texture.map(|value| value.get_id());
+                Ok(())
+            }
+        );
+
+        // "specular_map"
+        fields.add_field_method_get("specular_map", |_, this| {
+            let scene = {
+                let state = this
+                    .state
+                    .read()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                Arc::clone(state.get_scene())
+            };
+            let scene_guard = scene
+                .read()
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let material = scene_guard
+                .get_material(this.id)
+                .ok_or_else(|| LuaError::RuntimeError(String::from("Material not found")))?;
+            if let Some(texture_id) = material.specular_map {
+                if !scene_guard.has_texture(texture_id) {
+                    return Err(LuaError::RuntimeError(String::from("Texture not found")));
+                }
+                Ok(Some(LuaTexture::new(
+                    texture_id,
+                    Arc::clone(&this.state),
+                    Arc::clone(&this.renderer),
+                )))
+            } else {
+                Ok(None)
+            }
+        });
+        field_setter!(
+            fields,
+            "specular_map",
+            |material, texture: Option<LuaTexture>| {
+                material.specular_map = texture.map(|value| value.get_id());
                 Ok(())
             }
         );
