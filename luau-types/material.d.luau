@@ -144,10 +144,10 @@ export type MipmapFilterModule = {
 }
 
 --[[ Назначение текстуры ]]
-export type TexturePurpose = {
+export type TexturePurposeModule = {
   --[[ Обычная текстура с цветами ]]
   Color: TexturePurpose,
-  --[[ Текстура с картой окружения ]]
+  --[[ Текстура с картой фонового затенения ]]
   Ambient: TexturePurpose,
   --[[ Текстура с картой смещения ]]
   Displacement: TexturePurpose,
