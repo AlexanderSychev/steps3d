@@ -1,9 +1,9 @@
 {
-  "diffuse_texture": "./color.png",
-  "ambient_map": "./ambient.png",
+  "diffuse_texture": "./color.jpg",
+  "ambient_map": "./ambient.jpg",
   "displacement_map": "./displacement.png",
   "normal_map": "./normal.png",
-  "specular_map": "./specular.png",
+  "metallic_roughness_map": "./roughness.jpg",
   "displacement_scale": 0.04,
   "specular_strength": 0.8,
   "shininess": 2
