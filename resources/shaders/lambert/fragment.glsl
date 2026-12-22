@@ -20,6 +20,7 @@ in vec3 frag_world_pos;
 in vec2 frag_tex_coords;
 in mat3 frag_tbn;
 in vec3 frag_view_dir;
+in vec4 frag_light_space_pos; // Позиция фрагмента в пространстве цвета
 
 uniform sampler2D diffuse_texture; // Базовый цвет (sRGB)
 uniform sampler2D normal_map;      // Карта нормалей (Linear)
@@ -47,10 +48,42 @@ uniform vec3 emissive_color;
 uniform vec3 specular_color_factor;
 uniform bool has_specular_color_map;
 
+uniform sampler2D shadow_map;
+uniform bool has_shadow_map;
+uniform int shadow_light_index;
+
 uniform int lights_count;
 uniform Light lights[MAX_LIGHTS];
 
 out vec4 out_color;
+
+float calc_shadow(vec4 light_space_pos, vec3 normal, vec3 to_light) {
+  if (!has_shadow_map) {
+    return 0.0;
+  }
+  // Перспективное деление и перевод из [-1, 1] в текстурные координаты [0, 1]
+  vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
+  proj_coords = proj_coords * 0.5 + 0.5;
+
+  // За пределами дальности карты теней тени нет
+  if (proj_coords.z > 1.0) {
+    return 0.0;
+  }
+
+  // Адаптивный bias от угла наклона поверхности к свету
+  float bias = max(0.003 * (1.0 - dot(normal, to_light)), 0.0005);
+
+  // Мягкие края тени (PCF 3x3)
+  float shadow = 0.0;
+  vec2 texel_size = 1.0 / vec2(textureSize(shadow_map, 0));
+  for (int x = -1; x <= 1; ++x) {
+    for (int y = -1; y <= 1; ++y) {
+      float closest_depth = texture(shadow_map, proj_coords.xy + vec2(x, y) * texel_size).r;
+      shadow += (proj_coords.z - bias > closest_depth) ? 1.0 : 0.0;
+    }
+  }
+  return shadow / 9.0;
+}
 
 vec3 evaluate_light(
   Light light,
@@ -137,10 +170,16 @@ void main() {
   vec3 lit_color = ambient_color * albedo * ao;
   int count = clamp(lights_count, 0, MAX_LIGHTS);
   for (int i = 0; i < count; ++i) {
-    lit_color += evaluate_light(
+    vec3 contribution = evaluate_light(
       lights[i], normal, frag_world_pos, view_dir,
       diffuse_albedo, specular_tint, specular_color_mask, spec_mask, effective_shininess
     );
+    if (i == shadow_light_index) {
+      vec3 to_dir_light = normalize(-lights[i].direction);
+      float shadow = calc_shadow(frag_light_space_pos, normal, to_dir_light);
+      contribution *= (1.0 - shadow);
+    }
+    lit_color += contribution;
   }
   vec3 emission = emissive_color * texture(emissive_map, frag_tex_coords).rgb;
   vec3 final_linear_color = lit_color;

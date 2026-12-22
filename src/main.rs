@@ -47,6 +47,24 @@ fn main() -> SimpleResult<()> {
 
     // Инициализация контекста OpenGL и конвейера рендеринга
     let mut context = opengl::OpenGlContext::try_new(&window)?;
+
+    let shadow_shader_program = {
+        let vertex = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::VertexShader,
+            "./resources/shaders/shadow/vertex.glsl",
+        )?;
+        let fragment = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::FragmentShader,
+            "./resources/shaders/shadow/fragment.glsl",
+        )?;
+        Arc::new(opengl::ShaderProgram::try_new_in_context(
+            &mut context,
+            &[vertex, fragment],
+        )?)
+    };
+
     // Главный шейдер
     let main_shader_program = {
         let vertex = opengl::Shader::try_new_from_file_in_context(
@@ -64,7 +82,6 @@ fn main() -> SimpleResult<()> {
             &[vertex, fragment],
         )?)
     };
-    let opaque_geometry_pass = opengl::OpaqueGeometryPass::new(Arc::clone(&main_shader_program));
 
     // Зеркальный шейдер
     let mirror_shader_program = {
@@ -109,15 +126,37 @@ fn main() -> SimpleResult<()> {
                 .await?,
             );
 
+            let shadow_frame_buffer = Arc::new(
+                opengl::FrameBuffer::try_new(
+                    render_producer.clone(),
+                    2048,
+                    2048,
+                    Some(opengl::FrameBufferConfig::shadows_preset()),
+                )
+                .await?,
+            );
+
+            let shadow_pass = opengl::DirectionalShadowPass::new(
+                Arc::clone(&shadow_frame_buffer),
+                Arc::clone(&shadow_shader_program),
+            );
+
+            let opaque_geometry_pass = opengl::OpaqueGeometryPass::new(
+                Arc::clone(&main_shader_program),
+                Arc::clone(&shadow_frame_buffer),
+            );
+
             let planar_reflection_pass = opengl::PlanarReflectionPass::try_new(
                 render_producer,
                 WIDTH,
                 HEIGHT,
                 main_shader_for_init,
                 mirror_shader_for_init,
+                Arc::clone(&shadow_frame_buffer),
             )
             .await?;
 
+            renderer.add_pass(Box::new(shadow_pass)).await?;
             renderer.add_pass(Box::new(opaque_geometry_pass)).await?;
             renderer.add_pass(Box::new(planar_reflection_pass)).await?;
 

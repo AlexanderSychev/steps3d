@@ -88,7 +88,7 @@ local dir_light = cranberry.Light.new({
 	intensity = 0.4,
 	color = cranberry.Color.new(255, 240, 210),
 })
-dir_light:rotate(math.rad(35.0), math.rad(45.0), 0.0)
+dir_light:rotate(math.rad(-35.0), math.rad(-45.0), 0.0)
 
 -- Точечный источник (синий)
 local point_light = cranberry.Light.new({

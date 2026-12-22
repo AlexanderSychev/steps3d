@@ -5,8 +5,9 @@ use super::super::context::OpenGlContext;
 use super::super::handles::{FrameBufferDescriptor, FrameBufferId, OpenGlContextId};
 use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::texture::{
-    BaseTextureMinFilter, BaseTextureParametersWizard, MipmappedTextureTarget, TextureBindingGuard,
-    TextureMagFilter, TextureUnit,
+    BaseTextureMinFilter, BaseTextureParametersWizard, MipmappedTextureTarget,
+    MipmappedTextureWrap, MipmappedTextureWrapMode, TextureBindingGuard, TextureBorderColor,
+    TextureMagFilter, TextureUnit, TextureWrapAxis,
 };
 use super::super::typings::impl_gl_enum_traits;
 use super::read_draw::{DrawBufferMode, ReadBufferMode};
@@ -228,24 +229,46 @@ impl Default for FrameBufferTextureAttachment {
 pub struct FrameBufferConfig {
     /// Правило присоединения к буферу кадра
     pub frame_attachment: FrameBufferTextureAttachment,
-    /// Тип используемого буфера отрисовки
-    pub render_buffer_attachment: RenderBufferAttachment,
+    /// Опциональный буфер отрисовки (для depth-only FBO не нужен -> None)
+    pub render_buffer_attachment: Option<RenderBufferAttachment>,
     /// Режим записи в цветовой буфер. Если настройка отсутствует (`None`), автоматически
     /// выбирается единственный цветовой attachment или `GL_NONE`, если их нет.
     pub draw_buffer_mode: Option<DrawBufferMode>,
     /// Режим чтения из цветового буфера. Если настройка отсутствует (`None`), автоматически
     /// выбирается единственный цветовой attachment или `GL_NONE`, если их нет.
     pub read_buffer_mode: Option<ReadBufferMode>,
+    /// Оборачивание текстуры (`ClampToBorder` для карты теней; `None` — дефолт OpenGL)
+    pub texture_wrap_mode: Option<MipmappedTextureWrapMode>,
+    /// Цвет границы при `ClampToBorder` (для карты теней — `LinSrgba::new(1.0, 1.0, 1.0, 1.0)`)
+    pub texture_border_color: Option<TextureBorderColor>,
 }
 impl Default for FrameBufferConfig {
     fn default() -> Self {
         Self {
             frame_attachment: Default::default(),
-            render_buffer_attachment: RenderBufferAttachment::Depth(
+            render_buffer_attachment: Some(RenderBufferAttachment::Depth(
                 RenderBufferDepthStorageType::default(),
-            ),
+            )),
             draw_buffer_mode: None,
             read_buffer_mode: None,
+            texture_wrap_mode: None,
+            texture_border_color: None,
+        }
+    }
+}
+impl FrameBufferConfig {
+    /// Пресет для карты теней: только depth-текстура без цветовых вложений.
+    pub fn shadows_preset() -> Self {
+        use palette::LinSrgba;
+        Self {
+            frame_attachment: FrameBufferTextureAttachment::Depth(
+                FrameBufferDepthTextureFormat::DepthComponent24Bit,
+            ),
+            render_buffer_attachment: None,
+            draw_buffer_mode: None,
+            read_buffer_mode: None,
+            texture_wrap_mode: Some(MipmappedTextureWrapMode::ClampToBorder),
+            texture_border_color: Some(LinSrgba::new(1.0, 1.0, 1.0, 1.0).into()),
         }
     }
 }
@@ -255,7 +278,7 @@ fn color_attachment_indices(config: FrameBufferConfig) -> Vec<u32> {
     if let FrameBufferTextureAttachment::Color { index, .. } = config.frame_attachment {
         indices.push(index);
     }
-    if let RenderBufferAttachment::Color { index, .. } = config.render_buffer_attachment {
+    if let Some(RenderBufferAttachment::Color { index, .. }) = config.render_buffer_attachment {
         indices.push(index);
     }
     indices
@@ -418,7 +441,9 @@ impl Drop for FrameBuffer {
                 if let Some(descriptor) = maybe_descriptor {
                     context.delete_texture(descriptor.get_texture_id())?;
                     unsafe {
-                        gl::DeleteRenderbuffers(1, &descriptor.get_render_buffer_id().get());
+                        if let Some(render_buffer_id) = descriptor.get_render_buffer_id() {
+                            gl::DeleteRenderbuffers(1, &render_buffer_id.get());
+                        }
                         gl::DeleteFramebuffers(1, &descriptor.get_frame_buffer_id().get());
                     }
                 } else {
@@ -484,7 +509,9 @@ impl FrameBuffer {
         maybe_options: Option<FrameBufferConfig>,
     ) -> SimpleResult<Self> {
         let config: FrameBufferConfig = maybe_options.unwrap_or_default();
-        if attachments_overlap(config.frame_attachment, config.render_buffer_attachment) {
+        if let Some(render_buffer_attachment) = config.render_buffer_attachment
+            && attachments_overlap(config.frame_attachment, render_buffer_attachment)
+        {
             return Err(simple_error!(
                 "Frame buffer texture and renderbuffer attachments overlap"
             ));
@@ -545,7 +572,9 @@ impl FrameBuffer {
         maybe_options: Option<FrameBufferConfig>,
     ) -> SimpleResult<Self> {
         let config: FrameBufferConfig = maybe_options.unwrap_or_default();
-        if attachments_overlap(config.frame_attachment, config.render_buffer_attachment) {
+        if let Some(render_buffer_attachment) = config.render_buffer_attachment
+            && attachments_overlap(config.frame_attachment, render_buffer_attachment)
+        {
             return Err(simple_error!(
                 "Frame buffer texture and renderbuffer attachments overlap"
             ));
@@ -807,7 +836,9 @@ impl FrameBuffer {
         context.ensure_current()?;
 
         config.frame_attachment.validate(context)?;
-        config.render_buffer_attachment.validate(context)?;
+        if let Some(render_buffer_attachment) = config.render_buffer_attachment {
+            render_buffer_attachment.validate(context)?;
+        }
         draw_buffer_mode.validate(context)?;
         read_buffer_mode.validate(context)?;
 
@@ -906,6 +937,13 @@ impl FrameBuffer {
             BaseTextureParametersWizard::new(texture_binding_guard.get_context(), texture_target);
         params_wizard.apply(TextureMagFilter::Nearest)?;
         params_wizard.apply(BaseTextureMinFilter::Nearest)?;
+        if let Some(wrap_mode) = config.texture_wrap_mode {
+            params_wizard.apply(MipmappedTextureWrap::new(TextureWrapAxis::S, wrap_mode))?;
+            params_wizard.apply(MipmappedTextureWrap::new(TextureWrapAxis::T, wrap_mode))?;
+        }
+        if let Some(border_color) = config.texture_border_color {
+            params_wizard.apply(border_color)?;
+        }
 
         // Прикрепляем текстуру к буферу кадра
         unsafe {
@@ -918,47 +956,81 @@ impl FrameBuffer {
             );
         }
 
-        // Этап 3. Создаем буфер отрисовки
+        // Этап 3. Создаем буфер отрисовки, если требуется
+        let render_buffer_id: Option<NonZeroU32> = if let Some(render_buffer_attachment) =
+            config.render_buffer_attachment
+        {
+            // Создаем дескриптор буфера
+            let mut render_buffer_id = 0;
+            unsafe {
+                gl::GenRenderbuffers(1, &mut render_buffer_id);
+            }
+            let render_buffer_id = NonZeroU32::new(render_buffer_id)
+                .ok_or_else(|| simple_error!("Failed to create render buffer descriptor"))?;
 
-        // Создаем дескриптор буфера
-        let mut render_buffer_id = 0;
-        unsafe {
-            gl::GenRenderbuffers(1, &mut render_buffer_id);
-        }
-        let render_buffer_id = NonZeroU32::new(render_buffer_id)
-            .ok_or_else(|| simple_error!("Failed to create render buffer descriptor"))?;
+            // Удаляем буфер отрисовки при ошибках
+            cancelations.add_step(move || unsafe {
+                gl::DeleteRenderbuffers(1, &render_buffer_id.get());
+            });
 
-        // Удаляем буфер отрисовки при ошибках
-        cancelations.add_step(move || unsafe {
-            gl::DeleteRenderbuffers(1, &render_buffer_id.get());
-        });
-
-        // Привязываем буфер отрисовки
-        let mut render_buffer_binding = CommonBindingGuard::<RenderBufferBindable>::try_new(
-            texture_binding_guard.get_context_mut(),
-            render_buffer_id.get(),
-            Some(()),
-        )?;
-
-        unsafe {
-            gl::RenderbufferStorage(
-                gl::RENDERBUFFER,
-                config.render_buffer_attachment.get_opengl_storage(),
-                gl_width,
-                gl_height,
-            );
-            gl::FramebufferRenderbuffer(
-                frame_buffer_target as u32,
-                config.render_buffer_attachment.get_opengl_attachment(),
-                gl::RENDERBUFFER,
+            // Привязываем буфер отрисовки
+            let mut render_buffer_binding = CommonBindingGuard::<RenderBufferBindable>::try_new(
+                texture_binding_guard.get_context_mut(),
                 render_buffer_id.get(),
-            );
-        }
+                Some(()),
+            )?;
+
+            unsafe {
+                gl::RenderbufferStorage(
+                    gl::RENDERBUFFER,
+                    render_buffer_attachment.get_opengl_storage(),
+                    gl_width,
+                    gl_height,
+                );
+                gl::FramebufferRenderbuffer(
+                    frame_buffer_target as u32,
+                    render_buffer_attachment.get_opengl_attachment(),
+                    gl::RENDERBUFFER,
+                    render_buffer_id.get(),
+                );
+            }
+
+            Some(render_buffer_id)
+        } else {
+            None
+        };
 
         // Этап 4: Настраиваем выбор цветового буфера для чтения и записи.
         // Оба режима являются состоянием соответствующего привязанного FBO.
-        draw_buffer_mode.apply(render_buffer_binding.get_context())?;
-        read_buffer_mode.apply(render_buffer_binding.get_context())?;
+        draw_buffer_mode.apply(texture_binding_guard.get_context())?;
+        read_buffer_mode.apply(texture_binding_guard.get_context())?;
+
+        // Удаляем старые ресурсы, если такие есть
+        let maybe_old_descriptor = texture_binding_guard
+            .get_context_mut()
+            .get_handlers_registry_mut()
+            .get_frame_buffers_mapper_mut()
+            .remove_native_descriptor(id);
+        if let Some(old_descriptor) = maybe_old_descriptor {
+            let context = texture_binding_guard.get_context_mut();
+            context.delete_texture(old_descriptor.get_texture_id())?;
+            unsafe {
+                if let Some(render_buffer_id) = old_descriptor.get_render_buffer_id() {
+                    gl::DeleteRenderbuffers(1, &render_buffer_id.get());
+                }
+                gl::DeleteFramebuffers(1, &old_descriptor.get_frame_buffer_id().get());
+            }
+        }
+
+        // Сохраняем дескриптор буфера в реестре
+        texture_binding_guard
+            .get_context_mut()
+            .get_handlers_registry_mut()
+            .get_frame_buffers_mapper_mut()
+            .set_native_descriptor(
+                id,
+                FrameBufferDescriptor::new(frame_buffer_id, render_buffer_id, texture_id),
+            );
 
         // Этап 5: Проверяем, что буфер кадра "собрался" корректно
         {
@@ -989,31 +1061,6 @@ impl FrameBuffer {
                 Ok(())
             }
         }?;
-
-        // Удаляем старые ресурсы, если такие есть
-        let maybe_old_descriptor = render_buffer_binding
-            .get_context_mut()
-            .get_handlers_registry_mut()
-            .get_frame_buffers_mapper_mut()
-            .remove_native_descriptor(id);
-        if let Some(old_descriptor) = maybe_old_descriptor {
-            let context = render_buffer_binding.get_context_mut();
-            context.delete_texture(old_descriptor.get_texture_id())?;
-            unsafe {
-                gl::DeleteRenderbuffers(1, &old_descriptor.get_render_buffer_id().get());
-                gl::DeleteFramebuffers(1, &old_descriptor.get_frame_buffer_id().get());
-            }
-        }
-
-        // Сохраняем дескриптор буфера в реестре
-        render_buffer_binding
-            .get_context_mut()
-            .get_handlers_registry_mut()
-            .get_frame_buffers_mapper_mut()
-            .set_native_descriptor(
-                id,
-                FrameBufferDescriptor::new(frame_buffer_id, render_buffer_id, texture_id),
-            );
 
         // Все ресурсы успешно созданы и зарегистрированы, откат не нужен
         cancelations.clear();

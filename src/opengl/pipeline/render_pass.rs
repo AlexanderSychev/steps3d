@@ -6,7 +6,7 @@
 //! подготовку главного буфера кадра на границах стадий.
 
 use super::super::context::OpenGlContext;
-use super::super::faces::FrontFaceDirection;
+use super::super::faces::{CullFaceMode, FrontFaceDirection};
 use super::super::frame_buffer::{FrameBuffer, FrameBufferType};
 use super::super::handles::ShaderProgramId;
 use super::super::queue::RenderQueueCommandProducer;
@@ -17,7 +17,7 @@ use crate::graphics::{
     CubemapId, Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
 };
 use crate::opengl::pipeline::utils::{LOCAL_PLANE, reflection_matrix};
-use glam::{Mat3, Mat4, Vec3, Vec4};
+use glam::{Mat3, Mat4, Vec3, Vec4, camera::lh::proj::opengl::orthographic};
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
@@ -141,6 +141,10 @@ pub struct FramePacket {
     pub ambient_color: Vec3,
     /// Источники освещения кадра
     pub lights: Vec<GpuLight>,
+    /// Матрица перевода мировых координат в пространство источника света
+    pub light_space_matrix: Mat4,
+    /// Индекс `DirectionalLight` в массиве `lights`, для которого строится карта теней
+    pub shadow_light_index: Option<i32>,
     /// Объекты сцены, не являющиеся зеркалами (основная геометрия)
     pub regular_items: Vec<RenderItemSnapshot>,
     /// Объекты-зеркала
@@ -162,7 +166,9 @@ impl FramePacket {
         let view = scene.get_camera_view_matrix(camera_node_id)?;
         let projection = scene.get_camera_projection_matrix(camera_node_id)?;
         let view_projection = projection * view;
+        let camera_inv = view.inverse();
         let camera_world_pos = view.inverse().transform_point3(Vec3::ZERO);
+        let camera_forward = camera_inv.z_axis.truncate().normalize_or_zero();
         let lights = GpuLight::collect_from_scene(scene);
 
         // Собираем и сортируем видимые меши по материалу и геометрии
@@ -238,6 +244,27 @@ impl FramePacket {
             }
         }
 
+        let mut shadow_light_index = None;
+        let mut light_space_matrix = Mat4::IDENTITY;
+
+        for (idx, light) in lights.iter().enumerate() {
+            if light.light_type == 0 {
+                let dir = light.direction.normalize_or_zero();
+                if dir.length_squared() > f32::EPSILON {
+                    let focus = camera_world_pos + camera_forward * 6.0;
+                    let light_pos = focus - dir * 25.0;
+                    // Выбираем безопасный вектор up, если свет светит строго вертикально
+                    let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+                    let light_view = glam::camera::lh::view::look_at_mat4(light_pos, focus, up);
+                    let light_proj = orthographic(-15.0, 15.0, -15.0, 15.0, 0.1, 60.0);
+
+                    light_space_matrix = light_proj * light_view;
+                    shadow_light_index = i32::try_from(idx).ok();
+                    break;
+                }
+            }
+        }
+
         Ok(Self {
             view,
             projection,
@@ -247,6 +274,8 @@ impl FramePacket {
             lights,
             regular_items,
             mirror_items,
+            shadow_light_index,
+            light_space_matrix,
         })
     }
 }
@@ -337,6 +366,8 @@ fn upload_mesh_batch_uniforms(
         TextureUnit::from_index(6).ok_or_else(|| simple_error!("Texture unit 6 is unavailable"))?;
     let specular_color_unit =
         TextureUnit::from_index(7).ok_or_else(|| simple_error!("Texture unit 7 is unavailable"))?;
+    let shadow_unit =
+        TextureUnit::from_index(9).ok_or_else(|| simple_error!("Texture unit 9 is unavailable"))?;
 
     shader_guard.set_uniform("ambient_color", &frame.ambient_color)?;
     GpuLight::upload_all(&frame.lights, shader_guard)?;
@@ -350,6 +381,13 @@ fn upload_mesh_batch_uniforms(
     shader_guard.set_uniform("specular_color_map", &specular_color_unit)?;
     shader_guard.set_uniform("use_clip_plane", &clip_plane.is_some())?;
     shader_guard.set_uniform("camera_position", &frame.camera_world_pos)?;
+    shader_guard.set_uniform("light_space_matrix", &frame.light_space_matrix)?;
+    shader_guard.set_uniform("shadow_map", &shadow_unit)?;
+    shader_guard.set_uniform("has_shadow_map", &frame.shadow_light_index.is_some())?;
+    shader_guard.set_uniform(
+        "shadow_light_index",
+        &frame.shadow_light_index.unwrap_or(-1),
+    )?;
 
     if let Some(plane) = clip_plane {
         shader_guard.set_uniform("clip_plane", &plane)?;
@@ -361,6 +399,7 @@ fn upload_mesh_batch_uniforms(
 /// Отрисовать меши пакета с уже привязанным и настроенным шейдером
 fn draw_mesh_items(
     shader_guard: &mut ProgramBindGuard,
+    shadow_frame_buffer: &FrameBuffer,
     cache: &OpenGlSceneCacheReadGuard,
     items: &[RenderItemSnapshot],
     view_projection: Mat4,
@@ -383,6 +422,8 @@ fn draw_mesh_items(
         TextureUnit::from_index(7).ok_or_else(|| simple_error!("Texture unit 7 is unavailable"))?;
     let cubemap_unit =
         TextureUnit::from_index(8).ok_or_else(|| simple_error!("Texture unit 8 is unavailable"))?;
+    let shadow_unit =
+        TextureUnit::from_index(9).ok_or_else(|| simple_error!("Texture unit 9 is unavailable"))?;
 
     for item in items {
         let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
@@ -440,13 +481,14 @@ fn draw_mesh_items(
             emissive_tex.bind(bound_metallic_roughness.get_context_mut(), emissive_unit)?;
         let mut bound_specular_color =
             specular_color_tex.bind(bound_emissive.get_context_mut(), specular_color_unit)?;
+        let mut bound_shadow = shadow_frame_buffer
+            .bind_texture(bound_specular_color.get_context_mut(), shadow_unit)?;
 
         if let Some(cubemap) = cubemap {
-            let bound_cubemap =
-                cubemap.bind(bound_specular_color.get_context_mut(), cubemap_unit)?;
+            let bound_cubemap = cubemap.bind(bound_shadow.get_context_mut(), cubemap_unit)?;
             gl_mesh.draw(bound_cubemap.get_context(), None)?;
         } else {
-            gl_mesh.draw(bound_specular_color.get_context(), None)?;
+            gl_mesh.draw(bound_shadow.get_context(), None)?;
         }
     }
 
@@ -496,6 +538,7 @@ fn orient_clip_plane(plane: Vec4, camera_world_pos: Vec3) -> Vec4 {
 fn draw_mesh_batch(
     ctx: &mut PassContext,
     shader_id: ShaderProgramId,
+    shadow_frame_buffer: &FrameBuffer,
     items: &[RenderItemSnapshot],
     view_projection: Mat4,
     clip_plane: Option<Vec4>,
@@ -517,7 +560,13 @@ fn draw_mesh_batch(
             .enable(0)?;
     }
 
-    let draw_result = draw_mesh_items(&mut shader_guard, ctx.cache, items, view_projection);
+    let draw_result = draw_mesh_items(
+        &mut shader_guard,
+        shadow_frame_buffer,
+        ctx.cache,
+        items,
+        view_projection,
+    );
 
     if use_clip {
         shader_guard
@@ -529,15 +578,114 @@ fn draw_mesh_batch(
     draw_result
 }
 
+/// Проход отрисовки карты теней для направленного источника света
+pub struct DirectionalShadowPass {
+    /// Буфер кадра карты теней
+    shadow_frame_buffer: Arc<FrameBuffer>,
+    /// Шейдерная программа для отрисовки карты теней
+    shadow_shader: Arc<ShaderProgram>,
+}
+impl DirectionalShadowPass {
+    pub fn new(shadow_frame_buffer: Arc<FrameBuffer>, shadow_shader: Arc<ShaderProgram>) -> Self {
+        Self {
+            shadow_frame_buffer,
+            shadow_shader,
+        }
+    }
+}
+impl RenderPass for DirectionalShadowPass {
+    fn name(&self) -> &'static str {
+        "DirectionalShadowPass"
+    }
+
+    fn stage(&self) -> PassStage {
+        PassStage::PrePass
+    }
+
+    fn execute(&mut self, context: &mut PassContext) -> SimpleResult<()> {
+        // Привязываем FBO карты теней и выставляем его фиксированный viewport
+        self.shadow_frame_buffer
+            .bind_without_restore(context.opengl)?;
+        context.opengl.get_viewport_manager_mut().resize(
+            self.shadow_frame_buffer.get_width(),
+            self.shadow_frame_buffer.get_height(),
+        )?;
+
+        context
+            .opengl
+            .get_frame_buffer_cleaner()
+            .clean(context.opengl, Some(&[FrameBufferType::DepthBuffer]))?;
+
+        // Если в сцене нет DirectionalLight — карта глубин уже очищена (1.0 = без теней)
+        if context.frame.shadow_light_index.is_none() {
+            return Ok(());
+        }
+
+        let displacement_unit = TextureUnit::from_index(0)
+            .ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+
+        let mut shader_guard =
+            ProgramBindGuard::try_new(context.opengl, self.shadow_shader.get_id())?;
+        shader_guard.set_uniform("light_space_matrix", &context.frame.light_space_matrix)?;
+        shader_guard.set_uniform("displacement_map", &displacement_unit)?;
+
+        // Рисуем задние грани (CullFaceMode::Front) для устранения shadow acne
+        let prev_mode = shader_guard.get_context().get_faces_manager().get_mode();
+        shader_guard
+            .get_context_mut()
+            .get_faces_manager_mut()
+            .set_mode(CullFaceMode::Front);
+
+        let draw_result = (|| -> SimpleResult<()> {
+            for item in context
+                .frame
+                .regular_items
+                .iter()
+                .chain(context.frame.mirror_items.iter())
+            {
+                let Some(gl_mesh) = context.cache.get_mesh(item.mesh_id) else {
+                    continue;
+                };
+
+                shader_guard.set_uniform("model", &item.model)?;
+                shader_guard
+                    .set_uniform("has_displacement_map", &item.displacement_map_id.is_some())?;
+                shader_guard.set_uniform("displacement_scale", &item.displacement_scale)?;
+
+                let disp_tex = context
+                    .cache
+                    .get_texture_or_fallback(item.displacement_map_id);
+                let bound_disp =
+                    disp_tex.bind(shader_guard.get_context_mut(), displacement_unit)?;
+                gl_mesh.draw(bound_disp.get_context(), None)?;
+            }
+            Ok(())
+        })();
+
+        // Гарантированно возвращаем CullFaceMode::Back
+        shader_guard
+            .get_context_mut()
+            .get_faces_manager_mut()
+            .set_mode(prev_mode);
+
+        draw_result
+    }
+}
+
 /// Обычный проход отрисовки непрозрачной геометрии в главный буфер кадра
 pub struct OpaqueGeometryPass {
     /// Шейдерная программа для отрисовки непрозрачной геометрии
     main_shader: Arc<ShaderProgram>,
+    /// Буфер кадра карты теней, используемый для отсечения отражённой геометрии
+    shadow_frame_buffer: Arc<FrameBuffer>,
 }
 impl OpaqueGeometryPass {
     /// Создаёт проход с заданной шейдерной программой
-    pub fn new(main_shader: Arc<ShaderProgram>) -> Self {
-        Self { main_shader }
+    pub fn new(main_shader: Arc<ShaderProgram>, shadow_frame_buffer: Arc<FrameBuffer>) -> Self {
+        Self {
+            main_shader,
+            shadow_frame_buffer,
+        }
     }
 }
 impl RenderPass for OpaqueGeometryPass {
@@ -553,6 +701,7 @@ impl RenderPass for OpaqueGeometryPass {
         draw_mesh_batch(
             context,
             self.main_shader.get_id(),
+            &self.shadow_frame_buffer,
             &context.frame.regular_items,
             context.frame.view_projection,
             None,
@@ -573,6 +722,8 @@ pub struct PlanarReflectionPass {
     main_shader: Arc<ShaderProgram>,
     /// Идентификатор зеркальной шейдерной программы
     mirror_shader: Arc<ShaderProgram>,
+    /// Буфер кадра карты теней, используемый для отсечения отражённой геометрии
+    shadow_frame_buffer: Arc<FrameBuffer>,
 }
 impl PlanarReflectionPass {
     /// Создаёт проход планарного отражения с собственным буфером кадра
@@ -582,6 +733,7 @@ impl PlanarReflectionPass {
         height: u32,
         main_shader: Arc<ShaderProgram>,
         mirror_shader: Arc<ShaderProgram>,
+        shadow_frame_buffer: Arc<FrameBuffer>,
     ) -> SimpleResult<Self> {
         let mirror_frame_buffer =
             FrameBuffer::try_new(render_producer, width, height, None).await?;
@@ -589,6 +741,7 @@ impl PlanarReflectionPass {
             mirror_frame_buffer,
             main_shader,
             mirror_shader,
+            shadow_frame_buffer,
         })
     }
 }
@@ -707,6 +860,7 @@ impl PlanarReflectionPass {
 
                     draw_mesh_items(
                         &mut shader_guard,
+                        &self.shadow_frame_buffer,
                         context.cache,
                         &context.frame.regular_items,
                         reflection_view_projection,
