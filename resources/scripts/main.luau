@@ -27,7 +27,7 @@ local crate_material = cranberry.Material.new_from_file("./resources/textures/cr
 local brick_material = cranberry.Material.new_from_file("./resources/textures/brown-dirt-brick-wall/material.json")
 
 -- Газон
-local grass_material = cranberry.Material.new_from_file("./resources/textures/light-green-grass/material.json")
+local grass_material = cranberry.Material.new_from_file("./resources/textures/grass-patchy-ground/material.json")
 
 -- Кубическое псевдоотражение
 local cubemap_material = cranberry.Material.new({
