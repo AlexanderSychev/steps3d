@@ -6,10 +6,11 @@ use super::picture::Picture;
 use super::purpose::TexturePurpose;
 use image::{ImageReader, imageops::FilterType};
 use palette::Srgba;
-use simple_error::{SimpleResult, simple_error};
+use simple_error::{SimpleError, SimpleResult, simple_error};
 use std::fs::read as read_sync;
 use std::io::Cursor;
 use std::path::Path;
+use tokio::{fs::read as read_async, task::spawn_blocking};
 
 /// Текстура с предварительно рассчитанными MIP-уровнями
 #[derive(Debug, Clone)]
@@ -123,6 +124,18 @@ impl MipMappedTexture {
     ) -> SimpleResult<Self> {
         let bytes = read_sync(path).map_err(|err| simple_error!(err.to_string()))?;
         Self::try_from_bytes(&bytes, maybe_filter, maybe_purpose)
+    }
+
+    /// Создать текстуру из файла асинхронно с автоматическим созданием MIP-уровней
+    pub async fn try_from_file_async<P: AsRef<Path>>(
+        path: P,
+        maybe_filter: Option<FilterType>,
+        maybe_purpose: Option<TexturePurpose>,
+    ) -> SimpleResult<Self> {
+        let bytes = read_async(path).await.map_err(SimpleError::from)?;
+        spawn_blocking(move || Self::try_from_bytes(&bytes, maybe_filter, maybe_purpose))
+            .await
+            .map_err(|err| simple_error!("Cubemap preparation task failed: {}", err.to_string()))?
     }
 
     /// Создать текстуру из набора байт с автоматическим созданием MIP-уровней

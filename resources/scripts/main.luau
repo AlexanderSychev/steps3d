@@ -17,7 +17,6 @@ local cubemap = cranberry.Cubemap.new({
   up = "./resources/textures/nebular/up.jpg",
 });
 
-
 -- 1. Ресурсы и материалы
 
 -- Материал ящика
@@ -45,29 +44,7 @@ local crate_mat = cranberry.Material.new({
 })
 
 -- Материал кирпичной стены
-local brick_color = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/color.png")
-local brick_ambient = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/ambient.png", {
-  purpose = cranberry.TexturePurpose.Ambient
-})
-local brick_displacement = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/displacement.png", {
-  purpose = cranberry.TexturePurpose.Displacement
-})
-local brick_normal = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/normal.png", {
-  purpose = cranberry.TexturePurpose.Normal
-})
-local brick_specular = cranberry.Texture.new_from_file("./resources/textures/brown-dirt-brick-wall/specular.png", {
-  purpose = cranberry.TexturePurpose.Specular
-})
-local brick_mat = cranberry.Material.new({
-  diffuse_texture = brick_color,
-  ambient_map = brick_ambient,
-  displacement_map = brick_displacement,
-  normal_map = brick_normal,
-  specular_map = brick_specular,
-  displacement_scale = 0.04,
-  specular_strength = 0.8,
-  shininess = 128
-});
+local brick_mat = cranberry.Material.new_from_file("./resources/textures/brown-dirt-brick-wall/material.json")
 
 local floor_mat = cranberry.Material.new({
   base_color = cranberry.Color.new(180, 175, 165),

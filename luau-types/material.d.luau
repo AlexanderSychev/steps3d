@@ -256,5 +256,7 @@ export type MaterialModule = {
   --[[
     Создать новый материал из параметров цвета, карт текстур, отражения и бликов.
   ]]
-  new: (options: NewMaterialOptions?) -> Material
+  new: (options: NewMaterialOptions?) -> Material,
+  --[[ Создать новый материал по JSON-схеме из файла ]]
+  new_from_file: (filepath: string, filter: MipmapFilter?) -> Material,
 }

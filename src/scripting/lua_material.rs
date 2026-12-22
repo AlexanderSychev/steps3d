@@ -4,8 +4,9 @@ use super::lua_color::LuaColor;
 use super::lua_cubemap::LuaCubemap;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_errors::simple_error_to_lua_error;
+use super::lua_mipmap_filter::LuaMipmapFilter;
 use super::lua_texture::LuaTexture;
-use crate::graphics::{Material, MaterialId};
+use crate::graphics::{Material, MaterialId, load_material_from_file};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
 use mlua::{Error as LuaError, FromLua, Lua, Result as LuaResult, Table, UserData, Value};
@@ -100,141 +101,192 @@ impl LuaStaticMethods for LuaMaterial {
         renderer: Arc<RenderPipeline>,
     ) -> LuaResult<Table> {
         let material_subtable = lua.create_table()?;
-        let state_for_new = Arc::clone(&state);
-        material_subtable.set(
-            "new",
-            lua.create_function(move |_, maybe_params: Option<Table>| {
-                let material = if let Some(params) = maybe_params {
-                    // Базовый цвет
-                    let maybe_base_color = params.get::<Option<LuaColor>>("base_color")?;
 
-                    // Обычная текстура
-                    let maybe_diffuse_texture =
-                        params.get::<Option<LuaTexture>>("diffuse_texture")?;
+        {
+            let state_for_new = Arc::clone(&state);
+            let renderer_for_new = Arc::clone(&renderer);
+            material_subtable.set(
+                "new",
+                lua.create_function(move |_, maybe_params: Option<Table>| {
+                    let material = if let Some(params) = maybe_params {
+                        // Базовый цвет
+                        let maybe_base_color = params.get::<Option<LuaColor>>("base_color")?;
 
-                    // Технические текстуры
-                    let maybe_ambient_map = params.get::<Option<LuaTexture>>("ambient_map")?;
-                    let maybe_ambient_strength = params.get::<Option<f32>>("ambient_strength")?;
-                    let maybe_metallic_roughness_map =
-                        params.get::<Option<LuaTexture>>("metallic_roughness_map")?;
-                    let maybe_metallic_factor = params.get::<Option<f32>>("metallic_factor")?;
-                    let maybe_roughness_factor = params.get::<Option<f32>>("roughness_factor")?;
-                    let maybe_emissive_map = params.get::<Option<LuaTexture>>("emissive_map")?;
-                    let maybe_specular_color_map =
-                        params.get::<Option<LuaTexture>>("specular_color_map")?;
-                    let maybe_emissive_color = params.get::<Option<Table>>("emissive_color")?;
-                    let emissive_color = maybe_emissive_color
-                        .as_ref()
-                        .map(vec3_from_table)
-                        .transpose()?
-                        .unwrap_or(glam::Vec3::ZERO);
-                    let maybe_normal_scale = params.get::<Option<f32>>("normal_scale")?;
-                    let maybe_displacement_map =
-                        params.get::<Option<LuaTexture>>("displacement_map")?;
-                    let maybe_displacement_scale =
-                        params.get::<Option<f32>>("displacement_scale")?;
-                    let maybe_normal_map = params.get::<Option<LuaTexture>>("normal_map")?;
-                    let maybe_specular_map = params.get::<Option<LuaTexture>>("specular_map")?;
+                        // Обычная текстура
+                        let maybe_diffuse_texture =
+                            params.get::<Option<LuaTexture>>("diffuse_texture")?;
 
-                    // Кубическаея карта с опциями
-                    let maybe_cubemap = params.get::<Option<LuaCubemap>>("cubemap")?;
-                    let maybe_reflection_strength =
-                        params.get::<Option<f32>>("reflection_strength")?;
-                    let maybe_reflection_tint =
-                        params.get::<Option<LuaColor>>("reflection_tint")?;
-
-                    // Настройки отражающей поверхности
-                    let maybe_mirror = params.get::<Option<bool>>("mirror")?;
-                    let maybe_mirror_multiplier = params.get::<Option<f32>>("mirror_multiplier")?;
-                    let maybe_opacity = params.get::<Option<f32>>("opacity")?;
-
-                    // Настройки освещения поверхности
-                    let maybe_specular_color = params.get::<Option<LuaColor>>("specular_color")?;
-                    let maybe_specular_strength = params.get::<Option<f32>>("specular_strength")?;
-                    let maybe_shininess = params.get::<Option<f32>>("shininess")?;
-
-                    Material {
-                        mirror: maybe_mirror.unwrap_or(false),
-                        mirror_multiplier: maybe_mirror_multiplier
-                            .map(|value| value.clamp(0.0, 1.0))
-                            .unwrap_or(1.0),
-                        base_color: maybe_base_color
-                            .map(|color| Srgba::<u8>::from(color))
-                            .unwrap_or(Srgba::new(255, 255, 255, 255)),
-                        diffuse_texture: maybe_diffuse_texture.map(|texture| texture.get_id()),
-                        ambient_map: maybe_ambient_map.map(|texture| texture.get_id()),
-                        ambient_strength: maybe_ambient_strength
-                            .map(|value| value.clamp(0.0, 1.0))
-                            .unwrap_or(1.0),
-                        metallic_roughness_map: maybe_metallic_roughness_map
-                            .map(|texture| texture.get_id()),
-                        metallic_factor: maybe_metallic_factor
-                            .map(|value| value.clamp(0.0, 1.0))
-                            .unwrap_or(0.0),
-                        roughness_factor: maybe_roughness_factor
-                            .map(|value| value.clamp(0.0, 1.0))
-                            .unwrap_or(1.0),
-                        normal_scale: maybe_normal_scale
-                            .filter(|value| value.is_finite())
-                            .unwrap_or(1.0),
-                        emissive_map: maybe_emissive_map.map(|texture| texture.get_id()),
-                        emissive_color,
-                        specular_map_alpha: false,
-                        displacement_map: maybe_displacement_map.map(|texture| texture.get_id()),
-                        displacement_scale: maybe_displacement_scale
-                            .filter(|value| value.is_finite())
-                            .map(|value| value.max(0.0))
-                            .unwrap_or(0.05),
-                        normal_map: maybe_normal_map.map(|texture| texture.get_id()),
-                        specular_map: maybe_specular_map.map(|texture| texture.get_id()),
-                        specular_color_map: maybe_specular_color_map
+                        // Технические текстуры
+                        let maybe_ambient_map = params.get::<Option<LuaTexture>>("ambient_map")?;
+                        let maybe_ambient_strength =
+                            params.get::<Option<f32>>("ambient_strength")?;
+                        let maybe_metallic_roughness_map =
+                            params.get::<Option<LuaTexture>>("metallic_roughness_map")?;
+                        let maybe_metallic_factor = params.get::<Option<f32>>("metallic_factor")?;
+                        let maybe_roughness_factor =
+                            params.get::<Option<f32>>("roughness_factor")?;
+                        let maybe_emissive_map =
+                            params.get::<Option<LuaTexture>>("emissive_map")?;
+                        let maybe_specular_color_map =
+                            params.get::<Option<LuaTexture>>("specular_color_map")?;
+                        let maybe_emissive_color = params.get::<Option<Table>>("emissive_color")?;
+                        let emissive_color = maybe_emissive_color
                             .as_ref()
-                            .map(|texture| texture.get_id()),
-                        has_specular_color_map: maybe_specular_color_map.as_ref().is_some(),
-                        specular_color_factor: glam::Vec3::ONE,
-                        cubemap: maybe_cubemap.map(|cubemap| cubemap.get_id()),
-                        reflection_strength: maybe_reflection_strength
-                            .map(|value| value.clamp(0.0, 1.0))
-                            .unwrap_or(0.0),
-                        reflection_tint: maybe_reflection_tint
-                            .map(|color| Srgba::<u8>::from(color))
-                            .unwrap_or(Srgba::new(255, 255, 255, 255)),
-                        opacity: maybe_opacity
-                            .map(|value| value.clamp(0.0, 1.0))
-                            .unwrap_or(1.0),
-                        specular_color: maybe_specular_color
-                            .map(|color| Srgba::<u8>::from(color))
-                            .unwrap_or(Srgba::new(255, 255, 255, 255)),
-                        specular_strength: maybe_specular_strength
-                            .map(|value| value.max(0.0))
-                            .unwrap_or(0.5),
-                        shininess: maybe_shininess
-                            .map(|value| value.clamp(2.0, 256.0))
-                            .unwrap_or(32.0),
-                    }
-                } else {
-                    Material::default()
-                };
+                            .map(vec3_from_table)
+                            .transpose()?
+                            .unwrap_or(glam::Vec3::ZERO);
+                        let maybe_normal_scale = params.get::<Option<f32>>("normal_scale")?;
+                        let maybe_displacement_map =
+                            params.get::<Option<LuaTexture>>("displacement_map")?;
+                        let maybe_displacement_scale =
+                            params.get::<Option<f32>>("displacement_scale")?;
+                        let maybe_normal_map = params.get::<Option<LuaTexture>>("normal_map")?;
+                        let maybe_specular_map =
+                            params.get::<Option<LuaTexture>>("specular_map")?;
 
-                let scene = {
-                    let app_state = state_for_new
-                        .read()
-                        .map_err(|_| LuaError::RuntimeError("State lock poisoned".to_string()))?;
-                    Arc::clone(app_state.get_scene())
-                };
-                let mut scene_guard = scene
-                    .write()
-                    .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
+                        // Кубическаея карта с опциями
+                        let maybe_cubemap = params.get::<Option<LuaCubemap>>("cubemap")?;
+                        let maybe_reflection_strength =
+                            params.get::<Option<f32>>("reflection_strength")?;
+                        let maybe_reflection_tint =
+                            params.get::<Option<LuaColor>>("reflection_tint")?;
 
-                let material_id = scene_guard.register_material(material);
+                        // Настройки отражающей поверхности
+                        let maybe_mirror = params.get::<Option<bool>>("mirror")?;
+                        let maybe_mirror_multiplier =
+                            params.get::<Option<f32>>("mirror_multiplier")?;
+                        let maybe_opacity = params.get::<Option<f32>>("opacity")?;
 
-                Ok(LuaMaterial::new(
-                    material_id,
-                    Arc::clone(&state),
-                    Arc::clone(&renderer),
-                ))
-            })?,
-        )?;
+                        // Настройки освещения поверхности
+                        let maybe_specular_color =
+                            params.get::<Option<LuaColor>>("specular_color")?;
+                        let maybe_specular_strength =
+                            params.get::<Option<f32>>("specular_strength")?;
+                        let maybe_shininess = params.get::<Option<f32>>("shininess")?;
+
+                        Material {
+                            mirror: maybe_mirror.unwrap_or(false),
+                            mirror_multiplier: maybe_mirror_multiplier
+                                .map(|value| value.clamp(0.0, 1.0))
+                                .unwrap_or(1.0),
+                            base_color: maybe_base_color
+                                .map(|color| Srgba::<u8>::from(color))
+                                .unwrap_or(Srgba::new(255, 255, 255, 255)),
+                            diffuse_texture: maybe_diffuse_texture.map(|texture| texture.get_id()),
+                            ambient_map: maybe_ambient_map.map(|texture| texture.get_id()),
+                            ambient_strength: maybe_ambient_strength
+                                .map(|value| value.clamp(0.0, 1.0))
+                                .unwrap_or(1.0),
+                            metallic_roughness_map: maybe_metallic_roughness_map
+                                .map(|texture| texture.get_id()),
+                            metallic_factor: maybe_metallic_factor
+                                .map(|value| value.clamp(0.0, 1.0))
+                                .unwrap_or(0.0),
+                            roughness_factor: maybe_roughness_factor
+                                .map(|value| value.clamp(0.0, 1.0))
+                                .unwrap_or(1.0),
+                            normal_scale: maybe_normal_scale
+                                .filter(|value| value.is_finite())
+                                .unwrap_or(1.0),
+                            emissive_map: maybe_emissive_map.map(|texture| texture.get_id()),
+                            emissive_color,
+                            specular_map_alpha: false,
+                            displacement_map: maybe_displacement_map
+                                .map(|texture| texture.get_id()),
+                            displacement_scale: maybe_displacement_scale
+                                .filter(|value| value.is_finite())
+                                .map(|value| value.max(0.0))
+                                .unwrap_or(0.05),
+                            normal_map: maybe_normal_map.map(|texture| texture.get_id()),
+                            specular_map: maybe_specular_map.map(|texture| texture.get_id()),
+                            specular_color_map: maybe_specular_color_map
+                                .as_ref()
+                                .map(|texture| texture.get_id()),
+                            has_specular_color_map: maybe_specular_color_map.as_ref().is_some(),
+                            specular_color_factor: glam::Vec3::ONE,
+                            cubemap: maybe_cubemap.map(|cubemap| cubemap.get_id()),
+                            reflection_strength: maybe_reflection_strength
+                                .map(|value| value.clamp(0.0, 1.0))
+                                .unwrap_or(0.0),
+                            reflection_tint: maybe_reflection_tint
+                                .map(|color| Srgba::<u8>::from(color))
+                                .unwrap_or(Srgba::new(255, 255, 255, 255)),
+                            opacity: maybe_opacity
+                                .map(|value| value.clamp(0.0, 1.0))
+                                .unwrap_or(1.0),
+                            specular_color: maybe_specular_color
+                                .map(|color| Srgba::<u8>::from(color))
+                                .unwrap_or(Srgba::new(255, 255, 255, 255)),
+                            specular_strength: maybe_specular_strength
+                                .map(|value| value.max(0.0))
+                                .unwrap_or(0.5),
+                            shininess: maybe_shininess
+                                .map(|value| value.clamp(2.0, 256.0))
+                                .unwrap_or(32.0),
+                        }
+                    } else {
+                        Material::default()
+                    };
+
+                    let scene = {
+                        let app_state = state_for_new.read().map_err(|_| {
+                            LuaError::RuntimeError("State lock poisoned".to_string())
+                        })?;
+                        Arc::clone(app_state.get_scene())
+                    };
+                    let mut scene_guard = scene
+                        .write()
+                        .map_err(|_| LuaError::RuntimeError("Scene lock poisoned".to_string()))?;
+
+                    let material_id = scene_guard.register_material(material);
+
+                    Ok(LuaMaterial::new(
+                        material_id,
+                        Arc::clone(&state_for_new),
+                        Arc::clone(&renderer_for_new),
+                    ))
+                })?,
+            )?;
+        }
+
+        {
+            let state_for_new_from_file = Arc::clone(&state);
+            let renderer_for_new_from_file = Arc::clone(&renderer);
+            material_subtable.set(
+                "new_from_file",
+                lua.create_async_function(
+                    move |_, (filepath, maybe_filter): (String, Option<LuaMipmapFilter>)| {
+                        let state_for_new_from_file = Arc::clone(&state_for_new_from_file);
+                        let renderer_for_new_from_file = Arc::clone(&renderer_for_new_from_file);
+                        async move {
+                            let scene = {
+                                let app_state = state_for_new_from_file.read().map_err(|_| {
+                                    LuaError::RuntimeError("State lock poisoned".to_string())
+                                })?;
+                                Arc::clone(app_state.get_scene())
+                            };
+                            let mut scene_guard = scene.write().map_err(|_| {
+                                LuaError::RuntimeError("Scene lock poisoned".to_string())
+                            })?;
+
+                            let material_id = load_material_from_file(
+                                &mut scene_guard,
+                                filepath,
+                                maybe_filter.map(|item| item.into()),
+                            )
+                            .await
+                            .map_err(simple_error_to_lua_error)?;
+                            Ok(LuaMaterial::new(
+                                material_id,
+                                Arc::clone(&state_for_new_from_file),
+                                Arc::clone(&renderer_for_new_from_file),
+                            ))
+                        }
+                    },
+                )?,
+            )?;
+        }
+
         Ok(material_subtable)
     }
 }
