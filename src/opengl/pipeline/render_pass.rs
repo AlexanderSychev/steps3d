@@ -5,8 +5,9 @@
 //! Конвейер ([`super::RenderPipeline`]) отвечает за порядок проходов и за
 //! подготовку главного буфера кадра на границах стадий.
 
+use super::super::capability::Capability;
 use super::super::context::OpenGlContext;
-use super::super::faces::{CullFaceMode, FrontFaceDirection};
+use super::super::faces::FrontFaceDirection;
 use super::super::frame_buffer::{FrameBuffer, FrameBufferType};
 use super::super::handles::ShaderProgramId;
 use super::super::queue::RenderQueueCommandProducer;
@@ -17,7 +18,7 @@ use crate::graphics::{
     CubemapId, Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
 };
 use crate::opengl::pipeline::utils::{LOCAL_PLANE, reflection_matrix};
-use glam::{Mat3, Mat4, Vec3, Vec4, camera::lh::proj::opengl::orthographic};
+use glam::{Mat3, Mat4, Vec3, Vec4};
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
 use std::num::NonZeroU32;
@@ -244,26 +245,33 @@ impl FramePacket {
             }
         }
 
-        let mut shadow_light_index = None;
-        let mut light_space_matrix = Mat4::IDENTITY;
-
-        for (idx, light) in lights.iter().enumerate() {
-            if light.light_type == 0 {
-                let dir = light.direction.normalize_or_zero();
-                if dir.length_squared() > f32::EPSILON {
-                    let focus = camera_world_pos + camera_forward * 6.0;
-                    let light_pos = focus - dir * 25.0;
-                    // Выбираем безопасный вектор up, если свет светит строго вертикально
-                    let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
-                    let light_view = glam::camera::lh::view::look_at_mat4(light_pos, focus, up);
-                    let light_proj = orthographic(-15.0, 15.0, -15.0, 15.0, 0.1, 60.0);
-
-                    light_space_matrix = light_proj * light_view;
-                    shadow_light_index = i32::try_from(idx).ok();
-                    break;
+        let (shadow_light_index, light_space_matrix) = lights
+            .iter()
+            .enumerate()
+            .find_map(|(idx, light)| {
+                if light.light_type != 0 {
+                    return None;
                 }
-            }
-        }
+                let dir = light.direction.normalize_or_zero();
+                if dir.length_squared() <= f32::EPSILON {
+                    return None;
+                }
+
+                let focus = camera_world_pos + camera_forward * 6.0;
+                let light_pos = focus - dir * 25.0;
+                // Выбираем безопасный вектор up, если свет направлен почти вертикально.
+                let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+                let light_view = glam::camera::lh::view::look_at_mat4(light_pos, focus, up);
+                // Матрица glam::camera::lh::proj::orthographic выдаёт глубину в [0, 1],
+                // тогда как OpenGL-клиппинг ожидает [-1, 1]. Используем OpenGL-вариант,
+                // чтобы depth map и перевод координат в calc_shadow согласовывались.
+                let light_proj = glam::camera::lh::proj::opengl::orthographic(
+                    -15.0, 15.0, -15.0, 15.0, 0.1, 60.0,
+                );
+
+                Some((i32::try_from(idx).ok()?, light_proj * light_view))
+            })
+            .map_or((None, Mat4::IDENTITY), |(idx, matrix)| (Some(idx), matrix));
 
         Ok(Self {
             view,
@@ -629,12 +637,22 @@ impl RenderPass for DirectionalShadowPass {
         shader_guard.set_uniform("light_space_matrix", &context.frame.light_space_matrix)?;
         shader_guard.set_uniform("displacement_map", &displacement_unit)?;
 
-        // Рисуем задние грани (CullFaceMode::Front) для устранения shadow acne
-        let prev_mode = shader_guard.get_context().get_faces_manager().get_mode();
+        // Смещаем глубину полигонов, чтобы уменьшить shadow acne, не отсекая
+        // лицевые грани: тонкие и односторонние поверхности тоже должны отбрасывать тени.
+        let previous_polygon_offset_enabled = shader_guard
+            .get_context()
+            .get_capability_manager()
+            .is_capability_enabled(Capability::PolygonOffsetFill);
+        let mut previous_polygon_offset = [0.0_f32; 2];
+        unsafe {
+            gl::GetFloatv(gl::POLYGON_OFFSET_FACTOR, &mut previous_polygon_offset[0]);
+            gl::GetFloatv(gl::POLYGON_OFFSET_UNITS, &mut previous_polygon_offset[1]);
+            gl::PolygonOffset(1.1, 4.0);
+        }
         shader_guard
             .get_context_mut()
-            .get_faces_manager_mut()
-            .set_mode(CullFaceMode::Front);
+            .get_capability_manager_mut()
+            .enable(Capability::PolygonOffsetFill);
 
         let draw_result = (|| -> SimpleResult<()> {
             for item in context
@@ -662,11 +680,17 @@ impl RenderPass for DirectionalShadowPass {
             Ok(())
         })();
 
-        // Гарантированно возвращаем CullFaceMode::Back
+        // Восстанавливаем глобальное состояние OpenGL, даже если отрисовка вернула ошибку.
+        unsafe {
+            gl::PolygonOffset(previous_polygon_offset[0], previous_polygon_offset[1]);
+        }
         shader_guard
             .get_context_mut()
-            .get_faces_manager_mut()
-            .set_mode(prev_mode);
+            .get_capability_manager_mut()
+            .set_capability(
+                Capability::PolygonOffsetFill,
+                previous_polygon_offset_enabled,
+            );
 
         draw_result
     }

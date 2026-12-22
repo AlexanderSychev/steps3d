@@ -65,13 +65,16 @@ float calc_shadow(vec4 light_space_pos, vec3 normal, vec3 to_light) {
   vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
   proj_coords = proj_coords * 0.5 + 0.5;
 
-  // За пределами дальности карты теней тени нет
-  if (proj_coords.z > 1.0) {
+  // Вне ортографического объёма света нет корректных координат карты теней.
+  // Не зажимаем их к краю текстуры: за пределами объёма считаем тени отсутствующими.
+  if (proj_coords.z < 0.0 || proj_coords.z > 1.0 ||
+      proj_coords.x < 0.0 || proj_coords.x > 1.0 ||
+      proj_coords.y < 0.0 || proj_coords.y > 1.0) {
     return 0.0;
   }
 
   // Адаптивный bias от угла наклона поверхности к свету
-  float bias = max(0.003 * (1.0 - dot(normal, to_light)), 0.0005);
+  float bias = max(0.003 * (1.0 - max(dot(normal, to_light), 0.0)), 0.0005);
 
   // Мягкие края тени (PCF 3x3)
   float shadow = 0.0;
