@@ -1,7 +1,6 @@
 //! Высокоуровневый графический модуль, не привязанный к конкретному графическому API
 
 mod camera;
-mod constants;
 mod gltf_loader;
 mod handles;
 mod light;
@@ -13,7 +12,6 @@ mod scene;
 mod transform;
 
 pub use camera::*;
-pub use constants::*;
 pub use gltf_loader::*;
 pub use handles::*;
 pub use light::*;
