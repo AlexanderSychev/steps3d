@@ -1,10 +1,10 @@
 use super::super::revision::Revision;
+use super::ktx2_container::{Ktx2Container, is_ktx2};
 use super::mipmapping::MipMappedTextureGenerator;
 use getset::CopyGetters;
-use image::GenericImageView;
-use image::{DynamicImage, ImageReader, imageops::FilterType};
+use image::{ImageReader, imageops::FilterType};
 use palette::Srgba;
-use simple_error::{SimpleResult, bail, simple_error};
+use simple_error::{SimpleError, SimpleResult, bail, simple_error};
 use std::fs::read as read_sync;
 use std::io::Cursor;
 use std::path::Path;
@@ -51,9 +51,6 @@ pub struct CubemapTextureParams<P> {
     pub right: P,
 }
 
-/// Параметры для создания кубической текстуры из изображений
-pub type CubemapTexturePictureParams<P> = CubemapTextureParams<P>;
-
 /// Параметры для создания кубической текстуры из байтов
 pub type CubemapTextureBytesParams = CubemapTextureParams<Vec<u8>>;
 
@@ -87,7 +84,7 @@ impl CubemapTexture {
             read_async(params.left),
             read_async(params.right),
         )
-        .map_err(|err| simple_error!(err.to_string()))?;
+        .map_err(SimpleError::from)?;
 
         let params = CubemapTextureBytesParams {
             front,
@@ -100,7 +97,7 @@ impl CubemapTexture {
 
         spawn_blocking(move || Self::try_from_bytes(params, maybe_filter))
             .await
-            .map_err(|err| simple_error!("Cubemap preparation task failed: {}", err.to_string()))?
+            .map_err(SimpleError::from)?
     }
 
     /// Создать кубическую текстуру из набора файлов
@@ -109,12 +106,12 @@ impl CubemapTexture {
         maybe_filter: Option<FilterType>,
     ) -> SimpleResult<Self> {
         let (front, back, up, down, left, right) = (
-            read_sync(params.front).map_err(|err| simple_error!(err.to_string()))?,
-            read_sync(params.back).map_err(|err| simple_error!(err.to_string()))?,
-            read_sync(params.up).map_err(|err| simple_error!(err.to_string()))?,
-            read_sync(params.down).map_err(|err| simple_error!(err.to_string()))?,
-            read_sync(params.left).map_err(|err| simple_error!(err.to_string()))?,
-            read_sync(params.right).map_err(|err| simple_error!(err.to_string()))?,
+            read_sync(params.front).map_err(SimpleError::from)?,
+            read_sync(params.back).map_err(SimpleError::from)?,
+            read_sync(params.up).map_err(SimpleError::from)?,
+            read_sync(params.down).map_err(SimpleError::from)?,
+            read_sync(params.left).map_err(SimpleError::from)?,
+            read_sync(params.right).map_err(SimpleError::from)?,
         );
 
         let params = CubemapTextureBytesParams {
@@ -137,13 +134,36 @@ impl CubemapTexture {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
 
         // Чтение изображений
-        let read_picture = |bytes: Vec<u8>| -> SimpleResult<DynamicImage> {
-            let reader = ImageReader::new(Cursor::new(bytes))
-                .with_guessed_format()
-                .map_err(|err| simple_error!(err.to_string()))?;
-            reader
-                .decode()
-                .map_err(|err| simple_error!(err.to_string()))
+        let read_picture = |bytes: Vec<u8>| -> SimpleResult<(usize, usize, Vec<Vec<Srgba<u8>>>)> {
+            if is_ktx2(&bytes) {
+                let container = Ktx2Container::try_from(bytes.as_slice())?;
+
+                Ok((
+                    container.get_width(),
+                    container.get_height(),
+                    Vec::from(container.into_pixels()),
+                ))
+            } else {
+                let reader = ImageReader::new(Cursor::new(bytes))
+                    .with_guessed_format()
+                    .map_err(SimpleError::from)?;
+                let picture = reader.decode().map_err(SimpleError::from)?;
+
+                // Берем высоту и ширину с безопасным преобразованием типов
+                let width = usize::try_from(picture.width()).map_err(SimpleError::from)?;
+                let height = usize::try_from(picture.height()).map_err(SimpleError::from)?;
+
+                // Безопасный подсчет общего числа пикселей для проверки на переполнение
+                let _ = width
+                    .checked_mul(height)
+                    .ok_or_else(|| simple_error!("Pixels count overflow"))?;
+
+                // Генерируем MIP-уровни
+                let pixels = MipMappedTextureGenerator::Image(picture)
+                    .generate_mip_levels(width, height, filter);
+
+                Ok((width, height, pixels))
+            }
         };
         let front = read_picture(params.front)?;
         let back = read_picture(params.back)?;
@@ -153,11 +173,11 @@ impl CubemapTexture {
         let right = read_picture(params.right)?;
 
         // Валидация размеров
-        let test_dimensions = |front: &DynamicImage,
-                               other: &DynamicImage,
+        let test_dimensions = |front: &(usize, usize, Vec<Vec<Srgba<u8>>>),
+                               other: &(usize, usize, Vec<Vec<Srgba<u8>>>),
                                name: &'static str|
          -> SimpleResult<()> {
-            if front.dimensions() != other.dimensions() {
+            if front.0 != other.0 || front.1 != other.1 {
                 bail!(
                     "The dimensions of the image of the {} face must match the dimensions of the front face",
                     name
@@ -165,7 +185,7 @@ impl CubemapTexture {
             }
             Ok(())
         };
-        if front.width() != front.height() {
+        if front.0 != front.1 {
             bail!("A cube texture must be square: its width must equal its height");
         }
         test_dimensions(&front, &back, "back")?;
@@ -175,28 +195,17 @@ impl CubemapTexture {
         test_dimensions(&front, &right, "right")?;
 
         // Берем размер текстуры с безопасным преобразованием типов и проверяем его на переполнение
-        let size = usize::try_from(front.width()).map_err(|err| simple_error!(err.to_string()))?;
-        let _ = size
-            .checked_mul(size)
+        let _ = front
+            .0
+            .checked_mul(front.0)
             .ok_or_else(|| simple_error!("Pixels count overflow"))?;
 
-        // Генерируем MIP-уровни
-        let generate_mip_levels = |picture: DynamicImage| {
-            MipMappedTextureGenerator::Image(picture).generate_mip_levels(size, size, filter)
-        };
-        let pixels = [
-            generate_mip_levels(front),
-            generate_mip_levels(back),
-            generate_mip_levels(up),
-            generate_mip_levels(down),
-            generate_mip_levels(left),
-            generate_mip_levels(right),
-        ];
+        let pixels = [front.2, back.2, up.2, down.2, left.2, right.2];
 
         Ok(Self {
             revision: Revision::new(),
             filter,
-            size,
+            size: front.0,
             pixels,
         })
     }

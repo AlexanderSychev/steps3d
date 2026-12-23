@@ -1,9 +1,9 @@
 {
-  "ambient_map": "./ambient.jpg",
-  "diffuse_texture": "./color.jpg",
-  "displacement_map": "./displacement.png",
-  "normal_map": "./normal.png",
-  "metallic_roughness_map": "./roughness.jpg",
+  "ambient_map": "./ambient.ktx2",
+  "diffuse_texture": "./color.ktx2",
+  "displacement_map": "./displacement.ktx2",
+  "normal_map": "./normal.ktx2",
+  "metallic_roughness_map": "./roughness.ktx2",
   "displacement_scale": 0.4,
   "specular_strength": 0.1,
   "shininess": 0.5

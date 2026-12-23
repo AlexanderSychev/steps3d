@@ -5,14 +5,16 @@ local Logger = cranberry.utils.Logger
 
 Logger.debug("Cranberry Engine: инициализация сцены из Luau...")
 
+local timer = cranberry.utils.ExecutionTimer.new("cubemap creation")
 local cubemap = cranberry.Cubemap.new({
-  back = "./resources/textures/nebular/back.jpg",
-  down = "./resources/textures/nebular/down.jpg",
-  front = "./resources/textures/nebular/front.jpg",
-  left = "./resources/textures/nebular/left.jpg",
-  right = "./resources/textures/nebular/right.jpg",
-  up = "./resources/textures/nebular/up.jpg",
+  back = "./resources/textures/nebular/back.ktx2",
+  down = "./resources/textures/nebular/down.ktx2",
+  front = "./resources/textures/nebular/front.ktx2",
+  left = "./resources/textures/nebular/left.ktx2",
+  right = "./resources/textures/nebular/right.ktx2",
+  up = "./resources/textures/nebular/up.ktx2",
 });
+timer:finish()
 
 -- 1. Ресурсы и материалы
 
@@ -21,13 +23,21 @@ local cubemap = cranberry.Cubemap.new({
 ---------------
 
 -- Ящик
+timer = cranberry.utils.ExecutionTimer.new("load crate material")
 local crate_material = cranberry.Material.new_from_file("./resources/textures/crate/material.json")
+timer:finish()
 
 -- Кирпичи
+Logger.info("load bricks material")
+timer = cranberry.utils.ExecutionTimer.new("load bricks material")
 local brick_material = cranberry.Material.new_from_file("./resources/textures/brick-reclaimed-running/material.json")
+timer:finish()
 
 -- Газон
+Logger.info("load grass material")
+timer = cranberry.utils.ExecutionTimer.new("load grass material")
 local grass_material = cranberry.Material.new_from_file("./resources/textures/grass-patchy-ground/material.json")
+timer:finish()
 
 -- Кубическое псевдоотражение
 local cubemap_material = cranberry.Material.new({

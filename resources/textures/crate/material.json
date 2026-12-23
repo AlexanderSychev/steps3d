@@ -1,7 +1,7 @@
 {
-  "diffuse_texture": "./color.png",
-  "ambient_map": "./ambient.png",
-  "displacement_map": "./displacement.png",
-  "normal_map": "./normal.png",
-  "specular_map": "./specular.png"
+  "diffuse_texture": "./color.ktx2",
+  "ambient_map": "./ambient.ktx2",
+  "displacement_map": "./displacement.ktx2",
+  "normal_map": "./normal.ktx2",
+  "specular_map": "./specular.ktx2"
 }

@@ -1,2 +1,4 @@
 /target
 /luau-types/.bundle.d.luau
+/resources/textures/*/*.ktx2
+*.log

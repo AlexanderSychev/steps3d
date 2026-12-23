@@ -47,6 +47,12 @@ export type Easing = {
   BackOut: (t: number) -> number,
 }
 
+--[[ Таймер для измерения времени выполнения операций ]]
+declare extern type ExecutionTimer with
+  --[[ Завершает измерение и выводит затраченное время в лог ]]
+  function finish(self): ()
+end
+
 --[[ Дополнительные утилиты ]]
 export type UtilsModule = {
   --[[ Ожидать следующий кадр ]]
@@ -67,4 +73,11 @@ export type UtilsModule = {
     --[[ Создать новый кольцевой счетчик ]]
     new: (max: number?) -> RingCounter
   },
+  ExecutionTimer: {
+    --[[
+      Создаёт новый таймер с указанным именем операции
+      @param name Имя операции
+    ]]
+    new: (name: string) -> ExecutionTimer
+  }
 }

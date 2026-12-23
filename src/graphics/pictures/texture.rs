@@ -1,9 +1,11 @@
 //! Текстуры
 
 use super::super::revision::Revision;
+use super::ktx2_container::{Ktx2Container, is_ktx2};
 use super::mipmapping::MipMappedTextureGenerator;
 use super::picture::Picture;
 use super::purpose::TexturePurpose;
+use crate::utils::ExecutionTimer;
 use image::{ImageReader, imageops::FilterType};
 use palette::Srgba;
 use simple_error::{SimpleError, SimpleResult, simple_error};
@@ -145,36 +147,59 @@ impl MipMappedTexture {
         maybe_purpose: Option<TexturePurpose>,
     ) -> SimpleResult<Self> {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
-        let reader = ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|err| simple_error!(err.to_string()))?;
-        let picture = reader
-            .decode()
-            .map_err(|err| simple_error!(err.to_string()))?;
 
-        // Берем высоту и ширину с безопасным преобразованием типов
-        let width =
-            usize::try_from(picture.width()).map_err(|err| simple_error!(err.to_string()))?;
-        let height =
-            usize::try_from(picture.height()).map_err(|err| simple_error!(err.to_string()))?;
+        if is_ktx2(bytes) {
+            let timer = ExecutionTimer::new("[MipMappedTexture] Parse KTX2 container");
+            let container = Ktx2Container::try_from(bytes)?;
+            timer.finish();
 
-        // Безопасный подсчет общего числа пикселей для проверки на переполнение
-        let _ = width
-            .checked_mul(height)
-            .ok_or_else(|| simple_error!("Pixels count overflow"))?;
+            let width = container.get_width();
+            let height = container.get_height();
 
-        // Генерируем MIP-уровни
-        let pixels =
-            MipMappedTextureGenerator::Image(picture).generate_mip_levels(width, height, filter);
+            let timer = ExecutionTimer::new("[MipMappedTexture] Move pixels from KTX2");
+            let pixels = Vec::from(container.into_pixels());
+            timer.finish();
 
-        Ok(MipMappedTexture {
-            revision: Revision::new(),
-            purpose: maybe_purpose.unwrap_or_default(),
-            width,
-            height,
-            filter,
-            pixels,
-        })
+            Ok(MipMappedTexture {
+                revision: Revision::new(),
+                purpose: maybe_purpose.unwrap_or_default(),
+                width,
+                height,
+                filter,
+                pixels,
+            })
+        } else {
+            let reader = ImageReader::new(Cursor::new(bytes))
+                .with_guessed_format()
+                .map_err(|err| simple_error!(err.to_string()))?;
+            let picture = reader
+                .decode()
+                .map_err(|err| simple_error!(err.to_string()))?;
+
+            // Берем высоту и ширину с безопасным преобразованием типов
+            let width =
+                usize::try_from(picture.width()).map_err(|err| simple_error!(err.to_string()))?;
+            let height =
+                usize::try_from(picture.height()).map_err(|err| simple_error!(err.to_string()))?;
+
+            // Безопасный подсчет общего числа пикселей для проверки на переполнение
+            let _ = width
+                .checked_mul(height)
+                .ok_or_else(|| simple_error!("Pixels count overflow"))?;
+
+            // Генерируем MIP-уровни
+            let pixels = MipMappedTextureGenerator::Image(picture)
+                .generate_mip_levels(width, height, filter);
+
+            Ok(MipMappedTexture {
+                revision: Revision::new(),
+                purpose: maybe_purpose.unwrap_or_default(),
+                width,
+                height,
+                filter,
+                pixels,
+            })
+        }
     }
 
     /// Получить ширину текстуры

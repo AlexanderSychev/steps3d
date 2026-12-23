@@ -1,6 +1,7 @@
 //! Работа с изображениями
 
 mod cubemap;
+mod ktx2_container;
 mod mipmapping;
 mod picture;
 mod purpose;

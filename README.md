@@ -8,3 +8,7 @@
 ## Документация
 
 - [Материалы и освещение](docs/materials.md)
+
+## Требуется дополнительное ПО
+
+Генератор KTX2-контейнеров [KTX-Software](https://github.com/KhronosGroup/KTX-Software/releases)

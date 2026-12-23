@@ -1,5 +1,5 @@
 //! Утилиты для Lua-скриптов
-use crate::utils::Easing;
+use crate::utils::{Easing, ExecutionTimer};
 use getset::CopyGetters;
 use mlua::{Function, Lua, Result as LuaResult, Table, UserData, UserDataFields, UserDataMethods};
 use std::cell::RefCell;
@@ -288,6 +288,33 @@ impl Drop for TaskCompletionGuard {
     }
 }
 
+/// Обёртка над [`ExecutionTimer`] для использования в Lua-скриптах
+struct LuaExecutionTimer(ExecutionTimer);
+impl LuaExecutionTimer {
+    fn new(name: &str) -> Self {
+        Self(ExecutionTimer::new(name))
+    }
+
+    /// Создать статические методы для `ExecutionTimer`
+    fn create_static_methods(lua: &Lua) -> LuaResult<Table> {
+        let result = lua.create_table()?;
+        result.set(
+            "new",
+            lua.create_function(|_, name: String| Ok(LuaExecutionTimer::new(&name)))?,
+        )?;
+        result.set_readonly(true);
+        Ok(result)
+    }
+}
+impl UserData for LuaExecutionTimer {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("finish", |_, this, ()| {
+            this.0.finish();
+            Ok(())
+        });
+    }
+}
+
 /// Создаёт таблицу с утилитами для Lua-скриптов
 pub(super) fn create_utils_table(
     lua: &Lua,
@@ -318,6 +345,10 @@ pub(super) fn create_utils_table(
     )?;
     utils.set("Logger", create_logger(&lua)?)?;
     utils.set("RingCounter", LuaRingCounter::create_static_methods(&lua)?)?;
+    utils.set(
+        "ExecutionTimer",
+        LuaExecutionTimer::create_static_methods(&lua)?,
+    )?;
     utils.set(
         "time",
         lua.create_function(move |_, ()| Ok(start_instant.elapsed().as_secs_f64()))?,

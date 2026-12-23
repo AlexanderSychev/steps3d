@@ -7,7 +7,10 @@ use palette::Srgba;
 use serde::Deserialize;
 use simple_error::{SimpleError, SimpleResult};
 use std::path::Path;
-use tokio::fs::read_to_string;
+use tokio::{
+    try_join,
+    fs::read_to_string
+};
 
 const WHITE: Srgba<u8> = Srgba::new(255, 255, 255, 255);
 
@@ -125,77 +128,64 @@ pub async fn load_material_from_file<P: AsRef<Path>>(
     let content = read_to_string(filepath).await.map_err(SimpleError::from)?;
     let config: MaterialConfig = serde_json::from_str(&content).map_err(SimpleError::from)?;
 
-    // Сначала подготовить все файлы, чтобы ошибка не оставляла частично
-    // зарегистрированные текстуры и cubemap в сцене.
-    let diffuse_texture = load_optional_texture(
-        dir,
-        config.diffuse_texture,
-        maybe_filter,
-        TexturePurpose::Color,
-    )
-    .await?;
-    let ambient_map = load_optional_texture(
-        dir,
-        config.ambient_map,
-        maybe_filter,
-        TexturePurpose::Ambient,
-    )
-    .await?;
-    let metallic_roughness_map = load_optional_texture(
-        dir,
-        config.metallic_roughness_map,
-        maybe_filter,
-        TexturePurpose::MetallicRoughness,
-    )
-    .await?;
-    let displacement_map = load_optional_texture(
-        dir,
-        config.displacement_map,
-        maybe_filter,
-        TexturePurpose::Displacement,
-    )
-    .await?;
-    let normal_map =
-        load_optional_texture(dir, config.normal_map, maybe_filter, TexturePurpose::Normal).await?;
-    let specular_map = load_optional_texture(
-        dir,
-        config.specular_map,
-        maybe_filter,
-        TexturePurpose::Specular,
-    )
-    .await?;
-    let specular_color_map = load_optional_texture(
-        dir,
-        config.specular_color_map,
-        maybe_filter,
-        TexturePurpose::SpecularColor,
-    )
-    .await?;
-    let emissive_map = load_optional_texture(
-        dir,
-        config.emissive_map,
-        maybe_filter,
-        TexturePurpose::Color,
-    )
-    .await?;
-    let cubemap = if let Some(cubemap_config) = config.cubemap {
-        Some(
-            CubemapTexture::try_from_files_async(
-                CubemapTextureParams {
-                    front: dir.join(cubemap_config.front),
-                    back: dir.join(cubemap_config.back),
-                    up: dir.join(cubemap_config.up),
-                    down: dir.join(cubemap_config.down),
-                    left: dir.join(cubemap_config.left),
-                    right: dir.join(cubemap_config.right),
-                },
-                maybe_filter,
-            )
-            .await?,
-        )
-    } else {
-        None
+        // Загружаем все текстуры и cubemap параллельно в пуле блокирующих потоков Tokio.
+    // Если любой файл вернёт ошибку, try_join! прервёт ожидание и ничего не зарегистрирует в scene.
+    let cubemap_fut = async {
+        match config.cubemap {
+            Some(cubemap_config) => Ok(Some(
+                CubemapTexture::try_from_files_async(
+                    CubemapTextureParams {
+                        front: dir.join(cubemap_config.front),
+                        back: dir.join(cubemap_config.back),
+                        up: dir.join(cubemap_config.up),
+                        down: dir.join(cubemap_config.down),
+                        left: dir.join(cubemap_config.left),
+                        right: dir.join(cubemap_config.right),
+                    },
+                    maybe_filter,
+                )
+                .await?,
+            )),
+            None => Ok(None),
+        }
     };
+
+    let (
+        diffuse_texture,
+        ambient_map,
+        metallic_roughness_map,
+        displacement_map,
+        normal_map,
+        specular_map,
+        specular_color_map,
+        emissive_map,
+        cubemap,
+    ) = try_join!(
+        load_optional_texture(dir, config.diffuse_texture, maybe_filter, TexturePurpose::Color),
+        load_optional_texture(dir, config.ambient_map, maybe_filter, TexturePurpose::Ambient),
+        load_optional_texture(
+            dir,
+            config.metallic_roughness_map,
+            maybe_filter,
+            TexturePurpose::MetallicRoughness,
+        ),
+        load_optional_texture(
+            dir,
+            config.displacement_map,
+            maybe_filter,
+            TexturePurpose::Displacement,
+        ),
+        load_optional_texture(dir, config.normal_map, maybe_filter, TexturePurpose::Normal),
+        load_optional_texture(dir, config.specular_map, maybe_filter, TexturePurpose::Specular),
+        load_optional_texture(
+            dir,
+            config.specular_color_map,
+            maybe_filter,
+            TexturePurpose::SpecularColor,
+        ),
+        load_optional_texture(dir, config.emissive_map, maybe_filter, TexturePurpose::Color),
+        cubemap_fut,
+    )?;
 
     let has_specular_color_map = specular_color_map.is_some();
     let material = Material {
