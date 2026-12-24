@@ -255,6 +255,77 @@ mod tests {
         )
     }
 
+    fn make_ktx2(
+        width: u32,
+        height: u32,
+        levels: &[Vec<u8>],
+        supercompression_scheme: Option<ktx2::SupercompressionScheme>,
+    ) -> Vec<u8> {
+        let format = ktx2::Format::R8G8B8A8_UNORM;
+        let (basic_dfd, _) = ktx2::dfd::Basic::from_format(format).unwrap();
+        let dfd_block = ktx2::dfd::Block::Basic(basic_dfd).to_vec();
+        let dfd_len = 4 + dfd_block.len();
+        let level_index_offset = ktx2::Header::LENGTH;
+        let dfd_offset = level_index_offset + levels.len() * ktx2::LevelIndex::LENGTH;
+        let image_data_offset = dfd_offset + dfd_len;
+        let mut header = header(
+            Some(format),
+            width,
+            height,
+            0,
+            0,
+            1,
+            levels.len() as u32,
+            supercompression_scheme,
+        );
+        header.type_size = 1;
+        header.index.dfd_byte_offset = dfd_offset as u32;
+        header.index.dfd_byte_length = dfd_len as u32;
+
+        let mut encoded_levels = Vec::with_capacity(levels.len());
+        for level in levels {
+            encoded_levels.push(match supercompression_scheme {
+                Some(ktx2::SupercompressionScheme::Zstandard) => {
+                    zstd::bulk::compress(level, 1).unwrap()
+                }
+                None => level.clone(),
+                _ => panic!("test fixture only supports no compression or Zstandard"),
+            });
+        }
+
+        let mut output = header.as_bytes().to_vec();
+        let mut data_offset = image_data_offset;
+        for (raw_level, encoded_level) in levels.iter().zip(&encoded_levels) {
+            let level_index = ktx2::LevelIndex {
+                byte_offset: data_offset as u64,
+                byte_length: encoded_level.len() as u64,
+                uncompressed_byte_length: raw_level.len() as u64,
+            };
+            output.extend_from_slice(&level_index.as_bytes());
+            data_offset += encoded_level.len();
+        }
+
+        output.extend_from_slice(&(dfd_len as u32).to_le_bytes());
+        output.extend_from_slice(&dfd_block);
+        for encoded_level in encoded_levels {
+            output.extend_from_slice(&encoded_level);
+        }
+        output
+    }
+
+    fn sample_levels() -> Vec<Vec<u8>> {
+        vec![
+            (0..32).map(|value| value as u8).collect(),
+            (32..40).map(|value| value as u8).collect(),
+            (40..44).map(|value| value as u8).collect(),
+        ]
+    }
+
+    fn set_level_index(bytes: &mut [u8], level_num: usize, level_index: ktx2::LevelIndex) {
+        let start = ktx2::Header::LENGTH + level_num * ktx2::LevelIndex::LENGTH;
+        bytes[start..start + ktx2::LevelIndex::LENGTH].copy_from_slice(&level_index.as_bytes());
+    }
+
     #[test]
     fn accepts_supported_two_dimensional_rgba8_profile() {
         assert_eq!(validate_header(&valid_header()).unwrap(), (8, 4, 4));
@@ -326,5 +397,75 @@ mod tests {
     fn rejects_truncated_container_without_panicking() {
         assert!(Ktx2Container::try_from(&[][..]).is_err());
         assert!(Ktx2Container::try_from(&KTX2_MAGIC[..]).is_err());
+    }
+
+    #[test]
+    fn parses_uncompressed_mip_chain_and_preserves_rgba_pixels() {
+        let levels = sample_levels();
+        let bytes = make_ktx2(4, 2, &levels, None);
+        let texture = Ktx2Container::try_from(bytes.as_slice()).unwrap();
+
+        assert_eq!(texture.get_width(), 4);
+        assert_eq!(texture.get_height(), 2);
+        assert_eq!(texture.pixels.len(), 3);
+        assert_eq!(texture.pixels[0][0], Srgba::new(0, 1, 2, 3));
+        assert_eq!(texture.pixels[0][7], Srgba::new(28, 29, 30, 31));
+        assert_eq!(texture.pixels[1][0], Srgba::new(32, 33, 34, 35));
+        assert_eq!(texture.pixels[2][0], Srgba::new(40, 41, 42, 43));
+    }
+
+    #[test]
+    fn parses_zstandard_compressed_mip_chain() {
+        let levels = sample_levels();
+        let bytes = make_ktx2(4, 2, &levels, Some(ktx2::SupercompressionScheme::Zstandard));
+        let texture = Ktx2Container::try_from(bytes.as_slice()).unwrap();
+
+        assert_eq!(texture.pixels.len(), levels.len());
+        for (parsed, expected) in texture.pixels.iter().zip(levels) {
+            assert_eq!(bytemuck::cast_slice::<Srgba<u8>, u8>(parsed), expected);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_uncompressed_level_size_without_panicking() {
+        let mut bytes = make_ktx2(4, 2, &sample_levels(), None);
+        let invalid_level = ktx2::LevelIndex {
+            byte_offset: (ktx2::Header::LENGTH + 3 * ktx2::LevelIndex::LENGTH + 4 + 92) as u64,
+            byte_length: 7,
+            uncompressed_byte_length: 7,
+        };
+        set_level_index(&mut bytes, 0, invalid_level);
+
+        assert!(Ktx2Container::try_from(bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_uncompressed_byte_length_before_allocating() {
+        let mut bytes = make_ktx2(4, 2, &sample_levels(), None);
+        let level_index_start = ktx2::Header::LENGTH;
+        let uncompressed_len_offset = level_index_start + 16;
+        bytes[uncompressed_len_offset..uncompressed_len_offset + 8]
+            .copy_from_slice(&u64::MAX.to_le_bytes());
+
+        assert!(Ktx2Container::try_from(bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn rejects_corrupt_zstandard_level_without_panicking() {
+        let mut bytes = make_ktx2(
+            4,
+            2,
+            &sample_levels(),
+            Some(ktx2::SupercompressionScheme::Zstandard),
+        );
+        let invalid_level = ktx2::LevelIndex {
+            byte_offset: bytes.len() as u64,
+            byte_length: 1,
+            uncompressed_byte_length: 32,
+        };
+        set_level_index(&mut bytes, 0, invalid_level);
+        bytes.push(0);
+
+        assert!(Ktx2Container::try_from(bytes.as_slice()).is_err());
     }
 }
