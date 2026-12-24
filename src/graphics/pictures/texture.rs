@@ -1,14 +1,14 @@
 //! Текстуры
 
 use super::super::revision::Revision;
-use super::ktx2_container::{Ktx2Container, is_ktx2};
+use super::ktx2_container::{Ktx2ColorSpace, Ktx2Container, is_ktx2};
 use super::mipmapping::MipMappedTextureGenerator;
 use super::picture::Picture;
 use super::purpose::TexturePurpose;
 use crate::utils::ExecutionTimer;
 use image::{ImageReader, imageops::FilterType};
 use palette::Srgba;
-use simple_error::{SimpleError, SimpleResult, simple_error};
+use simple_error::{SimpleError, SimpleResult, bail, simple_error};
 use std::fs::read as read_sync;
 use std::io::Cursor;
 use std::path::Path;
@@ -147,11 +147,26 @@ impl MipMappedTexture {
         maybe_purpose: Option<TexturePurpose>,
     ) -> SimpleResult<Self> {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
+        let purpose = maybe_purpose.unwrap_or_default();
 
         if is_ktx2(bytes) {
             let timer = ExecutionTimer::new("[MipMappedTexture] Parse KTX2 container");
             let container = Ktx2Container::try_from(bytes)?;
             timer.finish();
+
+            let expected_color_space = if purpose.is_srgb() {
+                Ktx2ColorSpace::Srgb
+            } else {
+                Ktx2ColorSpace::Linear
+            };
+            if container.get_color_space() != expected_color_space {
+                bail!(
+                    "KTX2 color space {:?} does not match texture purpose {:?}; expected {:?}",
+                    container.get_color_space(),
+                    purpose,
+                    expected_color_space
+                );
+            }
 
             let width = container.get_width();
             let height = container.get_height();
@@ -162,7 +177,7 @@ impl MipMappedTexture {
 
             Ok(MipMappedTexture {
                 revision: Revision::new(),
-                purpose: maybe_purpose.unwrap_or_default(),
+                purpose,
                 width,
                 height,
                 filter,
@@ -193,7 +208,7 @@ impl MipMappedTexture {
 
             Ok(MipMappedTexture {
                 revision: Revision::new(),
-                purpose: maybe_purpose.unwrap_or_default(),
+                purpose,
                 width,
                 height,
                 filter,
@@ -399,5 +414,26 @@ mod tests {
         assert!(!texture.bulk_set_pixel(&[]));
         assert!(!texture.bulk_set_pixel(&[(2, 0, color(255, 0, 0)), (0, 2, color(0, 255, 0)),]));
         assert_eq!(u64::from(texture.get_revision()), 0);
+    }
+
+    #[test]
+    fn ktx2_color_space_must_match_texture_purpose() {
+        let srgb = super::super::ktx2_container::make_test_ktx2(ktx2::Format::R8G8B8A8_SRGB);
+        assert!(MipMappedTexture::try_from_bytes(&srgb, None, Some(TexturePurpose::Color)).is_ok());
+        assert!(
+            MipMappedTexture::try_from_bytes(&srgb, None, Some(TexturePurpose::SpecularColor))
+                .is_ok()
+        );
+        assert!(
+            MipMappedTexture::try_from_bytes(&srgb, None, Some(TexturePurpose::Normal)).is_err()
+        );
+
+        let linear = super::super::ktx2_container::make_test_ktx2(ktx2::Format::R8G8B8A8_UNORM);
+        assert!(
+            MipMappedTexture::try_from_bytes(&linear, None, Some(TexturePurpose::Normal)).is_ok()
+        );
+        assert!(
+            MipMappedTexture::try_from_bytes(&linear, None, Some(TexturePurpose::Color)).is_err()
+        );
     }
 }

@@ -1,0 +1,7 @@
+{
+  "ambient_map": "./ambient.jpg",
+  "diffuse_texture": "./color.jpg",
+  "displacement_map": "./displacement.png",
+  "normal_map": "./normal.png",
+  "metallic_roughness_map": "./roughness.jpg"
+}

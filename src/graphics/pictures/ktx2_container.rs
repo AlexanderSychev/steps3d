@@ -10,14 +10,56 @@ const KTX2_MAGIC: [u8; 12] = [
 ];
 const RGBA8_BYTES_PER_PIXEL: usize = 4;
 
-/// Проверить, что заголовок соответствует поддерживаемому профилю KTX2.
-fn validate_header(header: &ktx2::Header) -> SimpleResult<(usize, usize, usize)> {
-    if header.format != Some(ktx2::Format::R8G8B8A8_UNORM) {
+/// Цветовое пространство данных KTX2-текстуры
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ktx2ColorSpace {
+    /// Линейные данные: формат `R8G8B8A8_UNORM`, transfer function `linear`
+    Linear,
+    /// Цветовые данные в sRGB: формат `R8G8B8A8_SRGB`, transfer function `sRGB`
+    Srgb,
+}
+impl Ktx2ColorSpace {
+    /// Определить цветовое пространство по формату заголовка.
+    fn from_header(header: &ktx2::Header) -> SimpleResult<Self> {
+        match header.format {
+            Some(ktx2::Format::R8G8B8A8_UNORM) => Ok(Self::Linear),
+            Some(ktx2::Format::R8G8B8A8_SRGB) => Ok(Self::Srgb),
+            format => bail!(
+                "Unsupported KTX2 format: {:?}; expected R8G8B8A8_UNORM or R8G8B8A8_SRGB",
+                format
+            ),
+        }
+    }
+
+    /// Ожидаемая DFD transfer function для цветового пространства.
+    fn expected_transfer_function(self) -> ktx2::TransferFunction {
+        match self {
+            Self::Linear => ktx2::TransferFunction::Linear,
+            Self::Srgb => ktx2::TransferFunction::SRGB,
+        }
+    }
+}
+
+/// Проверить, что DFD transfer function соответствует формату текстуры.
+fn validate_transfer_function(
+    color_space: Ktx2ColorSpace,
+    transfer_function: Option<ktx2::TransferFunction>,
+) -> SimpleResult<()> {
+    let expected = color_space.expected_transfer_function();
+    if transfer_function != Some(expected) {
         bail!(
-            "Unsupported KTX2 format: {:?}; expected R8G8B8A8_UNORM",
-            header.format
+            "Unsupported KTX2 transfer function: {:?}; expected {:?} for {:?}",
+            transfer_function,
+            expected,
+            color_space
         );
     }
+    Ok(())
+}
+
+/// Проверить, что заголовок соответствует поддерживаемому профилю KTX2.
+fn validate_header(header: &ktx2::Header) -> SimpleResult<(usize, usize, usize, Ktx2ColorSpace)> {
+    let color_space = Ktx2ColorSpace::from_header(header)?;
     if header.type_size != 1 {
         bail!(
             "Unsupported KTX2 type size: {}; expected 1",
@@ -61,7 +103,7 @@ fn validate_header(header: &ktx2::Header) -> SimpleResult<(usize, usize, usize)>
         );
     }
 
-    Ok((width, height, level_count))
+    Ok((width, height, level_count, color_space))
 }
 
 fn expected_level_byte_len(width: usize, height: usize) -> SimpleResult<usize> {
@@ -117,6 +159,9 @@ pub struct Ktx2Container {
     /// Высота в пикселях
     #[getset(get_copy = "pub with_prefix")]
     height: usize,
+    /// Цветовое пространство данных текстуры
+    #[getset(get_copy = "pub with_prefix")]
+    color_space: Ktx2ColorSpace,
     /// Пиксели по MIP-уровням (от оригинального размера к минимальному)
     #[getset(skip)]
     pixels: Vec<Vec<Srgba<u8>>>,
@@ -129,7 +174,8 @@ impl TryFrom<&[u8]> for Ktx2Container {
 
         let header = reader.header();
 
-        let (width, height, expected_level_count) = validate_header(&header)?;
+        let (width, height, expected_level_count, color_space) = validate_header(&header)?;
+        validate_transfer_function(color_space, reader.transfer_function())?;
 
         let mut decompressor =
             if header.supercompression_scheme == Some(ktx2::SupercompressionScheme::Zstandard) {
@@ -196,6 +242,7 @@ impl TryFrom<&[u8]> for Ktx2Container {
         Ok(Self {
             width,
             height,
+            color_space,
             pixels,
         })
     }
@@ -205,6 +252,50 @@ impl Ktx2Container {
     pub fn into_pixels(self) -> Vec<Vec<Srgba<u8>>> {
         self.pixels
     }
+}
+
+/// Создать минимальный валидный KTX2-контейнер с одним MIP-уровнем (для тестов).
+#[cfg(test)]
+pub(crate) fn make_test_ktx2(format: ktx2::Format) -> Vec<u8> {
+    let width = 2u32;
+    let height = 2u32;
+    let pixels = vec![0u8; (width * height * RGBA8_BYTES_PER_PIXEL as u32) as usize];
+    let (basic_dfd, _) = ktx2::dfd::Basic::from_format(format).unwrap();
+    let dfd_block = ktx2::dfd::Block::Basic(basic_dfd).to_vec();
+    let dfd_len = 4 + dfd_block.len();
+    let dfd_offset = ktx2::Header::LENGTH + ktx2::LevelIndex::LENGTH;
+    let data_offset = dfd_offset + dfd_len;
+    let header = ktx2::Header {
+        format: Some(format),
+        type_size: 1,
+        pixel_width: width,
+        pixel_height: height,
+        pixel_depth: 0,
+        layer_count: 0,
+        face_count: 1,
+        level_count: 1,
+        supercompression_scheme: None,
+        index: ktx2::Index {
+            dfd_byte_offset: dfd_offset as u32,
+            dfd_byte_length: dfd_len as u32,
+            kvd_byte_offset: 0,
+            kvd_byte_length: 0,
+            sgd_byte_offset: 0,
+            sgd_byte_length: 0,
+        },
+    };
+    let level_index = ktx2::LevelIndex {
+        byte_offset: data_offset as u64,
+        byte_length: pixels.len() as u64,
+        uncompressed_byte_length: pixels.len() as u64,
+    };
+
+    let mut output = header.as_bytes().to_vec();
+    output.extend_from_slice(&level_index.as_bytes());
+    output.extend_from_slice(&(dfd_len as u32).to_le_bytes());
+    output.extend_from_slice(&dfd_block);
+    output.extend_from_slice(&pixels);
+    output
 }
 
 #[cfg(test)]
@@ -328,13 +419,51 @@ mod tests {
 
     #[test]
     fn accepts_supported_two_dimensional_rgba8_profile() {
-        assert_eq!(validate_header(&valid_header()).unwrap(), (8, 4, 4));
+        assert_eq!(
+            validate_header(&valid_header()).unwrap(),
+            (8, 4, 4, Ktx2ColorSpace::Linear)
+        );
+    }
+
+    #[test]
+    fn accepts_srgb_format_with_matching_transfer_function() {
+        let mut srgb_header = valid_header();
+        srgb_header.format = Some(ktx2::Format::R8G8B8A8_SRGB);
+        assert_eq!(
+            validate_header(&srgb_header).unwrap(),
+            (8, 4, 4, Ktx2ColorSpace::Srgb)
+        );
+        assert!(
+            validate_transfer_function(Ktx2ColorSpace::Srgb, Some(ktx2::TransferFunction::SRGB))
+                .is_ok()
+        );
+        assert!(
+            validate_transfer_function(
+                Ktx2ColorSpace::Linear,
+                Some(ktx2::TransferFunction::Linear)
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_transfer_function_mismatch() {
+        assert!(
+            validate_transfer_function(Ktx2ColorSpace::Srgb, Some(ktx2::TransferFunction::Linear))
+                .is_err()
+        );
+        assert!(
+            validate_transfer_function(Ktx2ColorSpace::Linear, Some(ktx2::TransferFunction::SRGB))
+                .is_err()
+        );
+        assert!(validate_transfer_function(Ktx2ColorSpace::Srgb, None).is_err());
+        assert!(validate_transfer_function(Ktx2ColorSpace::Linear, None).is_err());
     }
 
     #[test]
     fn rejects_unsupported_format_and_layout() {
         let mut unsupported_format = valid_header();
-        unsupported_format.format = Some(ktx2::Format::R8G8B8A8_SRGB);
+        unsupported_format.format = Some(ktx2::Format::R8G8B8A8_SNORM);
         assert!(validate_header(&unsupported_format).is_err());
 
         let mut unsupported_type_size = valid_header();
@@ -378,7 +507,10 @@ mod tests {
     fn allows_ktx_implicit_single_mip_level() {
         let mut one_level = valid_header();
         one_level.level_count = 0;
-        assert_eq!(validate_header(&one_level).unwrap(), (8, 4, 1));
+        assert_eq!(
+            validate_header(&one_level).unwrap(),
+            (8, 4, 1, Ktx2ColorSpace::Linear)
+        );
     }
 
     #[test]
@@ -405,6 +537,7 @@ mod tests {
         let bytes = make_ktx2(4, 2, &levels, None);
         let texture = Ktx2Container::try_from(bytes.as_slice()).unwrap();
 
+        assert_eq!(texture.get_color_space(), Ktx2ColorSpace::Linear);
         assert_eq!(texture.get_width(), 4);
         assert_eq!(texture.get_height(), 2);
         assert_eq!(texture.pixels.len(), 3);
@@ -448,6 +581,16 @@ mod tests {
             .copy_from_slice(&u64::MAX.to_le_bytes());
 
         assert!(Ktx2Container::try_from(bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn parses_srgb_container_and_exposes_color_space() {
+        let bytes = make_test_ktx2(ktx2::Format::R8G8B8A8_SRGB);
+        let texture = Ktx2Container::try_from(bytes.as_slice()).unwrap();
+
+        assert_eq!(texture.get_color_space(), Ktx2ColorSpace::Srgb);
+        assert_eq!(texture.get_width(), 2);
+        assert_eq!(texture.get_height(), 2);
     }
 
     #[test]

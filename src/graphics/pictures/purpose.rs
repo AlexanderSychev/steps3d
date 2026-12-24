@@ -20,3 +20,9 @@ pub enum TexturePurpose {
     /// Цветная карта блика KHR_materials_specular (sRGB)
     SpecularColor,
 }
+impl TexturePurpose {
+    /// Должна ли карта хранить цветовые данные в sRGB (иначе — линейные данные)
+    pub fn is_srgb(self) -> bool {
+        matches!(self, Self::Color | Self::SpecularColor)
+    }
+}

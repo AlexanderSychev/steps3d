@@ -1,5 +1,5 @@
 use super::super::revision::Revision;
-use super::ktx2_container::{Ktx2Container, is_ktx2};
+use super::ktx2_container::{Ktx2ColorSpace, Ktx2Container, is_ktx2};
 use super::mipmapping::MipMappedTextureGenerator;
 use getset::CopyGetters;
 use image::{ImageReader, imageops::FilterType};
@@ -137,6 +137,12 @@ impl CubemapTexture {
         let read_picture = |bytes: Vec<u8>| -> SimpleResult<(usize, usize, Vec<Vec<Srgba<u8>>>)> {
             if is_ktx2(&bytes) {
                 let container = Ktx2Container::try_from(bytes.as_slice())?;
+                if container.get_color_space() != Ktx2ColorSpace::Srgb {
+                    bail!(
+                        "Cubemap KTX2 texture must use sRGB color space, got {:?}",
+                        container.get_color_space()
+                    );
+                }
 
                 Ok((
                     container.get_width(),
