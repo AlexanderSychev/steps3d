@@ -62,7 +62,6 @@ impl CapabilityManager {
 
         for cap in Capability::iter() {
             let index = cap.get_value_index();
-            println!("index: {}", index);
             flags[index] = unsafe { gl::IsEnabled(cap as u32) != 0 }
         }
 

@@ -1,5 +1,7 @@
 use super::handles::{CubemapId, MaterialId, TextureId};
-use super::pictures::{CubemapTexture, CubemapTextureParams, MipMappedTexture, TexturePurpose};
+use super::pictures::{
+    CubemapLayout, CubemapTexture, CubemapTextureParams, MipMappedTexture, TexturePurpose,
+};
 use super::scene::Scene;
 use glam::Vec3;
 use image::imageops::FilterType;
@@ -27,6 +29,8 @@ struct CubemapConfig {
     right: String,
     /// Файл верхней текстуры
     up: String,
+    /// Разметка граней кубической карты (по умолчанию — стандартная разметка движка)
+    layout: Option<CubemapLayout>,
 }
 
 /// Конфигурация материала
@@ -138,6 +142,7 @@ pub async fn load_material_from_file<P: AsRef<Path>>(
                         down: dir.join(cubemap_config.down),
                         left: dir.join(cubemap_config.left),
                         right: dir.join(cubemap_config.right),
+                        layout: cubemap_config.layout.unwrap_or_default(),
                     },
                     maybe_filter,
                 )
@@ -319,6 +324,7 @@ pub struct Material {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graphics::{CubemapFaceAxis, CubemapTextureFace};
     use image::{Rgba, RgbaImage};
     use std::fs;
     use std::path::PathBuf;
@@ -396,7 +402,12 @@ mod tests {
                 "cubemap": {
                     "front": "front.png", "back": "back.png",
                     "up": "up.png", "down": "down.png",
-                    "left": "left.png", "right": "right.png"
+                    "left": "left.png", "right": "right.png",
+                    "layout": {
+                        "front": "+x", "back": "-x",
+                        "up": "+y", "down": "-y",
+                        "left": "-z", "right": "+z"
+                    }
                 },
                 "reflection_strength": 0.5,
                 "reflection_tint": [50, 60, 70, 80],
@@ -457,7 +468,20 @@ mod tests {
         }
         assert_eq!(scene.count_textures(), 8);
         assert_eq!(scene.count_cubemaps(), 1);
-        assert!(material.cubemap.is_some_and(|id| scene.has_cubemap(id)));
+        let cubemap_id = material.cubemap.expect("configured cubemap");
+        assert!(scene.has_cubemap(cubemap_id));
+        let layout = scene
+            .get_cubemap(cubemap_id)
+            .expect("registered cubemap")
+            .get_layout();
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Front),
+            CubemapFaceAxis::PositiveX
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Right),
+            CubemapFaceAxis::PositiveZ
+        );
     }
 
     #[tokio::test]

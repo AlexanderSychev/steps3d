@@ -4,6 +4,7 @@ use super::mipmapping::MipMappedTextureGenerator;
 use getset::CopyGetters;
 use image::{ImageReader, imageops::FilterType};
 use palette::Srgba;
+use serde::{Deserialize, Deserializer, de::Error as DeError};
 use simple_error::{SimpleError, SimpleResult, bail, simple_error};
 use std::fs::read as read_sync;
 use std::io::Cursor;
@@ -11,27 +12,205 @@ use std::path::Path;
 use strum::{EnumCount, VariantArray};
 use tokio::{fs::read as read_async, task::spawn_blocking, try_join};
 
-/// Грани кубической текстуры
+/// Роли граней кубической текстуры (имена, под которыми грани задаются в API).
+///
+/// Направления в комментариях соответствуют стандартной разметке
+/// [`CubemapLayout::new_standard`]; фактическое размещение роли на грани куба
+/// задаётся разметкой [`CubemapLayout`].
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, VariantArray, EnumCount)]
 #[repr(usize)]
 pub enum CubemapTextureFace {
-    /// Передняя (направление +Z)
+    /// Передняя (стандартно +Z)
     Front = 0,
-    /// Задняя (направление -Z)
+    /// Задняя (стандартно -Z)
     Back = 1,
-    /// Верхняя (направление +Y)
+    /// Верхняя (стандартно +Y)
     Up = 2,
-    /// Нижняя (направление -Y)
+    /// Нижняя (стандартно -Y)
     Down = 3,
-    /// Левая (направление -X)
+    /// Левая (стандартно -X)
     Left = 4,
-    /// Правая (направление +X)
+    /// Правая (стандартно +X)
     Right = 5,
 }
 impl CubemapTextureFace {
     /// Получить индекс грани
     pub const fn index(self) -> usize {
         self as usize
+    }
+
+    /// Получить противоположную роль (`front` ↔ `back`, `up` ↔ `down`, `left` ↔ `right`)
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Front => Self::Back,
+            Self::Back => Self::Front,
+            Self::Up => Self::Down,
+            Self::Down => Self::Up,
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+/// Грань куба (направление в пространстве), на которую помещается изображение роли.
+///
+/// Значения соответствуют граням `GL_TEXTURE_CUBE_MAP_*`.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum CubemapFaceAxis {
+    /// +X
+    PositiveX,
+    /// -X
+    NegativeX,
+    /// +Y
+    PositiveY,
+    /// -Y
+    NegativeY,
+    /// +Z
+    PositiveZ,
+    /// -Z
+    NegativeZ,
+}
+impl CubemapFaceAxis {
+    /// Получить противоположную грань куба
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::PositiveX => Self::NegativeX,
+            Self::NegativeX => Self::PositiveX,
+            Self::PositiveY => Self::NegativeY,
+            Self::NegativeY => Self::PositiveY,
+            Self::PositiveZ => Self::NegativeZ,
+            Self::NegativeZ => Self::PositiveZ,
+        }
+    }
+
+    /// Разобрать обозначение оси: `"+x"`, `"-x"`, `"+y"`, `"-y"`, `"+z"`, `"-z"`.
+    ///
+    /// Дополнительно принимаются короткие формы `"px"`, `"nx"`, `"py"`, `"ny"`, `"pz"`, `"nz"`
+    /// и обозначения без знака (`"x"`, `"y"`, `"z"` — как положительные оси). Регистр не важен.
+    pub fn try_from_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "+x" | "x" | "px" => Some(Self::PositiveX),
+            "-x" | "nx" => Some(Self::NegativeX),
+            "+y" | "y" | "py" => Some(Self::PositiveY),
+            "-y" | "ny" => Some(Self::NegativeY),
+            "+z" | "z" | "pz" => Some(Self::PositiveZ),
+            "-z" | "nz" => Some(Self::NegativeZ),
+            _ => None,
+        }
+    }
+}
+
+/// Разметка кубической карты: какой файл-роль на какую грань куба помещается.
+///
+/// Разметка описывает раскладку набора изображений (диаграмму, прилагаемую к
+/// скайбоксу): например, для набора, где `front` — это грань +X, `right` — грань +Z,
+/// а `up` — грань +Y, разметка будет `[+X, -X, +Y, -Y, -Z, +Z]` для ролей
+/// `[front, back, up, down, left, right]`.
+///
+/// Ориентация пикселей внутри грани берётся из изображения как есть, поэтому
+/// разметка должна соответствовать исходной раскладке набора. Допустимы любые
+/// разметки, сохраняющие противоположные пары ролей (`front`/`back`, `up`/`down`,
+/// `left`/`right`), в том числе зеркальные (отражение по осям).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CubemapLayout {
+    /// Направление грани для каждой роли (индекс — [`CubemapTextureFace::index`])
+    directions: [CubemapFaceAxis; CubemapTextureFace::COUNT],
+}
+impl CubemapLayout {
+    /// Создать стандартную разметку движка:
+    /// `front` = +Z, `back` = -Z, `up` = +Y, `down` = -Y, `left` = -X, `right` = +X.
+    pub const fn new_standard() -> Self {
+        Self {
+            directions: [
+                CubemapFaceAxis::PositiveZ,
+                CubemapFaceAxis::NegativeZ,
+                CubemapFaceAxis::PositiveY,
+                CubemapFaceAxis::NegativeY,
+                CubemapFaceAxis::NegativeX,
+                CubemapFaceAxis::PositiveX,
+            ],
+        }
+    }
+
+    /// Создать разметку из направлений граней в порядке ролей
+    /// `[front, back, up, down, left, right]`.
+    ///
+    /// Проверяет, что все шесть граней куба используются ровно один раз и что
+    /// противоположные роли размещены на противоположных гранях.
+    pub fn try_new(directions: [CubemapFaceAxis; CubemapTextureFace::COUNT]) -> SimpleResult<Self> {
+        // Все шесть граней куба должны быть заняты ровно по одному разу
+        for (index, axis) in directions.iter().enumerate() {
+            if directions[..index].contains(axis) {
+                bail!("Cubemap layout uses cube face {:?} more than once", axis);
+            }
+        }
+
+        // Противоположные роли должны попадать на противоположные грани куба
+        for face in CubemapTextureFace::VARIANTS {
+            let opposite = face.opposite();
+            if face.index() >= opposite.index() {
+                continue;
+            }
+            let axis = directions[face.index()];
+            let opposite_axis = directions[opposite.index()];
+            if axis.opposite() != opposite_axis {
+                bail!(
+                    "Cubemap layout must place {:?} and {:?} on opposite cube faces (got {:?} and {:?})",
+                    face,
+                    opposite,
+                    axis,
+                    opposite_axis
+                );
+            }
+        }
+
+        Ok(Self { directions })
+    }
+
+    /// Получить направление грани куба для роли
+    pub fn get_direction(&self, face: CubemapTextureFace) -> CubemapFaceAxis {
+        self.directions[face.index()]
+    }
+}
+impl Default for CubemapLayout {
+    fn default() -> Self {
+        Self::new_standard()
+    }
+}
+impl<'de> Deserialize<'de> for CubemapLayout {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LayoutConfig {
+            front: String,
+            back: String,
+            up: String,
+            down: String,
+            left: String,
+            right: String,
+        }
+
+        let config = LayoutConfig::deserialize(deserializer)?;
+        let parse = |role: &str, value: &str| -> Result<CubemapFaceAxis, D::Error> {
+            CubemapFaceAxis::try_from_str(value).ok_or_else(|| {
+                D::Error::custom(format!(
+                    "invalid cube face axis for \"{role}\": \"{value}\" (expected \"+x\", \"-x\", \"+y\", \"-y\", \"+z\" or \"-z\")"
+                ))
+            })
+        };
+        let directions = [
+            parse("front", &config.front)?,
+            parse("back", &config.back)?,
+            parse("up", &config.up)?,
+            parse("down", &config.down)?,
+            parse("left", &config.left)?,
+            parse("right", &config.right)?,
+        ];
+        CubemapLayout::try_new(directions).map_err(DeError::custom)
     }
 }
 
@@ -49,6 +228,8 @@ pub struct CubemapTextureParams<P> {
     pub left: P,
     /// Правая грань
     pub right: P,
+    /// Разметка граней: на какую грань куба помещается каждая роль
+    pub layout: CubemapLayout,
 }
 
 /// Параметры для создания кубической текстуры из байтов
@@ -66,6 +247,9 @@ pub struct CubemapTexture {
     /// Фильтр, используемый при создании MIP-уровней
     #[getset(get_copy = "pub with_prefix")]
     filter: FilterType,
+    /// Разметка граней: на какую грань куба помещается каждая роль
+    #[getset(get_copy = "pub with_prefix")]
+    layout: CubemapLayout,
     /// Пиксели всех граней по MIP-уровням
     #[getset(skip)]
     pixels: [Vec<Vec<Srgba<u8>>>; CubemapTextureFace::COUNT],
@@ -76,6 +260,7 @@ impl CubemapTexture {
         params: CubemapTextureParams<P>,
         maybe_filter: Option<FilterType>,
     ) -> SimpleResult<Self> {
+        let layout = params.layout;
         let (front, back, up, down, left, right) = try_join!(
             read_async(params.front),
             read_async(params.back),
@@ -93,6 +278,7 @@ impl CubemapTexture {
             down,
             left,
             right,
+            layout,
         };
 
         spawn_blocking(move || Self::try_from_bytes(params, maybe_filter))
@@ -105,6 +291,7 @@ impl CubemapTexture {
         params: CubemapTextureParams<P>,
         maybe_filter: Option<FilterType>,
     ) -> SimpleResult<Self> {
+        let layout = params.layout;
         let (front, back, up, down, left, right) = (
             read_sync(params.front).map_err(SimpleError::from)?,
             read_sync(params.back).map_err(SimpleError::from)?,
@@ -121,6 +308,7 @@ impl CubemapTexture {
             down,
             left,
             right,
+            layout,
         };
 
         Self::try_from_bytes(params, maybe_filter)
@@ -132,6 +320,7 @@ impl CubemapTexture {
         maybe_filter: Option<FilterType>,
     ) -> SimpleResult<Self> {
         let filter = maybe_filter.unwrap_or(FilterType::Lanczos3);
+        let layout = params.layout;
 
         // Чтение изображений
         let read_picture = |bytes: Vec<u8>| -> SimpleResult<(usize, usize, Vec<Vec<Srgba<u8>>>)> {
@@ -211,6 +400,7 @@ impl CubemapTexture {
         Ok(Self {
             revision: Revision::new(),
             filter,
+            layout,
             size: front.0,
             pixels,
         })
@@ -238,5 +428,185 @@ impl CubemapTexture {
             .get(level)
             .ok_or(simple_error!("Unknown MIP-level: {}", level))?;
         Ok(pixels.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_axis(value: &str) -> CubemapFaceAxis {
+        CubemapFaceAxis::try_from_str(value).expect("axis must be valid")
+    }
+
+    fn parse_layout(
+        front: &str,
+        back: &str,
+        up: &str,
+        down: &str,
+        left: &str,
+        right: &str,
+    ) -> CubemapLayout {
+        CubemapLayout::try_new([
+            parse_axis(front),
+            parse_axis(back),
+            parse_axis(up),
+            parse_axis(down),
+            parse_axis(left),
+            parse_axis(right),
+        ])
+        .expect("layout must be valid")
+    }
+
+    #[test]
+    fn default_layout_matches_engine_convention() {
+        let layout = CubemapLayout::default();
+
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Front),
+            CubemapFaceAxis::PositiveZ
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Back),
+            CubemapFaceAxis::NegativeZ
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Up),
+            CubemapFaceAxis::PositiveY
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Down),
+            CubemapFaceAxis::NegativeY
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Left),
+            CubemapFaceAxis::NegativeX
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Right),
+            CubemapFaceAxis::PositiveX
+        );
+    }
+
+    #[test]
+    fn twilight_layout_matches_provided_diagram() {
+        // Раскладка набора twilight: front = PX, back = NX, up = PY, down = NY, left = NZ, right = PZ
+        let layout = parse_layout("+x", "-x", "+y", "-y", "-z", "+z");
+
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Front),
+            CubemapFaceAxis::PositiveX
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Back),
+            CubemapFaceAxis::NegativeX
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Up),
+            CubemapFaceAxis::PositiveY
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Down),
+            CubemapFaceAxis::NegativeY
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Left),
+            CubemapFaceAxis::NegativeZ
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Right),
+            CubemapFaceAxis::PositiveZ
+        );
+    }
+
+    #[test]
+    fn mirrored_layout_is_allowed() {
+        // Отражение по X относительно стандартной разметки (left и right меняются местами)
+        let layout = parse_layout("+z", "-z", "+y", "-y", "+x", "-x");
+
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Left),
+            CubemapFaceAxis::PositiveX
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Right),
+            CubemapFaceAxis::NegativeX
+        );
+    }
+
+    #[test]
+    fn layout_rejects_duplicate_cube_faces() {
+        let result = CubemapLayout::try_new([
+            CubemapFaceAxis::PositiveX,
+            CubemapFaceAxis::NegativeX,
+            CubemapFaceAxis::PositiveY,
+            CubemapFaceAxis::NegativeY,
+            CubemapFaceAxis::PositiveX,
+            CubemapFaceAxis::NegativeZ,
+        ]);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn layout_rejects_non_opposite_role_pairs() {
+        let result = CubemapLayout::try_new([
+            CubemapFaceAxis::PositiveX,
+            CubemapFaceAxis::PositiveY,
+            CubemapFaceAxis::PositiveZ,
+            CubemapFaceAxis::NegativeY,
+            CubemapFaceAxis::NegativeX,
+            CubemapFaceAxis::NegativeZ,
+        ]);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn axis_parsing_accepts_signed_prefix_and_bare_forms() {
+        assert_eq!(parse_axis("+x"), CubemapFaceAxis::PositiveX);
+        assert_eq!(parse_axis("-x"), CubemapFaceAxis::NegativeX);
+        assert_eq!(parse_axis("PY"), CubemapFaceAxis::PositiveY);
+        assert_eq!(parse_axis("ny"), CubemapFaceAxis::NegativeY);
+        assert_eq!(parse_axis("+z"), CubemapFaceAxis::PositiveZ);
+        assert_eq!(parse_axis("NZ"), CubemapFaceAxis::NegativeZ);
+        assert_eq!(parse_axis("x"), CubemapFaceAxis::PositiveX);
+        assert_eq!(CubemapFaceAxis::try_from_str("q"), None);
+    }
+
+    #[test]
+    fn layout_deserializes_from_named_axes() {
+        let json = r#"{
+            "front": "+x",
+            "back": "-x",
+            "up": "+y",
+            "down": "-y",
+            "left": "-z",
+            "right": "+z"
+        }"#;
+        let layout: CubemapLayout = serde_json::from_str(json).unwrap();
+
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Front),
+            CubemapFaceAxis::PositiveX
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Right),
+            CubemapFaceAxis::PositiveZ
+        );
+    }
+
+    #[test]
+    fn layout_deserialization_rejects_invalid_axis() {
+        let json = r#"{
+            "front": "+x",
+            "back": "-x",
+            "up": "+y",
+            "down": "-y",
+            "left": "-z",
+            "right": "q"
+        }"#;
+
+        assert!(serde_json::from_str::<CubemapLayout>(json).is_err());
     }
 }

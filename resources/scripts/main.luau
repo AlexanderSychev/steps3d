@@ -12,6 +12,15 @@ local cubemap = cranberry.Cubemap.new({
   left = "./resources/textures/twilight/left.ktx2",
   right = "./resources/textures/twilight/right.ktx2",
   up = "./resources/textures/twilight/up.ktx2",
+  -- Раскладка набора twilight: front = PX, back = NX, up = PY, down = NY, left = NZ, right = PZ
+  layout = {
+    front = "+x",
+    back = "-x",
+    up = "+y",
+    down = "-y",
+    left = "-z",
+    right = "+z",
+  },
 });
 
 -- Установить кубическую текстуру в качестве "неба"

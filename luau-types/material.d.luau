@@ -162,6 +162,25 @@ type NewMaterialOptions = {
 declare extern type Cubemap with
 end
 
+--[[ Обозначение грани куба для разметки кубической карты: "+x", "-x", "+y", "-y", "+z", "-z" (также принимаются "PX", "NX", "PY", "NY", "PZ", "NZ") ]]
+export type CubemapFaceAxis = string
+
+--[[ Разметка граней кубической карты: какой файл-роль на какую грань куба помещается ]]
+export type NewCubemapLayout = {
+  --[[ Грань куба для файла передней грани ]]
+  front: CubemapFaceAxis,
+  --[[ Грань куба для файла задней грани ]]
+  back: CubemapFaceAxis,
+  --[[ Грань куба для файла верхней грани ]]
+  up: CubemapFaceAxis,
+  --[[ Грань куба для файла нижней грани ]]
+  down: CubemapFaceAxis,
+  --[[ Грань куба для файла левой грани ]]
+  left: CubemapFaceAxis,
+  --[[ Грань куба для файла правой грани ]]
+  right: CubemapFaceAxis,
+}
+
 --[[ Параметры конструктора новой кубической текстуры ]]
 export type NewCubemapParams = {
   --[[ Путь к файлу текстуры передней грани ]]
@@ -178,6 +197,8 @@ export type NewCubemapParams = {
   right: string,
   --[[ Фильтр мипмаппинга ]]
   filter: MipmapFilter?,
+  --[[ Разметка граней кубической карты (по умолчанию — стандартная: front = +Z, back = -Z, up = +Y, down = -Y, left = -X, right = +X) ]]
+  layout: NewCubemapLayout?,
 }
 
 --[[ Статические методы кубической текстуры ]]

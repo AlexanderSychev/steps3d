@@ -11,7 +11,9 @@ use super::parameter::{
 use super::pixel_storage::{PixelAlignment, PixelAlignmentGuard, PixelStorageParamsGroup};
 use super::target::{MipmappedTextureTarget, TextureUnit};
 use super::texture_manager::TextureBindingGuard;
-use crate::graphics::{CubemapTexture as CpuCubemapTexture, CubemapTextureFace};
+use crate::graphics::{
+    CubemapFaceAxis, CubemapLayout, CubemapTexture as CpuCubemapTexture, CubemapTextureFace,
+};
 use crate::utils::Rollbacker;
 use simple_error::{SimpleError, SimpleResult, bail, simple_error};
 use std::num::NonZeroU32;
@@ -29,27 +31,42 @@ pub enum CubemapFaceDirection {
     NegativeZ = gl::TEXTURE_CUBE_MAP_NEGATIVE_Z,
 }
 impl_gl_enum_traits!(CubemapFaceDirection);
+impl From<CubemapFaceAxis> for CubemapFaceDirection {
+    fn from(axis: CubemapFaceAxis) -> Self {
+        match axis {
+            CubemapFaceAxis::PositiveX => CubemapFaceDirection::PositiveX,
+            CubemapFaceAxis::NegativeX => CubemapFaceDirection::NegativeX,
+            CubemapFaceAxis::PositiveY => CubemapFaceDirection::PositiveY,
+            CubemapFaceAxis::NegativeY => CubemapFaceDirection::NegativeY,
+            CubemapFaceAxis::PositiveZ => CubemapFaceDirection::PositiveZ,
+            CubemapFaceAxis::NegativeZ => CubemapFaceDirection::NegativeZ,
+        }
+    }
+}
 impl From<CubemapTextureFace> for CubemapFaceDirection {
     fn from(face: CubemapTextureFace) -> Self {
-        match face {
-            CubemapTextureFace::Front => CubemapFaceDirection::PositiveZ,
-            CubemapTextureFace::Back => CubemapFaceDirection::NegativeZ,
-            CubemapTextureFace::Up => CubemapFaceDirection::PositiveY,
-            CubemapTextureFace::Down => CubemapFaceDirection::NegativeY,
-            CubemapTextureFace::Left => CubemapFaceDirection::PositiveX,
-            CubemapTextureFace::Right => CubemapFaceDirection::NegativeX,
-        }
+        Self::from(CubemapLayout::default().get_direction(face))
     }
 }
 impl From<CubemapFaceDirection> for CubemapTextureFace {
     fn from(value: CubemapFaceDirection) -> Self {
+        let layout = CubemapLayout::default();
+        CubemapTextureFace::VARIANTS
+            .iter()
+            .copied()
+            .find(|face| layout.get_direction(*face) == CubemapFaceAxis::from(value))
+            .unwrap_or(CubemapTextureFace::Front)
+    }
+}
+impl From<CubemapFaceDirection> for CubemapFaceAxis {
+    fn from(value: CubemapFaceDirection) -> Self {
         match value {
-            CubemapFaceDirection::PositiveZ => CubemapTextureFace::Front,
-            CubemapFaceDirection::NegativeZ => CubemapTextureFace::Back,
-            CubemapFaceDirection::PositiveY => CubemapTextureFace::Up,
-            CubemapFaceDirection::NegativeY => CubemapTextureFace::Down,
-            CubemapFaceDirection::NegativeX => CubemapTextureFace::Right,
-            CubemapFaceDirection::PositiveX => CubemapTextureFace::Left,
+            CubemapFaceDirection::PositiveX => CubemapFaceAxis::PositiveX,
+            CubemapFaceDirection::NegativeX => CubemapFaceAxis::NegativeX,
+            CubemapFaceDirection::PositiveY => CubemapFaceAxis::PositiveY,
+            CubemapFaceDirection::NegativeY => CubemapFaceAxis::NegativeY,
+            CubemapFaceDirection::PositiveZ => CubemapFaceAxis::PositiveZ,
+            CubemapFaceDirection::NegativeZ => CubemapFaceAxis::NegativeZ,
         }
     }
 }
@@ -151,10 +168,11 @@ impl CubemapTexture {
         )?;
 
         // Загружаем пиксели в текстуру
+        let layout = texture.get_layout();
         for face in CubemapTextureFace::VARIANTS {
             let mut level_size = gl_size;
+            let direction = CubemapFaceDirection::from(layout.get_direction(*face));
             for (level, pixels) in raw_faces[face.index()].iter().enumerate() {
-                let direction = CubemapFaceDirection::from(*face);
                 unsafe {
                     gl::TexImage2D(
                         direction as u32,
@@ -274,7 +292,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn face_to_direction_mapping() {
+    fn face_to_direction_mapping_matches_standard_layout() {
         assert_eq!(
             CubemapFaceDirection::from(CubemapTextureFace::Front),
             CubemapFaceDirection::PositiveZ
@@ -293,11 +311,39 @@ mod tests {
         );
         assert_eq!(
             CubemapFaceDirection::from(CubemapTextureFace::Left),
-            CubemapFaceDirection::PositiveX
+            CubemapFaceDirection::NegativeX
         );
         assert_eq!(
             CubemapFaceDirection::from(CubemapTextureFace::Right),
+            CubemapFaceDirection::PositiveX
+        );
+    }
+
+    #[test]
+    fn axis_to_direction_mapping_covers_all_cube_faces() {
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapFaceAxis::PositiveX),
+            CubemapFaceDirection::PositiveX
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapFaceAxis::NegativeX),
             CubemapFaceDirection::NegativeX
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapFaceAxis::PositiveY),
+            CubemapFaceDirection::PositiveY
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapFaceAxis::NegativeY),
+            CubemapFaceDirection::NegativeY
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapFaceAxis::PositiveZ),
+            CubemapFaceDirection::PositiveZ
+        );
+        assert_eq!(
+            CubemapFaceDirection::from(CubemapFaceAxis::NegativeZ),
+            CubemapFaceDirection::NegativeZ
         );
     }
 }

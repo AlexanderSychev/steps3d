@@ -3,7 +3,9 @@
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_errors::simple_error_to_lua_error;
 use super::lua_mipmap_filter::LuaMipmapFilter;
-use crate::graphics::{CubemapId, CubemapTexture, CubemapTextureParams};
+use crate::graphics::{
+    CubemapFaceAxis, CubemapId, CubemapLayout, CubemapTexture, CubemapTextureParams,
+};
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
 use mlua::{
@@ -31,6 +33,30 @@ macro_rules! field_getter {
             Ok($get_expr)
         });
     };
+}
+
+/// Разобрать необязательную таблицу разметки граней кубической карты из Luau
+fn parse_cubemap_layout(layout: &LuaTable) -> LuaResult<CubemapLayout> {
+    let read_axis = |role: &str| -> LuaResult<CubemapFaceAxis> {
+        let value = layout.get::<Option<String>>(role)?.ok_or_else(|| {
+            LuaError::RuntimeError(format!("Cubemap layout must define \"{role}\" direction"))
+        })?;
+        CubemapFaceAxis::try_from_str(&value).ok_or_else(|| {
+            LuaError::RuntimeError(format!(
+                "Invalid cubemap layout direction for \"{role}\": \"{value}\" (expected \"+x\", \"-x\", \"+y\", \"-y\", \"+z\" or \"-z\")"
+            ))
+        })
+    };
+
+    CubemapLayout::try_new([
+        read_axis("front")?,
+        read_axis("back")?,
+        read_axis("up")?,
+        read_axis("down")?,
+        read_axis("left")?,
+        read_axis("right")?,
+    ])
+    .map_err(simple_error_to_lua_error)
 }
 
 #[derive(Clone, CopyGetters)]
@@ -83,6 +109,10 @@ impl LuaStaticMethods for LuaCubemap {
                             down: files.get("down")?,
                             left: files.get("left")?,
                             right: files.get("right")?,
+                            layout: match files.get::<Option<LuaTable>>("layout")? {
+                                Some(layout_table) => parse_cubemap_layout(&layout_table)?,
+                                None => CubemapLayout::default(),
+                            },
                         };
                         let maybe_filter = files.get::<Option<LuaMipmapFilter>>("filter")?;
 
@@ -183,5 +213,83 @@ impl FromLua for LuaCubemap {
                 message: Some("expected LuaCubemap userdata".to_string()),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphics::CubemapTextureFace;
+
+    const TWILIGHT_LAYOUT: [(&str, &str); 6] = [
+        ("front", "+x"),
+        ("back", "-x"),
+        ("up", "+y"),
+        ("down", "-y"),
+        ("left", "-z"),
+        ("right", "+z"),
+    ];
+
+    fn layout_table(lua: &Lua, entries: &[(&str, &str)]) -> LuaTable {
+        let table = lua.create_table().expect("create layout table");
+        for (role, axis) in entries {
+            table.set(*role, *axis).expect("set layout axis");
+        }
+        table
+    }
+
+    #[test]
+    fn parses_twilight_layout_from_lua_table() {
+        let lua = Lua::new();
+        let table = layout_table(&lua, &TWILIGHT_LAYOUT);
+
+        let layout = parse_cubemap_layout(&table).expect("layout should parse");
+
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Front),
+            CubemapFaceAxis::PositiveX
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Right),
+            CubemapFaceAxis::PositiveZ
+        );
+        assert_eq!(
+            layout.get_direction(CubemapTextureFace::Left),
+            CubemapFaceAxis::NegativeZ
+        );
+    }
+
+    #[test]
+    fn rejects_layout_with_missing_role() {
+        let lua = Lua::new();
+        let table = layout_table(&lua, &TWILIGHT_LAYOUT[..5]);
+
+        assert!(parse_cubemap_layout(&table).is_err());
+    }
+
+    #[test]
+    fn rejects_layout_with_invalid_axis_name() {
+        let lua = Lua::new();
+        let mut entries = TWILIGHT_LAYOUT;
+        entries[5] = ("right", "q");
+        let table = layout_table(&lua, &entries);
+
+        assert!(parse_cubemap_layout(&table).is_err());
+    }
+
+    #[test]
+    fn rejects_layout_with_non_opposite_role_pairs() {
+        let lua = Lua::new();
+        let entries = [
+            ("front", "+x"),
+            ("back", "+y"),
+            ("up", "+z"),
+            ("down", "-y"),
+            ("left", "-x"),
+            ("right", "-z"),
+        ];
+        let table = layout_table(&lua, &entries);
+
+        assert!(parse_cubemap_layout(&table).is_err());
     }
 }
