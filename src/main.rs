@@ -177,6 +177,7 @@ fn main() -> SimpleResult<()> {
                 main_shader_for_init,
                 mirror_shader_for_init,
                 Arc::clone(&shadow_frame_buffer),
+                Arc::clone(&skybox_shader_program),
             )
             .await?;
 

@@ -593,6 +593,62 @@ fn draw_mesh_batch(
     draw_result
 }
 
+fn draw_skybox(
+    opengl: &mut OpenGlContext,
+    cache: &OpenGlSceneCacheReadGuard,
+    skybox_shader_id: ShaderProgramId,
+    cube_mesh: &OpenGlMesh,
+    skybox_cubemap_id: Option<CubemapId>,
+    view_projection_no_translation: Mat4,
+) -> SimpleResult<()> {
+    let Some(cubemap) = cache.get_cubemap(skybox_cubemap_id) else {
+        return Ok(());
+    };
+
+    let unit = TextureUnit::from_index(0)
+        .ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+
+    let mut shader_guard = ProgramBindGuard::try_new(opengl, skybox_shader_id)?;
+    shader_guard.set_uniform(
+        "view_projection_no_translation",
+        &view_projection_no_translation,
+    )?;
+    shader_guard.set_uniform("skybox", &unit)?;
+    shader_guard.set_uniform("tint", &Vec3::ONE)?;
+    shader_guard.set_uniform("intensity", &1.0_f32)?;
+
+    let prev_depth_state = shader_guard
+        .get_context()
+        .get_depth_state_manager()
+        .get_state();
+    let prev_cull_mode = shader_guard.get_context().get_faces_manager().get_mode();
+
+    {
+        let opengl = shader_guard.get_context_mut();
+        opengl.get_depth_state_manager_mut().set_state(
+            DepthState::new()
+                .with_compare(CompareOperation::LessEqual)
+                .with_write(false),
+        );
+        opengl.get_faces_manager_mut().set_mode(CullFaceMode::Front);
+    }
+
+    let draw_result = {
+        let bound_cubemap = cubemap.bind(shader_guard.get_context_mut(), unit)?;
+        cube_mesh.draw(bound_cubemap.get_context(), None)
+    };
+
+    {
+        let opengl = shader_guard.get_context_mut();
+        opengl
+            .get_depth_state_manager_mut()
+            .set_state(prev_depth_state);
+        opengl.get_faces_manager_mut().set_mode(prev_cull_mode);
+    }
+
+    draw_result
+}
+
 /// Проход отрисовки карты теней для направленного источника света
 pub struct DirectionalShadowPass {
     /// Буфер кадра карты теней
@@ -755,6 +811,10 @@ pub struct PlanarReflectionPass {
     mirror_shader: Arc<ShaderProgram>,
     /// Буфер кадра карты теней, используемый для отсечения отражённой геометрии
     shadow_frame_buffer: Arc<FrameBuffer>,
+    /// Шейдерная программа для отрисовки скайбокса
+    skybox_shader: Arc<ShaderProgram>,
+    /// Полигональная сетка скайбокса
+    skybox_cube_mesh: OpenGlMesh,
 }
 impl PlanarReflectionPass {
     /// Создаёт проход планарного отражения с собственным буфером кадра
@@ -765,14 +825,19 @@ impl PlanarReflectionPass {
         main_shader: Arc<ShaderProgram>,
         mirror_shader: Arc<ShaderProgram>,
         shadow_frame_buffer: Arc<FrameBuffer>,
+        skybox_shader: Arc<ShaderProgram>,
     ) -> SimpleResult<Self> {
         let mirror_frame_buffer =
-            FrameBuffer::try_new(render_producer, width, height, None).await?;
+            FrameBuffer::try_new(render_producer.clone(), width, height, None).await?;
+        let cube = Mesh::try_new_cube(None, None)?;
+        let skybox_cube_mesh = OpenGlMesh::try_new_async(render_producer.clone(), &cube, None, None).await?;
         Ok(Self {
             mirror_frame_buffer,
             main_shader,
             mirror_shader,
             shadow_frame_buffer,
+            skybox_shader,
+            skybox_cube_mesh,
         })
     }
 }
@@ -907,7 +972,39 @@ impl PlanarReflectionPass {
                 reflection_result?;
             }
 
-            // 2. Рисуем сами зеркала с текстурой отражения в основной буфер
+            // 2. Рисуем скайбокс
+            {
+                // Сразу после закрытия блока shader_guard для regular_items в шаге 1:
+                let reflection_view = context.frame.view * reflection;
+                let reflection_vp_no_translation =
+                    context.frame.projection * Mat4::from_mat3(Mat3::from_mat4(reflection_view));
+
+                let prev_direction = context.opengl.get_faces_manager().get_direction();
+                context
+                    .opengl
+                    .get_faces_manager_mut()
+                    .set_direction(FrontFaceDirection::CounterClockwise);
+                context.opengl.get_clip_distance_manager_mut().disable(0)?;
+
+                let skybox_result = draw_skybox(
+                    context.opengl,
+                    context.cache,
+                    self.skybox_shader.get_id(),
+                    &self.skybox_cube_mesh,
+                    context.frame.skybox_cubemap_id,
+                    reflection_vp_no_translation,
+                );
+
+                context
+                    .opengl
+                    .get_faces_manager_mut()
+                    .set_direction(prev_direction);
+                context.opengl.get_clip_distance_manager_mut().enable(0)?;
+                skybox_result?;
+
+            }
+
+            // 3. Рисуем сами зеркала с текстурой отражения в основной буфер
             FrameBuffer::bind_default(context.opengl)?;
 
             for mirror_index in mirror_indices {
@@ -974,55 +1071,18 @@ impl RenderPass for SkyboxPass {
     }
 
     fn execute(&mut self, context: &mut PassContext) -> SimpleResult<()> {
-        let Some(cubemap) = context.cache.get_cubemap(context.frame.skybox_cubemap_id) else {
-            return Ok(());
-        };
-
-        let unit = TextureUnit::from_index(0)
-            .ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
-
         // Убираем перенос камеры, оставляя только вращение и проекцию
         let view_no_translation = Mat4::from_mat3(Mat3::from_mat4(context.frame.view));
         let vp_no_translation = context.frame.projection * view_no_translation;
 
-        let mut shader_guard =
-            ProgramBindGuard::try_new(context.opengl, self.skybox_shader.get_id())?;
-        shader_guard.set_uniform("view_projection_no_translation", &vp_no_translation)?;
-        shader_guard.set_uniform("skybox", &unit)?;
-        shader_guard.set_uniform("tint", &Vec3::ONE)?;
-        shader_guard.set_uniform("intensity", &1.0_f32)?;
-
-        // Сохраняем состояние глубины и отсечения граней
-        let prev_depth_state = shader_guard
-            .get_context()
-            .get_depth_state_manager()
-            .get_state();
-        let prev_cull_mode = shader_guard.get_context().get_faces_manager().get_mode();
-
-        {
-            let opengl = shader_guard.get_context_mut();
-            opengl.get_depth_state_manager_mut().set_state(
-                DepthState::new()
-                    .with_compare(CompareOperation::LessEqual)
-                    .with_write(false),
-            );
-            opengl.get_faces_manager_mut().set_mode(CullFaceMode::Front);
-        }
-
-        let draw_result = {
-            let bound_cubemap = cubemap.bind(shader_guard.get_context_mut(), unit)?;
-            self.cube_mesh.draw(bound_cubemap.get_context(), None)
-        };
-
-        {
-            let opengl = shader_guard.get_context_mut();
-            opengl
-                .get_depth_state_manager_mut()
-                .set_state(prev_depth_state);
-            opengl.get_faces_manager_mut().set_mode(prev_cull_mode);
-        }
-
-        draw_result
+        draw_skybox(
+            context.opengl,
+            context.cache,
+            self.skybox_shader.get_id(),
+            &self.cube_mesh,
+            context.frame.skybox_cubemap_id,
+            vp_no_translation,
+        )
     }
 }
 
