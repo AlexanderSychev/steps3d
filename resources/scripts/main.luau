@@ -57,6 +57,12 @@ local cubemap_material = cranberry.Material.new({
   reflection_tint = cranberry.Color.new(230, 220, 128),
 })
 
+-- Зеркало
+local mirror_material = cranberry.Material.new({
+  mirror = true,
+  mirror_multiplier = 0.95
+});
+
 ---------------
 -- Геометрия --
 ---------------
@@ -97,6 +103,11 @@ cranberry.utils.spawn(function()
   lantern:set_position(-3.0, -1.625, 3.0)
   lantern:set_scale(0.125, 0.125, 0.125)
 end)
+
+-- Зеркало
+local mirror = cranberry.Mesh.new_quad(mirror_material, 3.0, 3.0)
+mirror:set_position(7.0, 0.0, 3.0)
+mirror:rotate(0.0, math.rad(90.0), 0.0)
 
 ---------------
 -- Освещение --
