@@ -70,12 +70,12 @@ fn main() -> SimpleResult<()> {
         let vertex = opengl::Shader::try_new_from_file_in_context(
             &mut context,
             opengl::ShaderType::VertexShader,
-            "./resources/shaders/lambert/vertex.glsl",
+            "./resources/shaders/main/vertex.glsl",
         )?;
         let fragment = opengl::Shader::try_new_from_file_in_context(
             &mut context,
             opengl::ShaderType::FragmentShader,
-            "./resources/shaders/lambert/fragment.glsl",
+            "./resources/shaders/main/fragment.glsl",
         )?;
         Arc::new(opengl::ShaderProgram::try_new_in_context(
             &mut context,
