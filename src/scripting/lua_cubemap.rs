@@ -67,58 +67,96 @@ impl LuaStaticMethods for LuaCubemap {
     ) -> LuaResult<LuaTable> {
         let table = lua.create_table()?;
 
-        let state = Arc::clone(&state);
-        let renderer = Arc::clone(&renderer);
-        table.set(
-            "new",
-            lua.create_async_function(move |_, files: LuaTable| {
-                let state = Arc::clone(&state);
-                let renderer = Arc::clone(&renderer);
-                async move {
-                    let params: CubemapTextureParams<String> = CubemapTextureParams {
-                        front: files.get("front")?,
-                        back: files.get("back")?,
-                        up: files.get("up")?,
-                        down: files.get("down")?,
-                        left: files.get("left")?,
-                        right: files.get("right")?,
-                    };
-                    let maybe_filter = files.get::<Option<LuaMipmapFilter>>("filter")?;
+        {
+            let state = Arc::clone(&state);
+            let renderer = Arc::clone(&renderer);
+            table.set(
+                "new",
+                lua.create_async_function(move |_, files: LuaTable| {
+                    let state = Arc::clone(&state);
+                    let renderer = Arc::clone(&renderer);
+                    async move {
+                        let params: CubemapTextureParams<String> = CubemapTextureParams {
+                            front: files.get("front")?,
+                            back: files.get("back")?,
+                            up: files.get("up")?,
+                            down: files.get("down")?,
+                            left: files.get("left")?,
+                            right: files.get("right")?,
+                        };
+                        let maybe_filter = files.get::<Option<LuaMipmapFilter>>("filter")?;
 
-                    let cubemap = CubemapTexture::try_from_files_async(
-                        params,
-                        maybe_filter.map(|filter| filter.into()),
-                    )
-                    .await
-                    .map_err(simple_error_to_lua_error)?;
-
-                    let (id, scene) = {
-                        let app_state = state.read().map_err(|_| {
-                            LuaError::RuntimeError("State lock poisoned".to_string())
-                        })?;
-                        let scene = Arc::clone(app_state.get_scene());
-
-                        let mut scene_guard = scene.write().map_err(|_| {
-                            LuaError::RuntimeError("Scene lock poisoned".to_string())
-                        })?;
-                        let id = scene_guard.register_cubemap(cubemap);
-                        drop(scene_guard);
-                        (id, scene)
-                    };
-
-                    renderer
-                        .sync_scene(&scene)
+                        let cubemap = CubemapTexture::try_from_files_async(
+                            params,
+                            maybe_filter.map(|filter| filter.into()),
+                        )
                         .await
                         .map_err(simple_error_to_lua_error)?;
 
-                    Ok(LuaCubemap::new(
-                        id,
-                        Arc::clone(&state),
-                        Arc::clone(&renderer),
-                    ))
-                }
-            })?,
-        )?;
+                        let (id, scene) = {
+                            let app_state = state.read().map_err(|_| {
+                                LuaError::RuntimeError("State lock poisoned".to_string())
+                            })?;
+                            let scene = Arc::clone(app_state.get_scene());
+
+                            let mut scene_guard = scene.write().map_err(|_| {
+                                LuaError::RuntimeError("Scene lock poisoned".to_string())
+                            })?;
+                            let id = scene_guard.register_cubemap(cubemap);
+                            drop(scene_guard);
+                            (id, scene)
+                        };
+
+                        renderer
+                            .sync_scene(&scene)
+                            .await
+                            .map_err(simple_error_to_lua_error)?;
+
+                        Ok(LuaCubemap::new(
+                            id,
+                            Arc::clone(&state),
+                            Arc::clone(&renderer),
+                        ))
+                    }
+                })?,
+            )?;
+        }
+
+        {
+            let state = Arc::clone(&state);
+            let renderer = Arc::clone(&renderer);
+            table.set(
+                "set_skybox",
+                lua.create_function(move |_, maybe_cubemap: Option<LuaCubemap>| {
+                    if let Some(cubemap) = maybe_cubemap {
+                        let cubemap_id = cubemap.get_id();
+                        let has_cubemap = {
+                            let state = state
+                                .read()
+                                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                            let scene_guard = state
+                                .get_scene()
+                                .read()
+                                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                            scene_guard.has_cubemap(cubemap_id)
+                        };
+                        if !has_cubemap {
+                            return Err(LuaError::RuntimeError(format!(
+                                "Cubemap {:?} not found",
+                                cubemap_id
+                            )));
+                        }
+                        renderer
+                            .set_skybox_cubemap(Some(cubemap_id))
+                            .map_err(simple_error_to_lua_error)
+                    } else {
+                        renderer
+                            .set_skybox_cubemap(None)
+                            .map_err(simple_error_to_lua_error)
+                    }
+                })?,
+            )?;
+        }
 
         Ok(table)
     }

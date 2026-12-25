@@ -5,16 +5,17 @@ local Logger = cranberry.utils.Logger
 
 Logger.debug("Cranberry Engine: инициализация сцены из Luau...")
 
-local timer = cranberry.utils.ExecutionTimer.new("cubemap creation")
 local cubemap = cranberry.Cubemap.new({
-  back = "./resources/textures/nebular/back.ktx2",
-  down = "./resources/textures/nebular/down.ktx2",
-  front = "./resources/textures/nebular/front.ktx2",
-  left = "./resources/textures/nebular/left.ktx2",
-  right = "./resources/textures/nebular/right.ktx2",
-  up = "./resources/textures/nebular/up.ktx2",
+  back = "./resources/textures/twilight/back.ktx2",
+  down = "./resources/textures/twilight/down.ktx2",
+  front = "./resources/textures/twilight/front.ktx2",
+  left = "./resources/textures/twilight/left.ktx2",
+  right = "./resources/textures/twilight/right.ktx2",
+  up = "./resources/textures/twilight/up.ktx2",
 });
-timer:finish()
+
+-- Установить кубическую текстуру в качестве "неба"
+cranberry.Cubemap.set_skybox(cubemap)
 
 -- 1. Ресурсы и материалы
 
@@ -23,7 +24,7 @@ timer:finish()
 ---------------
 
 -- Ящик
-timer = cranberry.utils.ExecutionTimer.new("load crate material")
+local timer = cranberry.utils.ExecutionTimer.new("load crate material")
 local crate_material = cranberry.Material.new_from_file("./resources/textures/crate/material.json")
 timer:finish()
 

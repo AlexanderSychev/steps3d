@@ -8,7 +8,7 @@ use super::super::log::DebugLogSeverity;
 use super::super::queue::{RenderQueueCommandProducer, RenderTaskHandle};
 use super::super::scene_cache::OpenGlSceneCache;
 use super::render_pass::{FramePacket, PassContext, RenderPass};
-use crate::graphics::{Material, NodeId, Scene, SharedScene};
+use crate::graphics::{CubemapId, Material, NodeId, Scene, SharedScene};
 use glam::Vec3;
 use palette::LinSrgba;
 use simple_error::{SimpleResult, simple_error};
@@ -38,12 +38,15 @@ fn clear_main_target(context: &mut OpenGlContext) -> SimpleResult<()> {
 struct RenderSettings {
     /// Цвет фонового (рассеянного) освещения
     ambient_color: Vec3,
+    /// Идентификатор кубемапы для скайбокса (None — скайбокс не рисуется)
+    skybox_cubemap_id: Option<CubemapId>,
 }
 
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             ambient_color: Vec3::new(0.05, 0.05, 0.08),
+            skybox_cubemap_id: None,
         }
     }
 }
@@ -231,6 +234,25 @@ impl RenderPipeline {
         Ok(settings.ambient_color)
     }
 
+    /// Задать кубическую текстуру неба
+    pub fn set_skybox_cubemap(&self, cubemap_id: Option<CubemapId>) -> SimpleResult<()> {
+        let mut settings = self
+            .settings
+            .write()
+            .map_err(|_| simple_error!("Render settings lock poisoned"))?;
+        settings.skybox_cubemap_id = cubemap_id;
+        Ok(())
+    }
+
+    /// Получить текущую кубическую текстуру неба
+    pub fn get_skybox_cubemap(&self) -> SimpleResult<Option<CubemapId>> {
+        let settings = self
+            .settings
+            .read()
+            .map_err(|_| simple_error!("Render settings lock poisoned"))?;
+        Ok(settings.skybox_cubemap_id)
+    }
+
     /// Изменить цвет очистки экрана (фона) из любого потока
     pub fn set_background_color(&self, color: LinSrgba<f32>) -> RenderTaskHandle<SimpleResult<()>> {
         self.render_producer
@@ -249,8 +271,14 @@ impl RenderPipeline {
         camera_node_id: NodeId,
     ) -> SimpleResult<RenderTaskHandle<SimpleResult<()>>> {
         let ambient_color = self.get_ambient_color()?;
-        let frame =
-            FramePacket::extract(scene, camera_node_id, ambient_color, &self.default_material)?;
+        let skybox_cubemap = self.get_skybox_cubemap()?;
+        let frame = FramePacket::extract(
+            scene,
+            camera_node_id,
+            ambient_color,
+            &self.default_material,
+            skybox_cubemap,
+        )?;
 
         let scene_cache = Arc::clone(&self.scene_cache);
         let passes = Arc::clone(&self.passes);

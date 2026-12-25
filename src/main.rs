@@ -100,6 +100,24 @@ fn main() -> SimpleResult<()> {
             &[vertex, fragment],
         )?)
     };
+
+    let skybox_shader_program = {
+        let vertex = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::VertexShader,
+            "./resources/shaders/skybox/vertex.glsl",
+        )?;
+        let fragment = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::FragmentShader,
+            "./resources/shaders/skybox/fragment.glsl",
+        )?;
+        Arc::new(opengl::ShaderProgram::try_new_in_context(
+            &mut context,
+            &[vertex, fragment],
+        )?)
+    };
+
     context.consume_commands()?;
 
     // 1. Создаём канал синхронизации кадров (хранит последнее dt в секундах)
@@ -146,8 +164,14 @@ fn main() -> SimpleResult<()> {
                 Arc::clone(&shadow_frame_buffer),
             );
 
+            let skybox_pass = opengl::SkyboxPass::try_new(
+                render_producer.clone(),
+                Arc::clone(&skybox_shader_program),
+            )
+            .await?;
+
             let planar_reflection_pass = opengl::PlanarReflectionPass::try_new(
-                render_producer,
+                render_producer.clone(),
                 WIDTH,
                 HEIGHT,
                 main_shader_for_init,
@@ -158,6 +182,7 @@ fn main() -> SimpleResult<()> {
 
             renderer.add_pass(Box::new(shadow_pass)).await?;
             renderer.add_pass(Box::new(opaque_geometry_pass)).await?;
+            renderer.add_pass(Box::new(skybox_pass)).await?;
             renderer.add_pass(Box::new(planar_reflection_pass)).await?;
 
             Ok(renderer)

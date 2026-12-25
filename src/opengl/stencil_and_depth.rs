@@ -141,16 +141,16 @@ impl StencilStateManager {
         if self.state != state {
             unsafe {
                 gl::StencilFunc(
-                    self.state.compare as u32,
-                    self.state.reference,
-                    self.state.read_mask as u32,
+                    state.compare as u32,
+                    state.reference,
+                    state.read_mask as u32,
                 );
                 gl::StencilOp(
-                    self.state.on_stencil_fail as u32,
-                    self.state.on_depth_fail as u32,
-                    self.state.on_pass as u32,
+                    state.on_stencil_fail as u32,
+                    state.on_depth_fail as u32,
+                    state.on_pass as u32,
                 );
-                gl::StencilMask(self.state.write_mask as u32);
+                gl::StencilMask(state.write_mask as u32);
             }
             self.state = state;
         }
@@ -215,13 +215,13 @@ impl DepthStateManager {
     /// Изменить текущие настройки теста глубины
     pub fn set_state(&mut self, state: DepthState) {
         if self.state != state {
-            let mask = if self.state.write_enabled {
+            let mask = if state.write_enabled {
                 gl::TRUE
             } else {
                 gl::FALSE
             };
             unsafe {
-                gl::DepthFunc(self.state.compare as u32);
+                gl::DepthFunc(state.compare as u32);
                 gl::DepthMask(mask);
             }
             self.state = state;

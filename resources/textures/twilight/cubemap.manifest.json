@@ -1,0 +1,8 @@
+{
+  "back": "./back.png",
+  "down": "./down.png",
+  "front": "./front.png",
+  "left": "./left.png",
+  "right": "./right.png",
+  "up": "./up.png"
+}

@@ -184,6 +184,8 @@ export type NewCubemapParams = {
 export type CubemapModule = {
   --[[ Загрузить новую кубическую текстуру ]]
   new: (params: NewCubemapParams) -> Cubemap,
+  --[[ Установить кубическую текстуру в качестве скайбокса (nil — отключить скайбокс) ]]
+  set_skybox: (cubemap: Cubemap?) -> (),
 };
 
 --[[ Фильтр мипмаппинга ]]

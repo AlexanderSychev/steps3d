@@ -7,10 +7,7 @@ use palette::Srgba;
 use serde::Deserialize;
 use simple_error::{SimpleError, SimpleResult};
 use std::path::Path;
-use tokio::{
-    try_join,
-    fs::read_to_string
-};
+use tokio::{fs::read_to_string, try_join};
 
 const WHITE: Srgba<u8> = Srgba::new(255, 255, 255, 255);
 
@@ -128,7 +125,7 @@ pub async fn load_material_from_file<P: AsRef<Path>>(
     let content = read_to_string(filepath).await.map_err(SimpleError::from)?;
     let config: MaterialConfig = serde_json::from_str(&content).map_err(SimpleError::from)?;
 
-        // Загружаем все текстуры и cubemap параллельно в пуле блокирующих потоков Tokio.
+    // Загружаем все текстуры и cubemap параллельно в пуле блокирующих потоков Tokio.
     // Если любой файл вернёт ошибку, try_join! прервёт ожидание и ничего не зарегистрирует в scene.
     let cubemap_fut = async {
         match config.cubemap {
@@ -161,8 +158,18 @@ pub async fn load_material_from_file<P: AsRef<Path>>(
         emissive_map,
         cubemap,
     ) = try_join!(
-        load_optional_texture(dir, config.diffuse_texture, maybe_filter, TexturePurpose::Color),
-        load_optional_texture(dir, config.ambient_map, maybe_filter, TexturePurpose::Ambient),
+        load_optional_texture(
+            dir,
+            config.diffuse_texture,
+            maybe_filter,
+            TexturePurpose::Color
+        ),
+        load_optional_texture(
+            dir,
+            config.ambient_map,
+            maybe_filter,
+            TexturePurpose::Ambient
+        ),
         load_optional_texture(
             dir,
             config.metallic_roughness_map,
@@ -176,14 +183,24 @@ pub async fn load_material_from_file<P: AsRef<Path>>(
             TexturePurpose::Displacement,
         ),
         load_optional_texture(dir, config.normal_map, maybe_filter, TexturePurpose::Normal),
-        load_optional_texture(dir, config.specular_map, maybe_filter, TexturePurpose::Specular),
+        load_optional_texture(
+            dir,
+            config.specular_map,
+            maybe_filter,
+            TexturePurpose::Specular
+        ),
         load_optional_texture(
             dir,
             config.specular_color_map,
             maybe_filter,
             TexturePurpose::SpecularColor,
         ),
-        load_optional_texture(dir, config.emissive_map, maybe_filter, TexturePurpose::Color),
+        load_optional_texture(
+            dir,
+            config.emissive_map,
+            maybe_filter,
+            TexturePurpose::Color
+        ),
         cubemap_fut,
     )?;
 

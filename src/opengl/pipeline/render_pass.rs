@@ -5,17 +5,20 @@
 //! Конвейер ([`super::RenderPipeline`]) отвечает за порядок проходов и за
 //! подготовку главного буфера кадра на границах стадий.
 
+use super::super::buffer_object::OpenGlMesh;
 use super::super::capability::Capability;
 use super::super::context::OpenGlContext;
+use super::super::faces::CullFaceMode;
 use super::super::faces::FrontFaceDirection;
 use super::super::frame_buffer::{FrameBuffer, FrameBufferType};
 use super::super::handles::ShaderProgramId;
 use super::super::queue::RenderQueueCommandProducer;
 use super::super::scene_cache::OpenGlSceneCacheReadGuard;
 use super::super::shader::{GpuLight, ProgramBindGuard, ShaderProgram};
+use super::super::stencil_and_depth::{CompareOperation, DepthState};
 use super::super::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
 use crate::graphics::{
-    CubemapId, Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
+    CubemapId, Material, MaterialId, Mesh, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
 };
 use crate::opengl::pipeline::utils::{LOCAL_PLANE, reflection_matrix};
 use glam::{Mat3, Mat4, Vec3, Vec4};
@@ -150,6 +153,8 @@ pub struct FramePacket {
     pub regular_items: Vec<RenderItemSnapshot>,
     /// Объекты-зеркала
     pub mirror_items: Vec<RenderItemSnapshot>,
+    /// Кубическая текстура неба (если есть)
+    pub skybox_cubemap_id: Option<CubemapId>,
 }
 impl FramePacket {
     /// Собрать снимок кадра: матрицы камеры, освещение и объекты сцены.
@@ -163,6 +168,7 @@ impl FramePacket {
         camera_node_id: NodeId,
         ambient_color: Vec3,
         default_material: &Material,
+        skybox_cubemap_id: Option<CubemapId>,
     ) -> SimpleResult<Self> {
         let view = scene.get_camera_view_matrix(camera_node_id)?;
         let projection = scene.get_camera_projection_matrix(camera_node_id)?;
@@ -284,6 +290,7 @@ impl FramePacket {
             mirror_items,
             shadow_light_index,
             light_space_matrix,
+            skybox_cubemap_id,
         })
     }
 }
@@ -929,6 +936,93 @@ impl PlanarReflectionPass {
         }
 
         Ok(())
+    }
+}
+
+/// Проход неба: рисует куб с cubemap-текстурой на дальнем плане.
+pub struct SkyboxPass {
+    cube_mesh: OpenGlMesh,
+    skybox_shader: Arc<ShaderProgram>,
+}
+
+impl SkyboxPass {
+    pub async fn try_new(
+        render_producer: RenderQueueCommandProducer,
+        skybox_shader: Arc<ShaderProgram>,
+    ) -> SimpleResult<Self> {
+        let cube = Mesh::try_new_cube(None, None)?;
+        let cube_mesh = OpenGlMesh::try_new_async(render_producer, &cube, None, None).await?;
+        Ok(Self {
+            cube_mesh,
+            skybox_shader,
+        })
+    }
+}
+
+impl RenderPass for SkyboxPass {
+    fn name(&self) -> &'static str {
+        "SkyboxPass"
+    }
+
+    fn stage(&self) -> PassStage {
+        PassStage::Opaque
+    }
+
+    fn priority(&self) -> i32 {
+        // Выполняется в конце стадии Opaque, после всей непрозрачной геометрии и зеркал
+        1000
+    }
+
+    fn execute(&mut self, context: &mut PassContext) -> SimpleResult<()> {
+        let Some(cubemap) = context.cache.get_cubemap(context.frame.skybox_cubemap_id) else {
+            return Ok(());
+        };
+
+        let unit = TextureUnit::from_index(0)
+            .ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+
+        // Убираем перенос камеры, оставляя только вращение и проекцию
+        let view_no_translation = Mat4::from_mat3(Mat3::from_mat4(context.frame.view));
+        let vp_no_translation = context.frame.projection * view_no_translation;
+
+        let mut shader_guard =
+            ProgramBindGuard::try_new(context.opengl, self.skybox_shader.get_id())?;
+        shader_guard.set_uniform("view_projection_no_translation", &vp_no_translation)?;
+        shader_guard.set_uniform("skybox", &unit)?;
+        shader_guard.set_uniform("tint", &Vec3::ONE)?;
+        shader_guard.set_uniform("intensity", &1.0_f32)?;
+
+        // Сохраняем состояние глубины и отсечения граней
+        let prev_depth_state = shader_guard
+            .get_context()
+            .get_depth_state_manager()
+            .get_state();
+        let prev_cull_mode = shader_guard.get_context().get_faces_manager().get_mode();
+
+        {
+            let opengl = shader_guard.get_context_mut();
+            opengl.get_depth_state_manager_mut().set_state(
+                DepthState::new()
+                    .with_compare(CompareOperation::LessEqual)
+                    .with_write(false),
+            );
+            opengl.get_faces_manager_mut().set_mode(CullFaceMode::Front);
+        }
+
+        let draw_result = {
+            let bound_cubemap = cubemap.bind(shader_guard.get_context_mut(), unit)?;
+            self.cube_mesh.draw(bound_cubemap.get_context(), None)
+        };
+
+        {
+            let opengl = shader_guard.get_context_mut();
+            opengl
+                .get_depth_state_manager_mut()
+                .set_state(prev_depth_state);
+            opengl.get_faces_manager_mut().set_mode(prev_cull_mode);
+        }
+
+        draw_result
     }
 }
 
