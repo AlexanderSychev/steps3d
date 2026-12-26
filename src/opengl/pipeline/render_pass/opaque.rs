@@ -1,0 +1,43 @@
+use super::base::{PassContext, PassStage, RenderPass};
+use super::batch::draw_mesh_batch;
+use crate::opengl::frame_buffer::FrameBuffer;
+use crate::opengl::shader::ShaderProgram;
+use simple_error::SimpleResult;
+use std::sync::Arc;
+
+/// Обычный проход отрисовки непрозрачной геометрии в главный буфер кадра
+pub struct OpaqueGeometryPass {
+    /// Шейдерная программа для отрисовки непрозрачной геометрии
+    main_shader: Arc<ShaderProgram>,
+    /// Буфер кадра карты теней, используемый для отсечения отражённой геометрии
+    shadow_frame_buffer: Arc<FrameBuffer>,
+}
+impl OpaqueGeometryPass {
+    /// Создаёт проход с заданной шейдерной программой
+    pub fn new(main_shader: Arc<ShaderProgram>, shadow_frame_buffer: Arc<FrameBuffer>) -> Self {
+        Self {
+            main_shader,
+            shadow_frame_buffer,
+        }
+    }
+}
+impl RenderPass for OpaqueGeometryPass {
+    fn name(&self) -> &'static str {
+        "OpaqueGeometryPass"
+    }
+
+    fn stage(&self) -> PassStage {
+        PassStage::Opaque
+    }
+
+    fn execute(&mut self, context: &mut PassContext) -> SimpleResult<()> {
+        draw_mesh_batch(
+            context,
+            self.main_shader.get_id(),
+            &self.shadow_frame_buffer,
+            &context.frame.regular_items,
+            context.frame.view_projection,
+            None,
+        )
+    }
+}
