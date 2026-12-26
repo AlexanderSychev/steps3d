@@ -20,7 +20,9 @@ use super::super::texture::{MipmappedTextureTarget, TextureBindingGuard, Texture
 use crate::graphics::{
     CubemapId, Material, MaterialId, Mesh, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
 };
-use crate::opengl::pipeline::utils::{LOCAL_PLANE, reflection_matrix};
+use crate::opengl::pipeline::utils::{
+    LOCAL_PLANE, reflected_skybox_view_projection, reflection_matrix,
+};
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use palette::Srgba;
 use simple_error::{SimpleResult, simple_error};
@@ -605,8 +607,8 @@ fn draw_skybox(
         return Ok(());
     };
 
-    let unit = TextureUnit::from_index(0)
-        .ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+    let unit =
+        TextureUnit::from_index(0).ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
 
     let mut shader_guard = ProgramBindGuard::try_new(opengl, skybox_shader_id)?;
     shader_guard.set_uniform(
@@ -830,7 +832,8 @@ impl PlanarReflectionPass {
         let mirror_frame_buffer =
             FrameBuffer::try_new(render_producer.clone(), width, height, None).await?;
         let cube = Mesh::try_new_cube(None, None)?;
-        let skybox_cube_mesh = OpenGlMesh::try_new_async(render_producer.clone(), &cube, None, None).await?;
+        let skybox_cube_mesh =
+            OpenGlMesh::try_new_async(render_producer.clone(), &cube, None, None).await?;
         Ok(Self {
             mirror_frame_buffer,
             main_shader,
@@ -972,36 +975,46 @@ impl PlanarReflectionPass {
                 reflection_result?;
             }
 
-            // 2. Рисуем скайбокс
+            // 2. Рисуем скайбокс отражённой сцены в зеркальном буфере
             {
-                // Сразу после закрытия блока shader_guard для regular_items в шаге 1:
-                let reflection_view = context.frame.view * reflection;
-                let reflection_vp_no_translation =
-                    context.frame.projection * Mat4::from_mat3(Mat3::from_mat4(reflection_view));
+                let reflection_vp_no_translation = reflected_skybox_view_projection(
+                    context.frame.projection,
+                    context.frame.view,
+                    reflection,
+                );
 
+                // Отражение меняет порядок обхода граней, поэтому разворачиваем лицевые грани
                 let prev_direction = context.opengl.get_faces_manager().get_direction();
                 context
                     .opengl
                     .get_faces_manager_mut()
                     .set_direction(FrontFaceDirection::CounterClockwise);
-                context.opengl.get_clip_distance_manager_mut().disable(0)?;
 
-                let skybox_result = draw_skybox(
-                    context.opengl,
-                    context.cache,
-                    self.skybox_shader.get_id(),
-                    &self.skybox_cube_mesh,
-                    context.frame.skybox_cubemap_id,
-                    reflection_vp_no_translation,
-                );
+                // Шейдер скайбокса не пишет gl_ClipDistance, поэтому отсечение по
+                // плоскости зеркала на время отрисовки неба отключаем
+                let prev_clip_enabled = context.opengl.get_clip_distance_manager().is_enabled(0);
+                let skybox_result = (|| -> SimpleResult<()> {
+                    context.opengl.get_clip_distance_manager_mut().disable(0)?;
+                    draw_skybox(
+                        context.opengl,
+                        context.cache,
+                        self.skybox_shader.get_id(),
+                        &self.skybox_cube_mesh,
+                        context.frame.skybox_cubemap_id,
+                        reflection_vp_no_translation,
+                    )
+                })();
 
+                // Гарантированно восстанавливаем состояние, даже если отрисовка вернула ошибку
                 context
                     .opengl
                     .get_faces_manager_mut()
                     .set_direction(prev_direction);
-                context.opengl.get_clip_distance_manager_mut().enable(0)?;
+                context
+                    .opengl
+                    .get_clip_distance_manager_mut()
+                    .set_enabled(0, prev_clip_enabled)?;
                 skybox_result?;
-
             }
 
             // 3. Рисуем сами зеркала с текстурой отражения в основной буфер
@@ -1123,5 +1136,31 @@ mod tests {
 
         assert_eq!(orient_clip_plane(plane, Vec3::new(0.0, 0.0, 5.0)), plane);
         assert_eq!(orient_clip_plane(plane, Vec3::new(0.0, 0.0, -5.0)), -plane);
+    }
+
+    #[test]
+    fn reflected_skybox_samples_mirrored_direction() {
+        use glam::Quat;
+
+        // Зеркало — горизонтальная плоскость y = 0
+        let reflection = reflection_matrix(Vec4::new(0.0, 1.0, 0.0, 0.0));
+        // Камера смещена и повёрнута: перенос не должен влиять на выбор направления
+        let view = Mat4::from_scale_rotation_translation(
+            Vec3::ONE,
+            Quat::from_rotation_y(0.5),
+            Vec3::new(1.0, 2.0, 3.0),
+        );
+
+        let reflected_vp = reflected_skybox_view_projection(Mat4::IDENTITY, view, reflection);
+
+        // Направление взгляда в системе координат камеры, наклонённое к зеркалу
+        let view_ray = Vec3::new(0.2, -0.3, 1.0);
+        // Обычный скайбокс выбрал бы направление, получаемое обратным поворотом камеры
+        let normal_direction = Mat3::from_mat4(view).inverse() * view_ray;
+        // Отражённый скайбокс того же пикселя должен выбрать зеркальное направление
+        let expected = Vec3::new(normal_direction.x, -normal_direction.y, normal_direction.z);
+        let sampled = Mat3::from_mat4(reflected_vp).inverse() * view_ray;
+
+        assert!((sampled - expected).abs().max_element() < 1e-4);
     }
 }
