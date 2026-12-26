@@ -53,6 +53,8 @@ impl RenderPass for SkyboxPass {
             self.skybox_shader.get_id(),
             &self.cube_mesh,
             context.frame.skybox_cubemap_id,
+            context.frame.skybox_tint,
+            context.frame.skybox_intensity,
             vp_no_translation,
         )
     }

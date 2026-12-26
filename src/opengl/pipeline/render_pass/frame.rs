@@ -111,6 +111,10 @@ pub struct FramePacket {
     pub(in crate::opengl::pipeline) mirror_items: Vec<RenderItemSnapshot>,
     /// Кубическая текстура неба (если есть)
     pub(in crate::opengl::pipeline) skybox_cubemap_id: Option<CubemapId>,
+    /// Цвет тонирования скайбокса
+    pub(in crate::opengl::pipeline) skybox_tint: Option<Vec3>,
+    /// Интенсивность скайбокса
+    pub(in crate::opengl::pipeline) skybox_intensity: Option<f32>,
 }
 impl FramePacket {
     /// Собрать снимок кадра: матрицы камеры, освещение и объекты сцены.
@@ -125,6 +129,8 @@ impl FramePacket {
         ambient_color: Vec3,
         default_material: &Material,
         skybox_cubemap_id: Option<CubemapId>,
+        skybox_tint: Option<Vec3>,
+        skybox_intensity: Option<f32>,
     ) -> SimpleResult<Self> {
         let view = scene.get_camera_view_matrix(camera_node_id)?;
         let projection = scene.get_camera_projection_matrix(camera_node_id)?;
@@ -247,6 +253,8 @@ impl FramePacket {
             shadow_light_index,
             light_space_matrix,
             skybox_cubemap_id,
+            skybox_tint,
+            skybox_intensity,
         })
     }
 }

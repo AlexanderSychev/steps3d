@@ -259,6 +259,8 @@ pub fn draw_skybox(
     skybox_shader_id: ShaderProgramId,
     cube_mesh: &OpenGlMesh,
     skybox_cubemap_id: Option<CubemapId>,
+    skybox_tint: Option<Vec3>,
+    skybox_intensity: Option<f32>,
     view_projection_no_translation: Mat4,
 ) -> SimpleResult<()> {
     let Some(cubemap) = cache.get_cubemap(skybox_cubemap_id) else {
@@ -274,8 +276,8 @@ pub fn draw_skybox(
         &view_projection_no_translation,
     )?;
     shader_guard.set_uniform("skybox", &unit)?;
-    shader_guard.set_uniform("tint", &Vec3::ONE)?;
-    shader_guard.set_uniform("intensity", &1.0_f32)?;
+    shader_guard.set_uniform("tint", &skybox_tint.unwrap_or(Vec3::ONE))?;
+    shader_guard.set_uniform("intensity", &skybox_intensity.unwrap_or(1.0_f32))?;
 
     let prev_depth_state = shader_guard
         .get_context()

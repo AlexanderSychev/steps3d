@@ -3,7 +3,7 @@
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use crate::opengl::RenderPipeline;
 use mlua::{FromLua, Lua, Result as LuaResult, Table, UserData, Value};
-use palette::Srgba;
+use palette::{LinSrgba, Srgba};
 use std::sync::Arc;
 
 /// Luau-обёртка над цветом
@@ -13,6 +13,11 @@ impl LuaColor {
     /// Создать цвет из компонент
     pub fn new(red: u8, green: u8, blue: u8, maybe_alpha: Option<u8>) -> Self {
         Self(Srgba::new(red, green, blue, maybe_alpha.unwrap_or(255)))
+    }
+
+    /// Преобразовать в линейное цветовое пространство
+    pub fn into_linear(&self) -> LinSrgba<f32> {
+        self.0.into_linear()
     }
 }
 // Взаимная конверсия с изначальным цветом

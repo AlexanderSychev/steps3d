@@ -223,6 +223,8 @@ impl PlanarReflectionPass {
                         self.skybox_shader.get_id(),
                         &self.skybox_cube_mesh,
                         context.frame.skybox_cubemap_id,
+                        context.frame.skybox_tint,
+                        context.frame.skybox_intensity,
                         reflection_vp_no_translation,
                     )
                 })();

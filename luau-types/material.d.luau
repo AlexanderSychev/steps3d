@@ -201,12 +201,20 @@ export type NewCubemapParams = {
   layout: NewCubemapLayout?,
 }
 
+--[[ Дополнительные настройки для скайбокса ]]
+export type SetSkyboxOptions = {
+  --[[ Цвет оттенка скайбокса (белый по умолчанию) ]]
+  tint: Color?,
+  --[[ Интенсивность (`1.0` по умолчанию) ]]
+  intensity: number?,
+}
+
 --[[ Статические методы кубической текстуры ]]
 export type CubemapModule = {
   --[[ Загрузить новую кубическую текстуру ]]
   new: (params: NewCubemapParams) -> Cubemap,
   --[[ Установить кубическую текстуру в качестве скайбокса (nil — отключить скайбокс) ]]
-  set_skybox: (cubemap: Cubemap?) -> (),
+  set_skybox: (cubemap: Cubemap?, options: SetSkyboxOptions?) -> (),
 };
 
 --[[ Фильтр мипмаппинга ]]

@@ -1,5 +1,6 @@
 //! Интеграция кубических карт в Luau-скрипты
 
+use super::lua_color::LuaColor;
 use super::lua_engine::{LuaStaticMethods, SharedLuaApplicationState};
 use super::lua_errors::simple_error_to_lua_error;
 use super::lua_mipmap_filter::LuaMipmapFilter;
@@ -8,6 +9,7 @@ use crate::graphics::{
 };
 use crate::opengl::RenderPipeline;
 use getset::CopyGetters;
+use glam::Vec3;
 use mlua::{
     Error as LuaError, FromLua, Lua, Result as LuaResult, Table as LuaTable, UserData, Value,
 };
@@ -57,6 +59,30 @@ fn parse_cubemap_layout(layout: &LuaTable) -> LuaResult<CubemapLayout> {
         read_axis("right")?,
     ])
     .map_err(simple_error_to_lua_error)
+}
+
+/// Аргументы функции `Cubemap.set_skybox`: кубическая карта и необязательные настройки
+///
+type SkyboxArgs = (Option<LuaCubemap>, Option<LuaTable>);
+
+/// Разобрать необязательную таблицу настроек скайбокса из Luau
+///
+/// Возвращает оттенок в линейном пространстве и интенсивность; отсутствующие поля
+/// остаются `None`, чтобы рендерер подставил значения по умолчанию.
+fn parse_skybox_options(options: Option<&LuaTable>) -> LuaResult<(Option<Vec3>, Option<f32>)> {
+    let Some(options) = options else {
+        return Ok((None, None));
+    };
+
+    let tint = options.get::<Option<LuaColor>>("tint")?.map(|tint_color| {
+        let linear = tint_color.into_linear();
+        Vec3::new(linear.red, linear.green, linear.blue)
+    });
+    let intensity = options
+        .get::<Option<f32>>("intensity")?
+        .map(|value| value.max(0.0));
+
+    Ok((tint, intensity))
 }
 
 #[derive(Clone, CopyGetters)]
@@ -157,9 +183,11 @@ impl LuaStaticMethods for LuaCubemap {
             let renderer = Arc::clone(&renderer);
             table.set(
                 "set_skybox",
-                lua.create_function(move |_, maybe_cubemap: Option<LuaCubemap>| {
+                lua.create_function(move |_, (maybe_cubemap, maybe_options): SkyboxArgs| {
                     if let Some(cubemap) = maybe_cubemap {
                         let cubemap_id = cubemap.get_id();
+                        let (tint, intensity) = parse_skybox_options(maybe_options.as_ref())?;
+
                         let has_cubemap = {
                             let state = state
                                 .read()
@@ -177,11 +205,11 @@ impl LuaStaticMethods for LuaCubemap {
                             )));
                         }
                         renderer
-                            .set_skybox_cubemap(Some(cubemap_id))
+                            .set_skybox_cubemap(Some(cubemap_id), tint, intensity)
                             .map_err(simple_error_to_lua_error)
                     } else {
                         renderer
-                            .set_skybox_cubemap(None)
+                            .set_skybox_cubemap(None, None, None)
                             .map_err(simple_error_to_lua_error)
                     }
                 })?,

@@ -24,7 +24,10 @@ local cubemap = cranberry.Cubemap.new({
 });
 
 -- Установить кубическую текстуру в качестве "неба"
-cranberry.Cubemap.set_skybox(cubemap)
+cranberry.Cubemap.set_skybox(cubemap, {
+  tint = cranberry.Color.new(194, 194, 255),
+  intensity = 0.5,
+})
 
 -- 1. Ресурсы и материалы
 
