@@ -70,13 +70,20 @@ float calc_shadow_2d(
   float max_bias,
   float min_bias
 ) {
+  // Перспективное деление и перевод из [-1, 1] в текстурные координаты [0, 1]
   vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
   proj_coords = proj_coords * 0.5 + 0.5;
-  if (proj_coords.z > 1.0) {
+
+  // Вне объёма карты теней (вне поля зрения или за ближней/дальней плоскостью)
+  // координаты некорректны — тени там не считаем, не полагаясь на цвет границы.
+  if (proj_coords.z < 0.0 || proj_coords.z > 1.0 ||
+      proj_coords.x < 0.0 || proj_coords.x > 1.0 ||
+      proj_coords.y < 0.0 || proj_coords.y > 1.0) {
     return 0.0;
   }
 
-  float bias = max(max_bias * (1.0 - dot(normal, to_light)), min_bias);
+  // Адаптивный bias от угла наклона поверхности к свету
+  float bias = max(max_bias * (1.0 - max(dot(normal, to_light), 0.0)), min_bias);
   float shadow = 0.0;
   vec2 texel_size = 1.0 / vec2(textureSize(map, 0));
   for (int x = -1; x <= 1; ++x) {

@@ -41,6 +41,16 @@ pub struct GpuLight {
 }
 
 impl GpuLight {
+    /// Является ли источник направленным
+    pub fn is_directional(&self) -> bool {
+        self.light_type == LIGHT_DIRECTIONAL
+    }
+
+    /// Является ли источник прожектором
+    pub fn is_spot(&self) -> bool {
+        self.light_type == LIGHT_SPOT
+    }
+
     /// Собрать до MAX_LIGHTS источников из сцены (вызывать после scene.update_world_matrices())
     pub fn collect_from_scene(scene: &Scene) -> Vec<Self> {
         let mut gpu_lights = Vec::new();

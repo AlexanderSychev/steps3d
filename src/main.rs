@@ -30,6 +30,8 @@ fn main() -> SimpleResult<()> {
 
     const WIDTH: u32 = 1024;
     const HEIGHT: u32 = 768;
+    // Размер стороны квадратных карт теней (направленного источника и прожектора)
+    const SHADOW_MAP_SIZE: u32 = 2048;
     let background_color: palette::LinSrgba<f32> =
         palette::Srgba::<u8>::new(77, 50, 140, 255).into_linear();
 
@@ -147,8 +149,8 @@ fn main() -> SimpleResult<()> {
             let shadow_frame_buffer = Arc::new(
                 opengl::FrameBuffer::try_new(
                     render_producer.clone(),
-                    2048,
-                    2048,
+                    SHADOW_MAP_SIZE,
+                    SHADOW_MAP_SIZE,
                     Some(opengl::FrameBufferConfig::shadows_preset()),
                 )
                 .await?,
@@ -157,8 +159,8 @@ fn main() -> SimpleResult<()> {
             let spot_shadow_frame_buffer = Arc::new(
                 opengl::FrameBuffer::try_new(
                     render_producer.clone(),
-                    2048,
-                    2048,
+                    SHADOW_MAP_SIZE,
+                    SHADOW_MAP_SIZE,
                     Some(opengl::FrameBufferConfig::shadows_preset()),
                 )
                 .await?,

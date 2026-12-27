@@ -1,6 +1,6 @@
 //! Данные кадра: состояние, которое проход получает на время отрисовки
 
-use super::super::utils::LOCAL_PLANE;
+use super::super::utils::{LOCAL_PLANE, light_up_direction, spot_light_space_matrix};
 use crate::graphics::{
     CubemapId, Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
 };
@@ -221,7 +221,7 @@ impl FramePacket {
             .iter()
             .enumerate()
             .find_map(|(idx, light)| {
-                if light.light_type != 0 {
+                if !light.is_directional() {
                     return None;
                 }
                 let dir = light.direction.normalize_or_zero();
@@ -231,9 +231,8 @@ impl FramePacket {
 
                 let focus = camera_world_pos + camera_forward * 6.0;
                 let light_pos = focus - dir * 25.0;
-                // Выбираем безопасный вектор up, если свет направлен почти вертикально.
-                let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
-                let light_view = glam::camera::lh::view::look_at_mat4(light_pos, focus, up);
+                let light_view =
+                    glam::camera::lh::view::look_at_mat4(light_pos, focus, light_up_direction(dir));
                 // Матрица glam::camera::lh::proj::orthographic выдаёт глубину в [0, 1],
                 // тогда как OpenGL-клиппинг ожидает [-1, 1]. Используем OpenGL-вариант,
                 // чтобы depth map и перевод координат в calc_shadow согласовывались.
@@ -245,31 +244,21 @@ impl FramePacket {
             })
             .map_or((None, Mat4::IDENTITY), |(idx, matrix)| (Some(idx), matrix));
 
-        let (spot_shadow_light_index, spot_light_space_matrix) = lights
+        // Тень строится только для первого прожектора кадра
+        let (spot_shadow_light_index, spot_matrix) = lights
             .iter()
             .enumerate()
             .find_map(|(idx, light)| {
-                if light.light_type != 2 || light.range <= 0.1 {
+                if !light.is_spot() {
                     return None;
                 }
-                let dir = light.direction.normalize_or_zero();
-                if dir.length_squared() <= f32::EPSILON {
-                    return None;
-                }
-
-                let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
-                let spot_view =
-                    glam::camera::lh::view::look_at_mat4(light.position, light.position + dir, up);
-
-                // В GpuLight хранится outer_cos = cos(outer_angle * 0.5).
-                // Восстанавливаем полный внешний угол конуса в радианах:
-                let outer_angle = (2.0 * light.outer_cos.clamp(-1.0, 1.0).acos())
-                    .clamp(0.05, std::f32::consts::PI - 0.05);
-
-                let spot_proj =
-                    glam::camera::lh::proj::opengl::perspective(outer_angle, 1.0, 0.1, light.range);
-
-                Some((i32::try_from(idx).ok()?, spot_proj * spot_view))
+                let matrix = spot_light_space_matrix(
+                    light.position,
+                    light.direction,
+                    light.range,
+                    light.outer_cos,
+                )?;
+                Some((i32::try_from(idx).ok()?, matrix))
             })
             .map_or((None, Mat4::IDENTITY), |(idx, matrix)| (Some(idx), matrix));
 
@@ -288,7 +277,7 @@ impl FramePacket {
             skybox_tint,
             skybox_intensity,
             spot_shadow_light_index,
-            spot_light_space_matrix,
+            spot_light_space_matrix: spot_matrix,
         })
     }
 }

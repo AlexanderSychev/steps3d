@@ -10,6 +10,11 @@ use glam::Mat4;
 use simple_error::{SimpleResult, simple_error};
 use std::sync::Arc;
 
+/// Отрисовать карту глубины для источника света в его буфер кадра.
+///
+/// Общая логика проходов теней: привязать FBO, очистить глубину и, если в кадре есть
+/// подходящий источник света, отрисовать всю непрозрачную геометрию с заданной матрицей.
+/// Если источника нет, карта остаётся очищенной в 1.0 — теней нет.
 fn render_depth_shadow_map(
     context: &mut PassContext,
     shadow_frame_buffer: &FrameBuffer,
@@ -140,11 +145,14 @@ impl RenderPass for DirectionalShadowPass {
 
 /// Проход отрисовки карты теней для прожектора
 pub struct SpotShadowPass {
+    /// Буфер кадра карты теней прожектора
     spot_shadow_frame_buffer: Arc<FrameBuffer>,
+    /// Шейдерная программа для отрисовки карты теней
     shadow_shader: Arc<ShaderProgram>,
 }
 
 impl SpotShadowPass {
+    /// Создаёт проход тени прожектора с заданными FBO и шейдером
     pub fn new(
         spot_shadow_frame_buffer: Arc<FrameBuffer>,
         shadow_shader: Arc<ShaderProgram>,
