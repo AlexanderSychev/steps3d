@@ -8,22 +8,24 @@ layout (location = 2) in vec3 in_normal;
 layout (location = 3) in vec3 in_tangent;
 layout (location = 4) in vec3 in_binormal;
 
-uniform mat4 model;                  // Модель
-uniform mat4 model_view_projection;  // Модель-Вид-Проекция
-uniform mat3 normal_matrix;          // Матрица нормали
-uniform bool use_clip_plane;         // Нужно ли использовать плоскость отсечения
-uniform vec4 clip_plane;             // Плоскость отсечения
-uniform vec3 camera_position;        // Позиция камеры в мировых координатах
-uniform sampler2D displacement_map;  // Карта высот (линейные данные)
-uniform bool has_displacement_map;   // Нужно ли использовать смещение
-uniform float displacement_scale;    // Максимальное смещение относительно средней высоты
-uniform mat4 light_space_matrix;     // Матрица источника света
+uniform mat4 model;                   // Модель
+uniform mat4 model_view_projection;   // Модель-Вид-Проекция
+uniform mat3 normal_matrix;           // Матрица нормали
+uniform bool use_clip_plane;          // Нужно ли использовать плоскость отсечения
+uniform vec4 clip_plane;              // Плоскость отсечения
+uniform vec3 camera_position;         // Позиция камеры в мировых координатах
+uniform sampler2D displacement_map;   // Карта высот (линейные данные)
+uniform bool has_displacement_map;    // Нужно ли использовать смещение
+uniform float displacement_scale;     // Максимальное смещение относительно средней высоты
+uniform mat4 light_space_matrix;      // Матрица протяженного источника света
+uniform mat4 spot_light_space_matrix; // Матрица прожектора
 
-out vec3 frag_world_pos;       // Мировая позиция вершины
-out vec2 frag_tex_coords;      // Текстурные координаты
-out mat3 frag_tbn;             // Матрица перехода из касательного пространства (TBN) в мировое
-out vec3 frag_view_dir;        // Направление на камеру
-out vec4 frag_light_space_pos; // Позиция фрагмента в пространстве цвета
+out vec3 frag_world_pos;            // Мировая позиция вершины
+out vec2 frag_tex_coords;           // Текстурные координаты
+out mat3 frag_tbn;                  // Матрица перехода из касательного пространства (TBN) в мировое
+out vec3 frag_view_dir;             // Направление на камеру
+out vec4 frag_light_space_pos;      // Позиция фрагмента в пространстве цвета для протяженного источника света
+out vec4 frag_spot_light_space_pos; // Позиция фрагмента в пространстве цвета для прожектора
 
 void main() {
   vec3 local_position = in_position;
@@ -44,6 +46,8 @@ void main() {
   frag_view_dir = normalize(camera_position - world_pos.xyz);
 
   frag_light_space_pos = light_space_matrix * world_pos;
+
+  frag_spot_light_space_pos = spot_light_space_matrix * world_pos;
 
   gl_ClipDistance[0] = use_clip_plane
     ? dot(clip_plane, world_pos)

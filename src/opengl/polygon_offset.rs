@@ -12,7 +12,7 @@ pub struct PolygonOffsetManager {
 }
 impl PolygonOffsetManager {
     /// Создаёт менеджер смещения полигонов, читая текущие параметры из OpenGL
-    pub (in crate::opengl) fn from_context() -> Self {
+    pub(in crate::opengl) fn from_context() -> Self {
         let mut factor: f32 = 0.0;
         let mut units: f32 = 0.0;
         unsafe {

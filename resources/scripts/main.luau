@@ -124,14 +124,17 @@ local dir_light = cranberry.Light.new({
 })
 dir_light:rotate(math.rad(-35.0), math.rad(-45.0), 0.0)
 
--- Точечный источник (синий)
-local point_light = cranberry.Light.new({
-	type = "point",
-	intensity = 4.0,
+-- Прожектор (синий)
+local spot_light = cranberry.Light.new({
+  type = "spot",
+  intensity = 4.0,
 	range = 8.0,
+  inner_angle = math.rad(30.0),
+  outer_angle = math.rad(60.0),
 	color = cranberry.Color.new(80, 180, 255),
 })
-point_light:set_position(-2.0, 1.0, 3.5)
+spot_light:set_position(-1.0, 1.0, 5)
+spot_light:rotate(math.rad(-90.0), 0.0, 0.0)
 
 ------------
 -- Камера --

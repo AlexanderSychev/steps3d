@@ -79,7 +79,10 @@ impl CapabilityManager {
     }
 
     /// Временно включить флаг состояния
-    pub fn enable_temporary<'guard>(&'guard mut self, capability: Capability) -> CabapilitySwitchGuard<'guard> {
+    pub fn enable_temporary<'guard>(
+        &'guard mut self,
+        capability: Capability,
+    ) -> CabapilitySwitchGuard<'guard> {
         self.set_capability_temporary(capability, true)
     }
 
@@ -107,7 +110,11 @@ impl CapabilityManager {
     }
 
     /// Временно переключает флаг состояния и возвращает guard для восстановления
-    pub fn set_capability_temporary<'guard>(&'guard mut self, capability: Capability, next: bool) -> CabapilitySwitchGuard<'guard> {
+    pub fn set_capability_temporary<'guard>(
+        &'guard mut self,
+        capability: Capability,
+        next: bool,
+    ) -> CabapilitySwitchGuard<'guard> {
         CabapilitySwitchGuard::new(self, capability, next)
     }
 }

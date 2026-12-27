@@ -105,6 +105,10 @@ pub struct FramePacket {
     pub(in crate::opengl::pipeline) light_space_matrix: Mat4,
     /// Индекс `DirectionalLight` в массиве `lights`, для которого строится карта теней
     pub(in crate::opengl::pipeline) shadow_light_index: Option<i32>,
+    /// Матрица перевода мировых координат в пространство прожектора
+    pub(in crate::opengl::pipeline) spot_light_space_matrix: Mat4,
+    /// Индекс `SpotLight` в массиве `lights`, для которого строится карта теней
+    pub(in crate::opengl::pipeline) spot_shadow_light_index: Option<i32>,
     /// Объекты сцены, не являющиеся зеркалами (основная геометрия)
     pub(in crate::opengl::pipeline) regular_items: Vec<RenderItemSnapshot>,
     /// Объекты-зеркала
@@ -241,6 +245,34 @@ impl FramePacket {
             })
             .map_or((None, Mat4::IDENTITY), |(idx, matrix)| (Some(idx), matrix));
 
+        let (spot_shadow_light_index, spot_light_space_matrix) = lights
+            .iter()
+            .enumerate()
+            .find_map(|(idx, light)| {
+                if light.light_type != 2 || light.range <= 0.1 {
+                    return None;
+                }
+                let dir = light.direction.normalize_or_zero();
+                if dir.length_squared() <= f32::EPSILON {
+                    return None;
+                }
+
+                let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+                let spot_view =
+                    glam::camera::lh::view::look_at_mat4(light.position, light.position + dir, up);
+
+                // В GpuLight хранится outer_cos = cos(outer_angle * 0.5).
+                // Восстанавливаем полный внешний угол конуса в радианах:
+                let outer_angle = (2.0 * light.outer_cos.clamp(-1.0, 1.0).acos())
+                    .clamp(0.05, std::f32::consts::PI - 0.05);
+
+                let spot_proj =
+                    glam::camera::lh::proj::opengl::perspective(outer_angle, 1.0, 0.1, light.range);
+
+                Some((i32::try_from(idx).ok()?, spot_proj * spot_view))
+            })
+            .map_or((None, Mat4::IDENTITY), |(idx, matrix)| (Some(idx), matrix));
+
         Ok(Self {
             view,
             projection,
@@ -255,6 +287,8 @@ impl FramePacket {
             skybox_cubemap_id,
             skybox_tint,
             skybox_intensity,
+            spot_shadow_light_index,
+            spot_light_space_matrix,
         })
     }
 }

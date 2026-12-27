@@ -154,14 +154,30 @@ fn main() -> SimpleResult<()> {
                 .await?,
             );
 
+            let spot_shadow_frame_buffer = Arc::new(
+                opengl::FrameBuffer::try_new(
+                    render_producer.clone(),
+                    2048,
+                    2048,
+                    Some(opengl::FrameBufferConfig::shadows_preset()),
+                )
+                .await?,
+            );
+
             let shadow_pass = opengl::DirectionalShadowPass::new(
                 Arc::clone(&shadow_frame_buffer),
+                Arc::clone(&shadow_shader_program),
+            );
+
+            let spot_shadow_pass = opengl::SpotShadowPass::new(
+                Arc::clone(&spot_shadow_frame_buffer),
                 Arc::clone(&shadow_shader_program),
             );
 
             let opaque_geometry_pass = opengl::OpaqueGeometryPass::new(
                 Arc::clone(&main_shader_program),
                 Arc::clone(&shadow_frame_buffer),
+                Arc::clone(&spot_shadow_frame_buffer),
             );
 
             let skybox_pass = opengl::SkyboxPass::try_new(
@@ -177,11 +193,13 @@ fn main() -> SimpleResult<()> {
                 main_shader_for_init,
                 mirror_shader_for_init,
                 Arc::clone(&shadow_frame_buffer),
+                Arc::clone(&spot_shadow_frame_buffer),
                 Arc::clone(&skybox_shader_program),
             )
             .await?;
 
             renderer.add_pass(Box::new(shadow_pass)).await?;
+            renderer.add_pass(Box::new(spot_shadow_pass)).await?;
             renderer.add_pass(Box::new(opaque_geometry_pass)).await?;
             renderer.add_pass(Box::new(skybox_pass)).await?;
             renderer.add_pass(Box::new(planar_reflection_pass)).await?;

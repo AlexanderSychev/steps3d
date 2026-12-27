@@ -19,6 +19,7 @@ use super::handles::HandlersRegistry;
 use super::handles::OpenGlContextId;
 use super::limits::Limits;
 use super::log::{DebugLogger, attach_log};
+use super::polygon_offset::PolygonOffsetManager;
 use super::provoking_vertex::ProvokingVertexManager;
 use super::queue::{RenderQueue, RenderQueueCommandProducer};
 use super::shader::ProgramManager;
@@ -26,7 +27,6 @@ use super::stencil_and_depth::{DepthStateManager, StencilStateManager};
 use super::texture::{PixelStorageManager, TextureManager};
 use super::version::OpenGlVersion;
 use super::viewport::ViewportManager;
-use super::polygon_offset::PolygonOffsetManager;
 
 /// Провайдер контекста "OpenGL"
 pub trait OpenGlContextProvider {

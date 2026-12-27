@@ -20,7 +20,8 @@ in vec3 frag_world_pos;
 in vec2 frag_tex_coords;
 in mat3 frag_tbn;
 in vec3 frag_view_dir;
-in vec4 frag_light_space_pos; // Позиция фрагмента в пространстве цвета
+in vec4 frag_light_space_pos;      // Позиция фрагмента в пространстве цвета для протяженного источника
+in vec4 frag_spot_light_space_pos; // Позиция фрагмента в пространстве цвета для прожектора
 
 uniform sampler2D diffuse_texture; // Базовый цвет (sRGB)
 uniform sampler2D normal_map;      // Карта нормалей (Linear)
@@ -52,36 +53,35 @@ uniform sampler2D shadow_map;
 uniform bool has_shadow_map;
 uniform int shadow_light_index;
 
+uniform sampler2D spot_shadow_map;
+uniform bool has_spot_shadow_map;
+uniform int spot_shadow_light_index;
+
 uniform int lights_count;
 uniform Light lights[MAX_LIGHTS];
 
 out vec4 out_color;
 
-float calc_shadow(vec4 light_space_pos, vec3 normal, vec3 to_light) {
-  if (!has_shadow_map) {
-    return 0.0;
-  }
-  // Перспективное деление и перевод из [-1, 1] в текстурные координаты [0, 1]
+float calc_shadow_2d(
+  sampler2D map,
+  vec4 light_space_pos,
+  vec3 normal,
+  vec3 to_light,
+  float max_bias,
+  float min_bias
+) {
   vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
   proj_coords = proj_coords * 0.5 + 0.5;
-
-  // Вне ортографического объёма света нет корректных координат карты теней.
-  // Не зажимаем их к краю текстуры: за пределами объёма считаем тени отсутствующими.
-  if (proj_coords.z < 0.0 || proj_coords.z > 1.0 ||
-      proj_coords.x < 0.0 || proj_coords.x > 1.0 ||
-      proj_coords.y < 0.0 || proj_coords.y > 1.0) {
+  if (proj_coords.z > 1.0) {
     return 0.0;
   }
 
-  // Адаптивный bias от угла наклона поверхности к свету
-  float bias = max(0.003 * (1.0 - max(dot(normal, to_light), 0.0)), 0.0005);
-
-  // Мягкие края тени (PCF 3x3)
+  float bias = max(max_bias * (1.0 - dot(normal, to_light)), min_bias);
   float shadow = 0.0;
-  vec2 texel_size = 1.0 / vec2(textureSize(shadow_map, 0));
+  vec2 texel_size = 1.0 / vec2(textureSize(map, 0));
   for (int x = -1; x <= 1; ++x) {
     for (int y = -1; y <= 1; ++y) {
-      float closest_depth = texture(shadow_map, proj_coords.xy + vec2(x, y) * texel_size).r;
+      float closest_depth = texture(map, proj_coords.xy + vec2(x, y) * texel_size).r;
       shadow += (proj_coords.z - bias > closest_depth) ? 1.0 : 0.0;
     }
   }
@@ -177,9 +177,13 @@ void main() {
       lights[i], normal, frag_world_pos, view_dir,
       diffuse_albedo, specular_tint, specular_color_mask, spec_mask, effective_shininess
     );
-    if (i == shadow_light_index) {
+    if (has_shadow_map && i == shadow_light_index) {
       vec3 to_dir_light = normalize(-lights[i].direction);
-      float shadow = calc_shadow(frag_light_space_pos, normal, to_dir_light);
+      float shadow = calc_shadow_2d(shadow_map, frag_light_space_pos, normal, to_dir_light, 0.003, 0.0005);
+      contribution *= (1.0 - shadow);
+    } else if (has_spot_shadow_map && i == spot_shadow_light_index) {
+      vec3 to_spot_light = normalize(lights[i].position - frag_world_pos);
+      float shadow = calc_shadow_2d(spot_shadow_map, frag_spot_light_space_pos, normal, to_spot_light, 0.0008, 0.0001);
       contribution *= (1.0 - shadow);
     }
     lit_color += contribution;

@@ -43,6 +43,9 @@ pub fn upload_mesh_batch_uniforms(
         TextureUnit::from_index(7).ok_or_else(|| simple_error!("Texture unit 7 is unavailable"))?;
     let shadow_unit =
         TextureUnit::from_index(9).ok_or_else(|| simple_error!("Texture unit 9 is unavailable"))?;
+    // 10й слот резервируем для кубической карты точечного источника света
+    let spot_shadow_unit = TextureUnit::from_index(11)
+        .ok_or_else(|| simple_error!("Texture unit 11 is unavailable"))?;
 
     shader_guard.set_uniform("ambient_color", &frame.ambient_color)?;
     GpuLight::upload_all(&frame.lights, shader_guard)?;
@@ -63,6 +66,16 @@ pub fn upload_mesh_batch_uniforms(
         "shadow_light_index",
         &frame.shadow_light_index.unwrap_or(-1),
     )?;
+    shader_guard.set_uniform("spot_light_space_matrix", &frame.spot_light_space_matrix)?;
+    shader_guard.set_uniform("spot_shadow_map", &spot_shadow_unit)?;
+    shader_guard.set_uniform(
+        "has_spot_shadow_map",
+        &frame.spot_shadow_light_index.is_some(),
+    )?;
+    shader_guard.set_uniform(
+        "spot_shadow_light_index",
+        &frame.spot_shadow_light_index.unwrap_or(-1),
+    )?;
 
     if let Some(plane) = clip_plane {
         shader_guard.set_uniform("clip_plane", &plane)?;
@@ -75,6 +88,7 @@ pub fn upload_mesh_batch_uniforms(
 pub fn draw_mesh_items(
     shader_guard: &mut ProgramBindGuard,
     shadow_frame_buffer: &FrameBuffer,
+    spot_shadow_frame_buffer: &FrameBuffer,
     cache: &OpenGlSceneCacheReadGuard,
     items: &[RenderItemSnapshot],
     view_projection: Mat4,
@@ -99,6 +113,9 @@ pub fn draw_mesh_items(
         TextureUnit::from_index(8).ok_or_else(|| simple_error!("Texture unit 8 is unavailable"))?;
     let shadow_unit =
         TextureUnit::from_index(9).ok_or_else(|| simple_error!("Texture unit 9 is unavailable"))?;
+    // 10й слот резервируем для кубической карты точечного источника света
+    let spot_shadow_unit = TextureUnit::from_index(11)
+        .ok_or_else(|| simple_error!("Texture unit 11 is unavailable"))?;
 
     for item in items {
         let Some(gl_mesh) = cache.get_mesh(item.mesh_id) else {
@@ -158,12 +175,14 @@ pub fn draw_mesh_items(
             specular_color_tex.bind(bound_emissive.get_context_mut(), specular_color_unit)?;
         let mut bound_shadow = shadow_frame_buffer
             .bind_texture(bound_specular_color.get_context_mut(), shadow_unit)?;
+        let mut bound_spot_shadow = spot_shadow_frame_buffer
+            .bind_texture(bound_shadow.get_context_mut(), spot_shadow_unit)?;
 
         if let Some(cubemap) = cubemap {
-            let bound_cubemap = cubemap.bind(bound_shadow.get_context_mut(), cubemap_unit)?;
+            let bound_cubemap = cubemap.bind(bound_spot_shadow.get_context_mut(), cubemap_unit)?;
             gl_mesh.draw(bound_cubemap.get_context(), None)?;
         } else {
-            gl_mesh.draw(bound_shadow.get_context(), None)?;
+            gl_mesh.draw(bound_spot_shadow.get_context(), None)?;
         }
     }
 
@@ -214,6 +233,7 @@ pub fn draw_mesh_batch(
     ctx: &mut PassContext,
     shader_id: ShaderProgramId,
     shadow_frame_buffer: &FrameBuffer,
+    spot_shadow_frame_buffer: &FrameBuffer,
     items: &[RenderItemSnapshot],
     view_projection: Mat4,
     clip_plane: Option<Vec4>,
@@ -238,6 +258,7 @@ pub fn draw_mesh_batch(
     let draw_result = draw_mesh_items(
         &mut shader_guard,
         shadow_frame_buffer,
+        spot_shadow_frame_buffer,
         ctx.cache,
         items,
         view_projection,

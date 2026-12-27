@@ -33,8 +33,10 @@ pub struct PlanarReflectionPass {
     main_shader: Arc<ShaderProgram>,
     /// Идентификатор зеркальной шейдерной программы
     mirror_shader: Arc<ShaderProgram>,
-    /// Буфер кадра карты теней, используемый для отсечения отражённой геометрии
+    /// Буфер кадра карты теней для удаленного источника
     shadow_frame_buffer: Arc<FrameBuffer>,
+    /// Буфер кадра карты теней для прожекторов
+    spot_shadow_frame_buffer: Arc<FrameBuffer>,
     /// Шейдерная программа для отрисовки скайбокса
     skybox_shader: Arc<ShaderProgram>,
     /// Полигональная сетка скайбокса
@@ -49,6 +51,7 @@ impl PlanarReflectionPass {
         main_shader: Arc<ShaderProgram>,
         mirror_shader: Arc<ShaderProgram>,
         shadow_frame_buffer: Arc<FrameBuffer>,
+        spot_shadow_frame_buffer: Arc<FrameBuffer>,
         skybox_shader: Arc<ShaderProgram>,
     ) -> SimpleResult<Self> {
         let mirror_frame_buffer =
@@ -61,6 +64,7 @@ impl PlanarReflectionPass {
             main_shader,
             mirror_shader,
             shadow_frame_buffer,
+            spot_shadow_frame_buffer,
             skybox_shader,
             skybox_cube_mesh,
         })
@@ -182,6 +186,7 @@ impl PlanarReflectionPass {
                     draw_mesh_items(
                         &mut shader_guard,
                         &self.shadow_frame_buffer,
+                        &self.spot_shadow_frame_buffer,
                         context.cache,
                         &context.frame.regular_items,
                         reflection_view_projection,

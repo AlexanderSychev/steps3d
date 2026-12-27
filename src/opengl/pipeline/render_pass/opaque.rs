@@ -9,15 +9,22 @@ use std::sync::Arc;
 pub struct OpaqueGeometryPass {
     /// Шейдерная программа для отрисовки непрозрачной геометрии
     main_shader: Arc<ShaderProgram>,
-    /// Буфер кадра карты теней, используемый для отсечения отражённой геометрии
+    /// Буфер кадра карты теней для удаленных источников
     shadow_frame_buffer: Arc<FrameBuffer>,
+    /// Буфер кадра карты теней для прожекторов
+    spot_shadow_frame_buffer: Arc<FrameBuffer>,
 }
 impl OpaqueGeometryPass {
     /// Создаёт проход с заданной шейдерной программой
-    pub fn new(main_shader: Arc<ShaderProgram>, shadow_frame_buffer: Arc<FrameBuffer>) -> Self {
+    pub fn new(
+        main_shader: Arc<ShaderProgram>,
+        shadow_frame_buffer: Arc<FrameBuffer>,
+        spot_shadow_frame_buffer: Arc<FrameBuffer>,
+    ) -> Self {
         Self {
             main_shader,
             shadow_frame_buffer,
+            spot_shadow_frame_buffer,
         }
     }
 }
@@ -35,6 +42,7 @@ impl RenderPass for OpaqueGeometryPass {
             context,
             self.main_shader.get_id(),
             &self.shadow_frame_buffer,
+            &self.spot_shadow_frame_buffer,
             &context.frame.regular_items,
             context.frame.view_projection,
             None,

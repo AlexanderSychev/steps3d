@@ -13,6 +13,7 @@ mod handles;
 mod limits;
 mod log;
 mod pipeline;
+mod polygon_offset;
 mod primitive_mode;
 mod provoking_vertex;
 mod queue;
@@ -23,7 +24,6 @@ mod texture;
 mod typings;
 mod version;
 mod viewport;
-mod polygon_offset;
 
 pub use blend::*;
 pub use buffer_object::*;
