@@ -26,6 +26,7 @@ use super::stencil_and_depth::{DepthStateManager, StencilStateManager};
 use super::texture::{PixelStorageManager, TextureManager};
 use super::version::OpenGlVersion;
 use super::viewport::ViewportManager;
+use super::polygon_offset::PolygonOffsetManager;
 
 /// Провайдер контекста "OpenGL"
 pub trait OpenGlContextProvider {
@@ -106,6 +107,8 @@ pub struct OpenGlContext<'native> {
     texture_manager: TextureManager,
     #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
     pixel_storage_manager: PixelStorageManager,
+    #[getset(get = "pub with_prefix", get_mut = "pub with_prefix")]
+    polygon_offset_manager: PolygonOffsetManager,
 }
 impl<'native> OpenGlContext<'native> {
     /// Создать новый контекст OpenGL
@@ -210,6 +213,10 @@ impl<'native> OpenGlContext<'native> {
         let pixel_storage_manager = PixelStorageManager::try_from_current_context()?;
         debug!("Pixel storage manager initialized.");
 
+        debug!("Init polygon offset manager...");
+        let polygon_offset_manager = PolygonOffsetManager::from_context();
+        debug!("Polygon offset manager initialized.");
+
         Ok(OpenGlContext {
             id,
             render_queue,
@@ -233,6 +240,7 @@ impl<'native> OpenGlContext<'native> {
             clip_distance_manager,
             texture_manager,
             pixel_storage_manager,
+            polygon_offset_manager,
             debug_logger: None,
         })
     }

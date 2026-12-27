@@ -78,6 +78,11 @@ impl CapabilityManager {
         self.set_capability(cap, true);
     }
 
+    /// Временно включить флаг состояния
+    pub fn enable_temporary<'guard>(&'guard mut self, capability: Capability) -> CabapilitySwitchGuard<'guard> {
+        self.set_capability_temporary(capability, true)
+    }
+
     /// Выключить флаг состояния
     pub fn disable(&mut self, cap: Capability) {
         self.set_capability(cap, false);
@@ -99,5 +104,48 @@ impl CapabilityManager {
         } else {
             unsafe { Disable(cap as u32) }
         }
+    }
+
+    /// Временно переключает флаг состояния и возвращает guard для восстановления
+    pub fn set_capability_temporary<'guard>(&'guard mut self, capability: Capability, next: bool) -> CabapilitySwitchGuard<'guard> {
+        CabapilitySwitchGuard::new(self, capability, next)
+    }
+}
+
+/// RAII-структура, которая включает возможность при создании и
+/// восстанавливает предыдущее состояние при уничтожении
+pub struct CabapilitySwitchGuard<'guard> {
+    /// Ссылка на менеджер состояний
+    manager: &'guard mut CapabilityManager,
+    /// Возможность, которой управляет guard
+    capability: Capability,
+    /// Предыдущее состояние возможности
+    previous: bool,
+}
+impl<'guard> CabapilitySwitchGuard<'guard> {
+    /// Создаёт guard, переключающий возможность в состояние `next`
+    fn new(manager: &'guard mut CapabilityManager, capability: Capability, next: bool) -> Self {
+        let previous = manager.is_capability_enabled(capability);
+        manager.set_capability(capability, next);
+        Self {
+            manager,
+            capability,
+            previous,
+        }
+    }
+
+    /// Получить неизменяемую ссылку на менеджер состояний
+    pub fn get_manager(&self) -> &CapabilityManager {
+        self.manager
+    }
+
+    /// Получить изменяемую ссылку на менеджер состояний
+    pub fn get_manager_mut(&mut self) -> &mut CapabilityManager {
+        self.manager
+    }
+}
+impl Drop for CabapilitySwitchGuard<'_> {
+    fn drop(&mut self) {
+        self.manager.set_capability(self.capability, self.previous);
     }
 }

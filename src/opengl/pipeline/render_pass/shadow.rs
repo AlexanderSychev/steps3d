@@ -65,12 +65,18 @@ impl RenderPass for DirectionalShadowPass {
             .get_context()
             .get_capability_manager()
             .is_capability_enabled(Capability::PolygonOffsetFill);
-        let mut previous_polygon_offset = [0.0_f32; 2];
-        unsafe {
-            gl::GetFloatv(gl::POLYGON_OFFSET_FACTOR, &mut previous_polygon_offset[0]);
-            gl::GetFloatv(gl::POLYGON_OFFSET_UNITS, &mut previous_polygon_offset[1]);
-            gl::PolygonOffset(1.1, 4.0);
-        }
+        let previous_polygon_offset_factor = shader_guard
+            .get_context()
+            .get_polygon_offset_manager()
+            .get_factor();
+        let previous_polygon_offset_units = shader_guard
+            .get_context()
+            .get_polygon_offset_manager()
+            .get_units();
+        shader_guard
+            .get_context_mut()
+            .get_polygon_offset_manager_mut()
+            .set_values(1.1, 4.0);
         shader_guard
             .get_context_mut()
             .get_capability_manager_mut()
@@ -103,9 +109,10 @@ impl RenderPass for DirectionalShadowPass {
         })();
 
         // Восстанавливаем глобальное состояние OpenGL, даже если отрисовка вернула ошибку.
-        unsafe {
-            gl::PolygonOffset(previous_polygon_offset[0], previous_polygon_offset[1]);
-        }
+        shader_guard
+            .get_context_mut()
+            .get_polygon_offset_manager_mut()
+            .set_values(previous_polygon_offset_factor, previous_polygon_offset_units);
         shader_guard
             .get_context_mut()
             .get_capability_manager_mut()
