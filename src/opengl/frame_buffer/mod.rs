@@ -1,9 +1,11 @@
 //! Работа с буферами кадра OpenGL
 
+mod cubemap_buffer;
 mod frame_buffer;
 mod read_draw;
 mod render_buffer;
 
+pub use cubemap_buffer::*;
 pub use frame_buffer::*;
 pub use read_draw::*;
 pub use render_buffer::*;

@@ -31,7 +31,7 @@ pub enum FrameBufferTarget {
 }
 impl FrameBufferTarget {
     /// Получить имя параметра для получения текущей привязки
-    fn to_binding_param(&self) -> u32 {
+    pub fn to_binding_param(&self) -> u32 {
         match self {
             FrameBufferTarget::DrawFramebuffer => gl::DRAW_FRAMEBUFFER_BINDING,
             FrameBufferTarget::ReadFramebuffer => gl::READ_FRAMEBUFFER_BINDING,
