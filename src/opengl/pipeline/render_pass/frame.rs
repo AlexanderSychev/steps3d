@@ -119,6 +119,14 @@ pub struct FramePacket {
     pub(in crate::opengl::pipeline) skybox_tint: Option<Vec3>,
     /// Интенсивность скайбокса
     pub(in crate::opengl::pipeline) skybox_intensity: Option<f32>,
+    /// Индекс точечного источника света
+    pub(in crate::opengl::pipeline) point_shadow_light_index: Option<i32>,
+    /// Позиция точеченого истоника света
+    pub(in crate::opengl::pipeline) point_shadow_pos: Vec3,
+    /// Дальняя плоскость теней точечного источника света
+    pub(in crate::opengl::pipeline) point_shadow_far_plane: f32,
+    /// Матрицы вида для шести граней карты теней точечного источника света
+    pub(in crate::opengl::pipeline) point_shadow_matrices: [Mat4; 6],
 }
 impl FramePacket {
     /// Собрать снимок кадра: матрицы камеры, освещение и объекты сцены.
@@ -262,6 +270,37 @@ impl FramePacket {
             })
             .map_or((None, Mat4::IDENTITY), |(idx, matrix)| (Some(idx), matrix));
 
+        let (
+            point_shadow_light_index,
+            point_shadow_pos,
+            point_shadow_far_plane,
+            point_shadow_matrices,
+        ) = lights
+            .iter()
+            .enumerate()
+            .find_map(|(idx, light)| {
+                if light.light_type != 1 || light.range <= 0.1 {
+                    return None;
+                }
+                let proj = glam::camera::lh::proj::opengl::perspective(
+                    std::f32::consts::FRAC_PI_2,
+                    1.0,
+                    0.1,
+                    light.range,
+                );
+                let p = light.position;
+                let matrices = [
+                    proj * glam::camera::lh::view::look_at_mat4(p, p + Vec3::X, -Vec3::Y), // +X
+                    proj * glam::camera::lh::view::look_at_mat4(p, p - Vec3::X, -Vec3::Y), // -X
+                    proj * glam::camera::lh::view::look_at_mat4(p, p + Vec3::Y, Vec3::Z),  // +Y
+                    proj * glam::camera::lh::view::look_at_mat4(p, p - Vec3::Y, -Vec3::Z), // -Y
+                    proj * glam::camera::lh::view::look_at_mat4(p, p + Vec3::Z, -Vec3::Y), // +Z
+                    proj * glam::camera::lh::view::look_at_mat4(p, p - Vec3::Z, -Vec3::Y), // -Z
+                ];
+                Some((i32::try_from(idx).ok(), p, light.range, matrices))
+            })
+            .unwrap_or((None, Vec3::ZERO, 1.0, [Mat4::IDENTITY; 6]));
+
         Ok(Self {
             view,
             projection,
@@ -278,6 +317,10 @@ impl FramePacket {
             skybox_intensity,
             spot_shadow_light_index,
             spot_light_space_matrix: spot_matrix,
+            point_shadow_light_index,
+            point_shadow_pos,
+            point_shadow_far_plane,
+            point_shadow_matrices,
         })
     }
 }

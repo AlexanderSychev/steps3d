@@ -120,6 +120,28 @@ fn main() -> SimpleResult<()> {
         )?)
     };
 
+    let point_light_shader_program = {
+        let vertex = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::VertexShader,
+            "./resources/shaders/point-light/vertex.glsl",
+        )?;
+        let geometry = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::GeometryShader,
+            "./resources/shaders/point-light/geometry.glsl",
+        )?;
+        let fragment = opengl::Shader::try_new_from_file_in_context(
+            &mut context,
+            opengl::ShaderType::FragmentShader,
+            "./resources/shaders/point-light/fragment.glsl",
+        )?;
+        Arc::new(opengl::ShaderProgram::try_new_in_context(
+            &mut context,
+            &[vertex, geometry, fragment],
+        )?)
+    };
+
     context.consume_commands()?;
 
     // 1. Создаём канал синхронизации кадров (хранит последнее dt в секундах)
@@ -166,6 +188,11 @@ fn main() -> SimpleResult<()> {
                 .await?,
             );
 
+            let point_shadow_buffer = Arc::new(
+                opengl::CubemapDepthBuffer::try_new(render_producer.clone(), SHADOW_MAP_SIZE)
+                    .await?,
+            );
+
             let shadow_pass = opengl::DirectionalShadowPass::new(
                 Arc::clone(&shadow_frame_buffer),
                 Arc::clone(&shadow_shader_program),
@@ -176,10 +203,16 @@ fn main() -> SimpleResult<()> {
                 Arc::clone(&shadow_shader_program),
             );
 
+            let point_light_shadow_pass = opengl::PointShadowPass::new(
+                Arc::clone(&point_shadow_buffer),
+                Arc::clone(&point_light_shader_program),
+            );
+
             let opaque_geometry_pass = opengl::OpaqueGeometryPass::new(
                 Arc::clone(&main_shader_program),
                 Arc::clone(&shadow_frame_buffer),
                 Arc::clone(&spot_shadow_frame_buffer),
+                Arc::clone(&point_shadow_buffer),
             );
 
             let skybox_pass = opengl::SkyboxPass::try_new(
@@ -196,12 +229,14 @@ fn main() -> SimpleResult<()> {
                 mirror_shader_for_init,
                 Arc::clone(&shadow_frame_buffer),
                 Arc::clone(&spot_shadow_frame_buffer),
+                Arc::clone(&point_shadow_buffer),
                 Arc::clone(&skybox_shader_program),
             )
             .await?;
 
             renderer.add_pass(Box::new(shadow_pass)).await?;
             renderer.add_pass(Box::new(spot_shadow_pass)).await?;
+            renderer.add_pass(Box::new(point_light_shadow_pass)).await?;
             renderer.add_pass(Box::new(opaque_geometry_pass)).await?;
             renderer.add_pass(Box::new(skybox_pass)).await?;
             renderer.add_pass(Box::new(planar_reflection_pass)).await?;

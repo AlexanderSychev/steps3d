@@ -57,6 +57,41 @@ uniform sampler2D spot_shadow_map;
 uniform bool has_spot_shadow_map;
 uniform int spot_shadow_light_index;
 
+uniform samplerCube point_shadow_map;
+uniform bool has_point_shadow_map;
+uniform int point_shadow_light_index;
+uniform float point_shadow_far_plane;
+
+const vec3 POINT_SAMPLE_OFFSETS[20] = vec3[](
+  vec3( 1,  1,  1), vec3( 1, -1,  1), vec3(-1, -1,  1), vec3(-1,  1,  1),
+  vec3( 1,  1, -1), vec3( 1, -1, -1), vec3(-1, -1, -1), vec3(-1,  1, -1),
+  vec3( 1,  1,  0), vec3( 1, -1,  0), vec3(-1, -1,  0), vec3(-1,  1,  0),
+  vec3( 1,  0,  1), vec3(-1,  0,  1), vec3( 1,  0, -1), vec3(-1,  0, -1),
+  vec3( 0,  1,  1), vec3( 0, -1,  1), vec3( 0, -1, -1), vec3( 0,  1, -1)
+);
+
+float calc_point_shadow(vec3 world_pos, vec3 light_pos, vec3 normal, float far_plane) {
+  vec3 frag_to_light = world_pos - light_pos;
+  float current_depth = length(frag_to_light);
+  if (current_depth >= far_plane) {
+    return 0.0;
+  }
+
+  vec3 to_light = -frag_to_light / max(current_depth, 0.0001);
+  float bias = max(0.05 * (1.0 - dot(normal, to_light)), 0.005);
+  float disk_radius = (1.0 + (current_depth / far_plane)) / 60.0;
+
+  float shadow = 0.0;
+  for (int i = 0; i < 20; ++i) {
+    float closest_depth = texture(
+      point_shadow_map,
+      frag_to_light + POINT_SAMPLE_OFFSETS[i] * disk_radius
+    ).r * far_plane;
+    shadow += (current_depth - bias > closest_depth) ? 1.0 : 0.0;
+  }
+  return shadow / 20.0;
+}
+
 uniform int lights_count;
 uniform Light lights[MAX_LIGHTS];
 
@@ -191,6 +226,9 @@ void main() {
     } else if (has_spot_shadow_map && i == spot_shadow_light_index) {
       vec3 to_spot_light = normalize(lights[i].position - frag_world_pos);
       float shadow = calc_shadow_2d(spot_shadow_map, frag_spot_light_space_pos, normal, to_spot_light, 0.0008, 0.0001);
+      contribution *= (1.0 - shadow);
+    } else if (has_point_shadow_map && i == point_shadow_light_index) {
+      float shadow = calc_point_shadow(frag_world_pos, lights[i].position, normal, point_shadow_far_plane);
       contribution *= (1.0 - shadow);
     }
     lit_color += contribution;

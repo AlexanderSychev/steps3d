@@ -2,7 +2,7 @@
 
 use super::base::{PassContext, PassStage, RenderPass};
 use crate::opengl::capability::Capability;
-use crate::opengl::frame_buffer::{FrameBuffer, FrameBufferType};
+use crate::opengl::frame_buffer::{CubemapDepthBuffer, FrameBuffer, FrameBufferType};
 use crate::opengl::handles::ShaderProgramId;
 use crate::opengl::shader::{ProgramBindGuard, ShaderProgram};
 use crate::opengl::texture::TextureUnit;
@@ -181,5 +181,127 @@ impl RenderPass for SpotShadowPass {
             context.frame.spot_light_space_matrix,
             context.frame.spot_shadow_light_index.is_some(),
         )
+    }
+}
+
+/// Проход отрисовки кубической карты теней для точечного источника света
+pub struct PointShadowPass {
+    point_shadow_buffer: Arc<CubemapDepthBuffer>,
+    point_shadow_shader: Arc<ShaderProgram>,
+}
+
+impl PointShadowPass {
+    pub fn new(
+        point_shadow_buffer: Arc<CubemapDepthBuffer>,
+        point_shadow_shader: Arc<ShaderProgram>,
+    ) -> Self {
+        Self {
+            point_shadow_buffer,
+            point_shadow_shader,
+        }
+    }
+}
+
+impl RenderPass for PointShadowPass {
+    fn name(&self) -> &'static str {
+        "PointShadowPass"
+    }
+
+    fn stage(&self) -> PassStage {
+        PassStage::PrePass
+    }
+
+    fn execute(&mut self, context: &mut PassContext) -> SimpleResult<()> {
+        let size = self.point_shadow_buffer.get_size();
+        self.point_shadow_buffer
+            .bind_without_restore(context.opengl)?;
+        context
+            .opengl
+            .get_viewport_manager_mut()
+            .resize(size, size)?;
+
+        context
+            .opengl
+            .get_frame_buffer_cleaner()
+            .clean(context.opengl, Some(&[FrameBufferType::DepthBuffer]))?;
+
+        if context.frame.point_shadow_light_index.is_none() {
+            return Ok(());
+        }
+
+        let displacement_unit = TextureUnit::from_index(0)
+            .ok_or_else(|| simple_error!("Texture unit 0 is unavailable"))?;
+
+        let mut shader_guard =
+            ProgramBindGuard::try_new(context.opengl, self.point_shadow_shader.get_id())?;
+        shader_guard
+            .set_uniform_data_set("shadow_matrices", &context.frame.point_shadow_matrices)?;
+        shader_guard.set_uniform("light_pos", &context.frame.point_shadow_pos)?;
+        shader_guard.set_uniform("far_plane", &context.frame.point_shadow_far_plane)?;
+        shader_guard.set_uniform("displacement_map", &displacement_unit)?;
+
+        let previous_polygon_offset_enabled = shader_guard
+            .get_context()
+            .get_capability_manager()
+            .is_capability_enabled(Capability::PolygonOffsetFill);
+        let previous_polygon_offset_factor = shader_guard
+            .get_context()
+            .get_polygon_offset_manager()
+            .get_factor();
+        let previous_polygon_offset_units = shader_guard
+            .get_context()
+            .get_polygon_offset_manager()
+            .get_units();
+        shader_guard
+            .get_context_mut()
+            .get_polygon_offset_manager_mut()
+            .set_values(1.1, 1.0);
+        shader_guard
+            .get_context_mut()
+            .get_capability_manager_mut()
+            .enable(Capability::PolygonOffsetFill);
+
+        let draw_result = (|| -> SimpleResult<()> {
+            for item in context
+                .frame
+                .regular_items
+                .iter()
+                .chain(context.frame.mirror_items.iter())
+            {
+                let Some(gl_mesh) = context.cache.get_mesh(item.mesh_id) else {
+                    continue;
+                };
+
+                shader_guard.set_uniform("model", &item.model)?;
+                shader_guard
+                    .set_uniform("has_displacement_map", &item.displacement_map_id.is_some())?;
+                shader_guard.set_uniform("displacement_scale", &item.displacement_scale)?;
+
+                let disp_tex = context
+                    .cache
+                    .get_texture_or_fallback(item.displacement_map_id);
+                let bound_disp =
+                    disp_tex.bind(shader_guard.get_context_mut(), displacement_unit)?;
+                gl_mesh.draw(bound_disp.get_context(), None)?;
+            }
+            Ok(())
+        })();
+
+        shader_guard
+            .get_context_mut()
+            .get_polygon_offset_manager_mut()
+            .set_values(
+                previous_polygon_offset_factor,
+                previous_polygon_offset_units,
+            );
+        shader_guard
+            .get_context_mut()
+            .get_capability_manager_mut()
+            .set_capability(
+                Capability::PolygonOffsetFill,
+                previous_polygon_offset_enabled,
+            );
+
+        draw_result
     }
 }
