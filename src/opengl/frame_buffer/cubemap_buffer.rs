@@ -2,23 +2,26 @@
 
 //! Кубический буфер глубины для карт теней точечных источников света (PointLight)
 
+use super::super::binding::{Bindable, CommonBindingGuard};
+use super::frame_buffer::FrameBufferTarget;
+use super::read_draw::{DrawBufferMode, ReadBufferMode};
 use crate::opengl::context::OpenGlContext;
-use crate::opengl::handles::{FrameBufferId, OpenGlContextId};
+use crate::opengl::handles::{FrameBufferDescriptor, FrameBufferId};
 use crate::opengl::queue::RenderQueueCommandProducer;
-use crate::opengl::texture::{MipmappedTextureTarget, TextureBindingGuard, TextureUnit};
+use crate::opengl::texture::{
+    BaseTextureMinFilter, MipmappedTextureParametersWizard, MipmappedTextureTarget,
+    MipmappedTextureWrap, MipmappedTextureWrapMode, TextureBindingGuard, TextureMagFilter,
+    TextureUnit, TextureWrapAxis,
+};
 use crate::utils::Rollbacker;
 use simple_error::{SimpleResult, bail, simple_error};
 use std::num::NonZeroU32;
-use super::frame_buffer::FrameBufferTarget;
-use super::super::binding::{Bindable, CommonBindingGuard};
 
 /// Буфер кадра с кубической текстурой глубины (6 граней) для теней во все стороны
 #[derive(Debug)]
 pub struct CubemapDepthBuffer {
     /// Идентификатор
     id: FrameBufferId,
-    frame_buffer_opengl_id: NonZeroU32,
-    depth_cubemap_opengl_id: NonZeroU32,
     /// Размер текстуры
     size: u32,
     /// Отправитель команд OpenGL
@@ -70,8 +73,11 @@ impl Bindable for CubemapDepthBuffer {
     }
 }
 impl CubemapDepthBuffer {
-    fn init(context: &mut OpenGlContext, size: u32) -> SimpleResult<(FrameBufferId, NonZeroU32, NonZeroU32)> {
+    fn init(context: &mut OpenGlContext, size: u32) -> SimpleResult<FrameBufferId> {
         context.ensure_current()?;
+
+        let frame_buffer_target = FrameBufferTarget::DrawFramebuffer;
+        let texture_target = MipmappedTextureTarget::TextureCubeMap;
 
         if size == 0 {
             bail!("CubemapDepthBuffer size must be greater than 0");
@@ -90,19 +96,27 @@ impl CubemapDepthBuffer {
 
         let mut rollbacker = Rollbacker::new();
 
-        // 1. Создаём кубическую текстуру глубины
-        let mut tex_raw = 0;
+        // Создаём кубическую текстуру глубины
+        let mut texture_id = 0;
         unsafe {
-            gl::GenTextures(1, &mut tex_raw);
+            gl::GenTextures(1, &mut texture_id);
         }
-        let tex_id = NonZeroU32::new(tex_raw)
+        let texture_id = NonZeroU32::new(texture_id)
             .ok_or_else(|| simple_error!("Failed to create depth cubemap texture"))?;
         rollbacker.add_step(move || unsafe {
-            gl::DeleteTextures(1, &tex_id.get());
+            gl::DeleteTextures(1, &texture_id.get());
         });
 
+        // Делаем текстуру текущей (на время выполнения метода)
+        let mut texture_binding_guard = TextureBindingGuard::try_new(
+            context,
+            texture_target.into(),
+            texture_id,
+            TextureUnit::ZERO_UNIT,
+        )?;
+
+        // Задаем грани текстуры
         unsafe {
-            gl::BindTexture(gl::TEXTURE_CUBE_MAP, tex_id.get());
             for face in 0..6u32 {
                 gl::TexImage2D(
                     gl::TEXTURE_CUBE_MAP_POSITIVE_X + face,
@@ -116,50 +130,111 @@ impl CubemapDepthBuffer {
                     std::ptr::null(),
                 );
             }
-            gl::TexParameteri(gl::TEXTURE_CUBE_MAP, gl::TEXTURE_MAG_FILTER, gl::NEAREST as i32);
-            gl::TexParameteri(gl::TEXTURE_CUBE_MAP, gl::TEXTURE_MIN_FILTER, gl::NEAREST as i32);
-            gl::TexParameteri(gl::TEXTURE_CUBE_MAP, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as i32);
-            gl::TexParameteri(gl::TEXTURE_CUBE_MAP, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as i32);
-            gl::TexParameteri(gl::TEXTURE_CUBE_MAP, gl::TEXTURE_WRAP_R, gl::CLAMP_TO_EDGE as i32);
-            gl::BindTexture(gl::TEXTURE_CUBE_MAP, 0);
         }
+
+        // Настраиваем текстуру
+        let wizard = MipmappedTextureParametersWizard::new(
+            texture_binding_guard.get_context(),
+            texture_target,
+        );
+        wizard.apply(BaseTextureMinFilter::Nearest)?;
+        wizard.apply(TextureMagFilter::Nearest)?;
+        wizard.apply(MipmappedTextureWrap::new(
+            TextureWrapAxis::S,
+            MipmappedTextureWrapMode::ClampToEdge,
+        ))?;
+        wizard.apply(MipmappedTextureWrap::new(
+            TextureWrapAxis::T,
+            MipmappedTextureWrapMode::ClampToEdge,
+        ))?;
+        wizard.apply(MipmappedTextureWrap::new(
+            TextureWrapAxis::T,
+            MipmappedTextureWrapMode::ClampToEdge,
+        ))?;
 
         // 2. Создаём FBO и прикрепляем все 6 граней сразу для рендера через Geometry Shader
-        let mut fbo_raw = 0;
+        let mut frame_buffer_id = 0;
         unsafe {
-            gl::GenFramebuffers(1, &mut fbo_raw);
+            gl::GenFramebuffers(1, &mut frame_buffer_id);
         }
-        let fbo_id = NonZeroU32::new(fbo_raw)
+        let frame_buffer_id = NonZeroU32::new(frame_buffer_id)
             .ok_or_else(|| simple_error!("Failed to create framebuffer for depth cubemap"))?;
         rollbacker.add_step(move || unsafe {
-            gl::DeleteFramebuffers(1, &fbo_id.get());
+            gl::DeleteFramebuffers(1, &frame_buffer_id.get());
         });
 
-        let mut prev_fbo = 0;
+        // Делаем буфер текущим
+        let mut buffer_bind_guard = CommonBindingGuard::<Self>::try_new(
+            texture_binding_guard.get_context_mut(),
+            frame_buffer_id.get(),
+            Some(frame_buffer_target),
+        )?;
+
+        // Назначаем текстуру буферу
         unsafe {
-            gl::GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &mut prev_fbo);
-            gl::BindFramebuffer(gl::DRAW_FRAMEBUFFER, fbo_id.get());
             gl::FramebufferTexture(
                 gl::DRAW_FRAMEBUFFER,
                 gl::DEPTH_ATTACHMENT,
-                tex_id.get(),
+                texture_id.get(),
                 0,
             );
-            gl::DrawBuffer(gl::NONE);
-            gl::ReadBuffer(gl::NONE);
+        }
 
-            let status = gl::CheckFramebufferStatus(gl::DRAW_FRAMEBUFFER);
-            gl::BindFramebuffer(gl::DRAW_FRAMEBUFFER, prev_fbo as u32);
+        DrawBufferMode::None.apply(buffer_bind_guard.get_context())?;
+        ReadBufferMode::None.apply(buffer_bind_guard.get_context())?;
 
+        // Проверяем, что буфер кадра "собрался" корректно
+        {
+            let status = unsafe { gl::CheckFramebufferStatus(frame_buffer_target as u32) };
             if status != gl::FRAMEBUFFER_COMPLETE {
-                bail!("CubemapDepthBuffer is incomplete (status: 0x{status:04x})");
+                let head = format!("Frame buffer error {:#x}", status);
+                let str_status = match status {
+                    gl::FRAMEBUFFER_UNDEFINED => "undefined buffer",
+                    gl::FRAMEBUFFER_INCOMPLETE_ATTACHMENT => "incomplete frame buffer attachment",
+                    gl::FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT => "missing attachment",
+                    gl::FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER => "incomplete draw buffer",
+                    gl::FRAMEBUFFER_INCOMPLETE_READ_BUFFER => "incomplete read buffer",
+                    gl::FRAMEBUFFER_INCOMPLETE_MULTISAMPLE => "incomplete multisample",
+                    gl::FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS => "incomplete layer targets",
+                    gl::FRAMEBUFFER_UNSUPPORTED => "unsupported",
+                    _ => "unknown",
+                };
+                Err(simple_error!("{}: {}", head, str_status))
+            } else {
+                Ok(())
+            }
+        }?;
+
+        // Удаляем старые ресурсы, если такие есть
+        let maybe_old_descriptor = buffer_bind_guard
+            .get_context_mut()
+            .get_handlers_registry_mut()
+            .get_frame_buffers_mapper_mut()
+            .remove_native_descriptor(id);
+        if let Some(old_descriptor) = maybe_old_descriptor {
+            let context = buffer_bind_guard.get_context_mut();
+            context.delete_texture(old_descriptor.get_texture_id())?;
+            unsafe {
+                if let Some(render_buffer_id) = old_descriptor.get_render_buffer_id() {
+                    gl::DeleteRenderbuffers(1, &render_buffer_id.get());
+                }
+                gl::DeleteFramebuffers(1, &old_descriptor.get_frame_buffer_id().get());
             }
         }
 
-        context.get_errors_manager().check_errors()?;
+        // Сохраняем дескриптор буфера в реестре
+        buffer_bind_guard
+            .get_context_mut()
+            .get_handlers_registry_mut()
+            .get_frame_buffers_mapper_mut()
+            .set_native_descriptor(
+                id,
+                FrameBufferDescriptor::new(frame_buffer_id, None, texture_id),
+            );
+
         rollbacker.clear();
 
-        Ok((id, fbo_id, tex_id))
+        Ok(id)
     }
 
     /// Асинхронно создать кубический буфер глубины
@@ -167,15 +242,12 @@ impl CubemapDepthBuffer {
         render_producer: RenderQueueCommandProducer,
         size: u32,
     ) -> SimpleResult<Self> {
-        let task = render_producer.publish(move |context: &mut OpenGlContext| {
-            Self::init(context, size)
-        });
-        let (id, frame_buffer_opengl_id, depth_cubemap_opengl_id) = task.await??;
+        let task =
+            render_producer.publish(move |context: &mut OpenGlContext| Self::init(context, size));
+        let id = task.await??;
 
         Ok(Self {
             id,
-            frame_buffer_opengl_id,
-            depth_cubemap_opengl_id,
             size,
             render_producer,
         })
@@ -191,13 +263,17 @@ impl CubemapDepthBuffer {
         context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
 
-        // Если FrameBufferManager хранит текущий FBO, привязываем через него;
-        // если метод приватный для frame_buffer.rs — замените на вызов этого метода:
-        unsafe {
-            gl::BindFramebuffer(gl::DRAW_FRAMEBUFFER, self.frame_buffer_opengl_id.get());
-        }
+        let descriptor = context
+            .get_handlers_registry()
+            .get_frame_buffers_mapper()
+            .get_native_descriptor(self.id)
+            .ok_or_else(|| simple_error!("Frame buffer {} not found", self.id))?;
 
-        Ok(())
+        <Self as Bindable>::bind_value(
+            context,
+            descriptor.get_frame_buffer_id().get(),
+            FrameBufferTarget::DrawFramebuffer,
+        )
     }
 
     /// Привязать кубическую текстуру глубины к текстурному слоту для чтения в шейдере
@@ -209,10 +285,16 @@ impl CubemapDepthBuffer {
         context.ensure_same(self.render_producer.get_context_id())?;
         context.ensure_current()?;
 
+        let descriptor = context
+            .get_handlers_registry()
+            .get_frame_buffers_mapper()
+            .get_native_descriptor(self.id)
+            .ok_or_else(|| simple_error!("Frame buffer {} not found", self.id))?;
+
         TextureBindingGuard::try_new(
             context,
-            MipmappedTextureTarget::TextureCubeMap.into(),
-            self.depth_cubemap_opengl_id,
+            MipmappedTextureTarget::Texture2d.into(),
+            descriptor.get_texture_id(),
             unit,
         )
     }
@@ -220,20 +302,31 @@ impl CubemapDepthBuffer {
 
 impl Drop for CubemapDepthBuffer {
     fn drop(&mut self) {
-        let fbo_id = self.frame_buffer_opengl_id;
-        let tex_id = self.depth_cubemap_opengl_id;
-        let context_id: OpenGlContextId = self.render_producer.get_context_id();
+        let id = self.id;
+        let context_id = self.render_producer.get_context_id();
+        let _ = self.render_producer.publish(
+            move |context: &mut OpenGlContext<'_>| -> SimpleResult<()> {
+                context.ensure_same(context_id)?;
+                context.ensure_current()?;
 
-        let _ = self.render_producer.publish(move |context: &mut OpenGlContext| -> SimpleResult<()> {
-            context.ensure_same(context_id)?;
-            context.ensure_current()?;
-            unsafe {
-                gl::DeleteFramebuffers(1, &fbo_id.get());
-                gl::DeleteTextures(1, &tex_id.get());
-            }
-            Ok(())
-        });
+                let maybe_descriptor = context
+                    .get_handlers_registry_mut()
+                    .get_frame_buffers_mapper_mut()
+                    .remove_native_descriptor(id);
+                if let Some(descriptor) = maybe_descriptor {
+                    context.delete_texture(descriptor.get_texture_id())?;
+                    unsafe {
+                        if let Some(render_buffer_id) = descriptor.get_render_buffer_id() {
+                            gl::DeleteRenderbuffers(1, &render_buffer_id.get());
+                        }
+                        gl::DeleteFramebuffers(1, &descriptor.get_frame_buffer_id().get());
+                    }
+                } else {
+                    log::error!("Cannot find OpenGL descriptor for frame buffer {}", id);
+                }
+
+                Ok(())
+            },
+        );
     }
 }
-
-

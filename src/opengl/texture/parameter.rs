@@ -610,7 +610,7 @@ pub struct MipmappedTextureParametersWizard<'context, T: SupportsMipmaps> {
 }
 impl<'context, T: SupportsMipmaps> MipmappedTextureParametersWizard<'context, T> {
     /// Создать новый мастер настройки текстуры
-    pub(super) fn new(context: &'context OpenGlContext, target: T) -> Self {
+    pub(in crate::opengl) fn new(context: &'context OpenGlContext, target: T) -> Self {
         Self { target, context }
     }
 

@@ -957,48 +957,47 @@ impl FrameBuffer {
         }
 
         // Этап 3. Создаем буфер отрисовки, если требуется
-        let render_buffer_id: Option<NonZeroU32> = if let Some(render_buffer_attachment) =
-            config.render_buffer_attachment
-        {
-            // Создаем дескриптор буфера
-            let mut render_buffer_id = 0;
-            unsafe {
-                gl::GenRenderbuffers(1, &mut render_buffer_id);
-            }
-            let render_buffer_id = NonZeroU32::new(render_buffer_id)
-                .ok_or_else(|| simple_error!("Failed to create render buffer descriptor"))?;
+        let render_buffer_id: Option<NonZeroU32> =
+            if let Some(render_buffer_attachment) = config.render_buffer_attachment {
+                // Создаем дескриптор буфера
+                let mut render_buffer_id = 0;
+                unsafe {
+                    gl::GenRenderbuffers(1, &mut render_buffer_id);
+                }
+                let render_buffer_id = NonZeroU32::new(render_buffer_id)
+                    .ok_or_else(|| simple_error!("Failed to create render buffer descriptor"))?;
 
-            // Удаляем буфер отрисовки при ошибках
-            cancelations.add_step(move || unsafe {
-                gl::DeleteRenderbuffers(1, &render_buffer_id.get());
-            });
+                // Удаляем буфер отрисовки при ошибках
+                cancelations.add_step(move || unsafe {
+                    gl::DeleteRenderbuffers(1, &render_buffer_id.get());
+                });
 
-            // Привязываем буфер отрисовки
-            let mut render_buffer_binding = CommonBindingGuard::<RenderBufferBindable>::try_new(
-                texture_binding_guard.get_context_mut(),
-                render_buffer_id.get(),
-                Some(()),
-            )?;
-
-            unsafe {
-                gl::RenderbufferStorage(
-                    gl::RENDERBUFFER,
-                    render_buffer_attachment.get_opengl_storage(),
-                    gl_width,
-                    gl_height,
-                );
-                gl::FramebufferRenderbuffer(
-                    frame_buffer_target as u32,
-                    render_buffer_attachment.get_opengl_attachment(),
-                    gl::RENDERBUFFER,
+                // Привязываем буфер отрисовки
+                let _render_buffer_binding = CommonBindingGuard::<RenderBufferBindable>::try_new(
+                    texture_binding_guard.get_context_mut(),
                     render_buffer_id.get(),
-                );
-            }
+                    Some(()),
+                )?;
 
-            Some(render_buffer_id)
-        } else {
-            None
-        };
+                unsafe {
+                    gl::RenderbufferStorage(
+                        gl::RENDERBUFFER,
+                        render_buffer_attachment.get_opengl_storage(),
+                        gl_width,
+                        gl_height,
+                    );
+                    gl::FramebufferRenderbuffer(
+                        frame_buffer_target as u32,
+                        render_buffer_attachment.get_opengl_attachment(),
+                        gl::RENDERBUFFER,
+                        render_buffer_id.get(),
+                    );
+                }
+
+                Some(render_buffer_id)
+            } else {
+                None
+            };
 
         // Этап 4: Настраиваем выбор цветового буфера для чтения и записи.
         // Оба режима являются состоянием соответствующего привязанного FBO.
