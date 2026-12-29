@@ -51,6 +51,11 @@ impl GpuLight {
         self.light_type == LIGHT_SPOT
     }
 
+    /// Является ли источник точечным
+    pub fn is_point(&self) -> bool {
+        self.light_type == LIGHT_POINT
+    }
+
     /// Собрать до MAX_LIGHTS источников из сцены (вызывать после scene.update_world_matrices())
     pub fn collect_from_scene(scene: &Scene) -> Vec<Self> {
         let mut gpu_lights = Vec::new();

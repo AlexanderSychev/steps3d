@@ -138,8 +138,8 @@ spot_light:rotate(math.rad(-90.0), 0.0, 0.0)
 
 -- Точечный источник (оранжевый)
 local point_light = cranberry.Light.new({
-  type = "point",
-  intensity = 4.0,
+	type = "point",
+	intensity = 4.0,
 	range = 8.0,
 	color = cranberry.Color.new(227, 137, 59),
 })

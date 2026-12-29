@@ -1,6 +1,8 @@
 //! Данные кадра: состояние, которое проход получает на время отрисовки
 
-use super::super::utils::{LOCAL_PLANE, light_up_direction, spot_light_space_matrix};
+use super::super::utils::{
+    LOCAL_PLANE, light_up_direction, point_shadow_matrices, spot_light_space_matrix,
+};
 use crate::graphics::{
     CubemapId, Material, MaterialId, MeshId, NodeId, Scene, SceneNodeContent, TextureId,
 };
@@ -121,7 +123,7 @@ pub struct FramePacket {
     pub(in crate::opengl::pipeline) skybox_intensity: Option<f32>,
     /// Индекс точечного источника света
     pub(in crate::opengl::pipeline) point_shadow_light_index: Option<i32>,
-    /// Позиция точеченого истоника света
+    /// Позиция точечного источника света
     pub(in crate::opengl::pipeline) point_shadow_pos: Vec3,
     /// Дальняя плоскость теней точечного источника света
     pub(in crate::opengl::pipeline) point_shadow_far_plane: f32,
@@ -270,6 +272,7 @@ impl FramePacket {
             })
             .map_or((None, Mat4::IDENTITY), |(idx, matrix)| (Some(idx), matrix));
 
+        // Тень строится только для первого точечного источника кадра
         let (
             point_shadow_light_index,
             point_shadow_pos,
@@ -279,25 +282,16 @@ impl FramePacket {
             .iter()
             .enumerate()
             .find_map(|(idx, light)| {
-                if light.light_type != 1 || light.range <= 0.1 {
+                if !light.is_point() {
                     return None;
                 }
-                let proj = glam::camera::lh::proj::opengl::perspective(
-                    std::f32::consts::FRAC_PI_2,
-                    1.0,
-                    0.1,
+                let matrices = point_shadow_matrices(light.position, light.range)?;
+                Some((
+                    i32::try_from(idx).ok(),
+                    light.position,
                     light.range,
-                );
-                let p = light.position;
-                let matrices = [
-                    proj * glam::camera::lh::view::look_at_mat4(p, p + Vec3::X, -Vec3::Y), // +X
-                    proj * glam::camera::lh::view::look_at_mat4(p, p - Vec3::X, -Vec3::Y), // -X
-                    proj * glam::camera::lh::view::look_at_mat4(p, p + Vec3::Y, Vec3::Z),  // +Y
-                    proj * glam::camera::lh::view::look_at_mat4(p, p - Vec3::Y, -Vec3::Z), // -Y
-                    proj * glam::camera::lh::view::look_at_mat4(p, p + Vec3::Z, -Vec3::Y), // +Z
-                    proj * glam::camera::lh::view::look_at_mat4(p, p - Vec3::Z, -Vec3::Y), // -Z
-                ];
-                Some((i32::try_from(idx).ok(), p, light.range, matrices))
+                    matrices,
+                ))
             })
             .unwrap_or((None, Vec3::ZERO, 1.0, [Mat4::IDENTITY; 6]));
 

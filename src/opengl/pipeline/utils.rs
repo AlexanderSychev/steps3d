@@ -28,6 +28,9 @@ const MAX_SPOT_OUTER_ANGLE: f32 = std::f32::consts::PI - 0.05;
 /// Ближняя плоскость отсечения карты теней прожектора
 pub(super) const SPOT_SHADOW_NEAR_PLANE: f32 = 0.1;
 
+/// Ближняя плоскость отсечения кубической карты теней точечного источника
+pub(super) const POINT_SHADOW_NEAR_PLANE: f32 = 0.1;
+
 /// Вектор "вверх" для матрицы вида источника света
 ///
 /// Если луч света направлен почти вертикально, ось Y вырождается — берём ось Z.
@@ -80,6 +83,43 @@ pub(super) fn spot_light_space_matrix(
     );
 
     Some(projection * view)
+}
+
+/// Матрицы вида-проекции для шести граней кубической карты теней точечного источника света.
+///
+/// Порядок матриц совпадает с порядком слоёв кубической текстуры:
+/// `+X, -X, +Y, -Y, +Z, -Z`. Поле зрения каждой грани — 90°, поэтому шесть пирамид
+/// видимости покрывают всё пространство вокруг источника.
+///
+/// Используются правосторонние камеры `glam::camera::rh`: раскладка граней кубической
+/// карты в OpenGL (и выборка `texture(samplerCube, dir)`) соответствует именно им.
+/// Левосторонняя камера с теми же направлениями дала бы зеркальное по горизонтали
+/// изображение каждой грани. Из-за смены ориентации проход тени точечного источника
+/// также меняет порядок обхода граней (см. `PointShadowPass`).
+///
+/// Возвращает `None`, если дальняя плоскость (`range`) не превосходит ближнюю.
+pub(super) fn point_shadow_matrices(position: Vec3, range: f32) -> Option<[Mat4; 6]> {
+    if !range.is_finite() || range <= POINT_SHADOW_NEAR_PLANE {
+        return None;
+    }
+
+    let projection = glam::camera::rh::proj::opengl::perspective(
+        std::f32::consts::FRAC_PI_2,
+        1.0,
+        POINT_SHADOW_NEAR_PLANE,
+        range,
+    );
+    let view =
+        |axis: Vec3, up: Vec3| glam::camera::rh::view::look_at_mat4(position, position + axis, up);
+
+    Some([
+        projection * view(Vec3::X, Vec3::NEG_Y),     // +X
+        projection * view(Vec3::NEG_X, Vec3::NEG_Y), // -X
+        projection * view(Vec3::Y, Vec3::Z),         // +Y
+        projection * view(Vec3::NEG_Y, Vec3::NEG_Z), // -Y
+        projection * view(Vec3::Z, Vec3::NEG_Y),     // +Z
+        projection * view(Vec3::NEG_Z, Vec3::NEG_Y), // -Z
+    ])
 }
 
 /// Матрица проекции-вида для скайбокса отражённой сцены.
@@ -210,5 +250,106 @@ mod tests {
             spot_light_space_matrix(Vec3::ZERO, Vec3::NEG_Y, SPOT_SHADOW_NEAR_PLANE, 0.8).is_none()
         );
         assert!(spot_light_space_matrix(Vec3::ZERO, Vec3::NEG_Y, f32::NAN, 0.8).is_none());
+    }
+
+    /// Ожидаемые номер грани и координаты NDC по таблице выбора грани кубической карты OpenGL
+    /// (`sc / |ma|`, `tc / |ma|`) для направления луча от источника света к фрагменту
+    fn expected_cube_face_ndc(direction: Vec3) -> (usize, [f32; 2]) {
+        let Vec3 { x, y, z } = direction;
+        let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+
+        if ax >= ay && ax >= az {
+            if x > 0.0 {
+                (0, [-z / ax, -y / ax])
+            } else {
+                (1, [z / ax, -y / ax])
+            }
+        } else if ay >= az {
+            if y > 0.0 {
+                (2, [x / ay, z / ay])
+            } else {
+                (3, [x / ay, -z / ay])
+            }
+        } else if z > 0.0 {
+            (4, [x / az, -y / az])
+        } else {
+            (5, [-x / az, -y / az])
+        }
+    }
+
+    #[test]
+    fn point_shadow_matrices_match_cube_map_faces() {
+        let position = Vec3::new(3.0, 1.0, 5.0);
+        let range = 8.0;
+        let matrices = point_shadow_matrices(position, range)
+            .expect("point shadow matrices must be defined for a valid range");
+
+        // По одному направлению с доминирующей осью на каждую грань кубической карты
+        let directions = [
+            Vec3::new(1.0, 0.3, -0.4),
+            Vec3::new(-1.0, 0.2, 0.5),
+            Vec3::new(0.25, 1.0, -0.6),
+            Vec3::new(-0.3, -1.0, 0.6),
+            Vec3::new(0.4, -0.5, 1.0),
+            Vec3::new(0.4, 0.6, -1.0),
+        ];
+
+        for direction in directions {
+            let (face, expected) = expected_cube_face_ndc(direction);
+            // Точка на расстоянии 1 по направлению: глубина вдоль оси грани равна 1,
+            // поэтому NDC-координаты должны совпадать с отношениями из таблицы граней
+            let clip = matrices[face] * (position + direction).extend(1.0);
+            assert!(
+                clip.w > 0.0,
+                "direction must be in front of the face camera"
+            );
+            let ndc = clip.truncate() / clip.w;
+
+            assert!(
+                (ndc.x - expected[0]).abs() < 1e-4 && (ndc.y - expected[1]).abs() < 1e-4,
+                "face {face}: ndc = {ndc}, expected {expected:?}"
+            );
+            assert!(ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0, "ndc = {ndc}");
+            assert!(ndc.z >= -1.0 && ndc.z <= 1.0, "ndc = {ndc}");
+        }
+    }
+
+    #[test]
+    fn point_shadow_matrices_depth_grows_with_distance() {
+        let position = Vec3::new(3.0, 1.0, 5.0);
+        let range = 8.0;
+        let matrices = point_shadow_matrices(position, range)
+            .expect("point shadow matrices must be defined for a valid range");
+
+        let directions = [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ];
+
+        for (face, direction) in directions.into_iter().enumerate() {
+            let (_, z_near) = project(matrices[face], position + direction / 2.0);
+            let (_, z_far) = project(matrices[face], position + direction * (range - 1.0));
+            let clip = matrices[face] * (position + direction * (range + 1.0)).extend(1.0);
+            let z_beyond = clip.z / clip.w * 0.5 + 0.5;
+
+            assert!(
+                z_near > 0.0 && z_near < z_far,
+                "face {face}: {z_near} < {z_far}"
+            );
+            assert!(z_far < 1.0, "face {face}: z_far = {z_far}");
+            assert!(z_beyond > 1.0, "face {face}: z_beyond = {z_beyond}");
+        }
+    }
+
+    #[test]
+    fn point_shadow_matrices_reject_degenerate_range() {
+        assert!(point_shadow_matrices(Vec3::ZERO, POINT_SHADOW_NEAR_PLANE).is_none());
+        assert!(point_shadow_matrices(Vec3::ZERO, POINT_SHADOW_NEAR_PLANE * 0.5).is_none());
+        assert!(point_shadow_matrices(Vec3::ZERO, f32::NAN).is_none());
+        assert!(point_shadow_matrices(Vec3::ZERO, f32::INFINITY).is_none());
     }
 }
