@@ -1,5 +1,5 @@
 //! Кубический буфер кадра
-
+//!
 //! Кубический буфер глубины для карт теней точечных источников света (PointLight)
 
 use super::super::binding::{Bindable, CommonBindingGuard};
@@ -96,63 +96,7 @@ impl CubemapDepthBuffer {
 
         let mut rollbacker = Rollbacker::new();
 
-        // Создаём кубическую текстуру глубины
-        let mut texture_id = 0;
-        unsafe {
-            gl::GenTextures(1, &mut texture_id);
-        }
-        let texture_id = NonZeroU32::new(texture_id)
-            .ok_or_else(|| simple_error!("Failed to create depth cubemap texture"))?;
-        rollbacker.add_step(move || unsafe {
-            gl::DeleteTextures(1, &texture_id.get());
-        });
-
-        // Делаем текстуру текущей (на время выполнения метода)
-        let mut texture_binding_guard = TextureBindingGuard::try_new(
-            context,
-            texture_target.into(),
-            texture_id,
-            TextureUnit::ZERO_UNIT,
-        )?;
-
-        // Задаем грани текстуры
-        unsafe {
-            for face in 0..6u32 {
-                gl::TexImage2D(
-                    gl::TEXTURE_CUBE_MAP_POSITIVE_X + face,
-                    0,
-                    gl::DEPTH_COMPONENT24 as i32,
-                    gl_size,
-                    gl_size,
-                    0,
-                    gl::DEPTH_COMPONENT,
-                    gl::FLOAT,
-                    std::ptr::null(),
-                );
-            }
-        }
-
-        // Настраиваем текстуру
-        let wizard = MipmappedTextureParametersWizard::new(
-            texture_binding_guard.get_context(),
-            texture_target,
-        );
-        wizard.apply(BaseTextureMinFilter::Nearest)?;
-        wizard.apply(TextureMagFilter::Nearest)?;
-        wizard.apply(MipmappedTextureWrap::new(
-            TextureWrapAxis::S,
-            MipmappedTextureWrapMode::ClampToEdge,
-        ))?;
-        wizard.apply(MipmappedTextureWrap::new(
-            TextureWrapAxis::T,
-            MipmappedTextureWrapMode::ClampToEdge,
-        ))?;
-        wizard.apply(MipmappedTextureWrap::new(
-            TextureWrapAxis::T,
-            MipmappedTextureWrapMode::ClampToEdge,
-        ))?;
-
-        // 2. Создаём FBO и прикрепляем все 6 граней сразу для рендера через Geometry Shader
+        // Этап 1. Создаём буфер кадра
         let mut frame_buffer_id = 0;
         unsafe {
             gl::GenFramebuffers(1, &mut frame_buffer_id);
@@ -165,23 +109,82 @@ impl CubemapDepthBuffer {
 
         // Делаем буфер текущим
         let mut buffer_bind_guard = CommonBindingGuard::<Self>::try_new(
-            texture_binding_guard.get_context_mut(),
+            context,
             frame_buffer_id.get(),
             Some(frame_buffer_target),
         )?;
+        // ReadBuffer действует на отдельную привязку READ_FRAMEBUFFER.
+        let mut read_buffer_bind_guard = CommonBindingGuard::<Self>::try_new(
+            buffer_bind_guard.get_context_mut(),
+            frame_buffer_id.get(),
+            Some(FrameBufferTarget::ReadFramebuffer),
+        )?;
 
-        // Назначаем текстуру буферу
+        // Этап 2. Создаём кубическую текстуру глубины
+        let mut texture_id = 0;
+        unsafe {
+            gl::GenTextures(1, &mut texture_id);
+        }
+        let texture_id = NonZeroU32::new(texture_id)
+            .ok_or_else(|| simple_error!("Failed to create depth cubemap texture"))?;
+        rollbacker.add_step(move || unsafe {
+            gl::DeleteTextures(1, &texture_id.get());
+        });
+
+        // Делаем текстуру текущей (на время выполнения метода)
+        let mut texture_binding_guard = TextureBindingGuard::try_new(
+            read_buffer_bind_guard.get_context_mut(),
+            texture_target.into(),
+            texture_id,
+            TextureUnit::ZERO_UNIT,
+        )?;
+
+        // Задаём грани текстуры: 24-битная глубина, как у карты теней направленного источника
+        unsafe {
+            for face in 0..6u32 {
+                gl::TexImage2D(
+                    gl::TEXTURE_CUBE_MAP_POSITIVE_X + face,
+                    0,
+                    gl::DEPTH_COMPONENT24 as i32,
+                    gl_size,
+                    gl_size,
+                    0,
+                    gl::DEPTH_COMPONENT,
+                    gl::UNSIGNED_INT,
+                    std::ptr::null(),
+                );
+            }
+        }
+
+        // Настраиваем текстуру: без фильтрации, с обрезкой по краям по всем трём осям
+        {
+            let wizard = MipmappedTextureParametersWizard::new(
+                texture_binding_guard.get_context(),
+                texture_target,
+            );
+            wizard.apply(BaseTextureMinFilter::Nearest)?;
+            wizard.apply(TextureMagFilter::Nearest)?;
+            for axis in [TextureWrapAxis::S, TextureWrapAxis::T, TextureWrapAxis::R] {
+                wizard.apply(MipmappedTextureWrap::new(
+                    axis,
+                    MipmappedTextureWrapMode::ClampToEdge,
+                ))?;
+            }
+        }
+
+        // Этап 3. Прикрепляем все 6 граней сразу: слоистая привязка для отрисовки через Geometry Shader
         unsafe {
             gl::FramebufferTexture(
-                gl::DRAW_FRAMEBUFFER,
+                frame_buffer_target as u32,
                 gl::DEPTH_ATTACHMENT,
                 texture_id.get(),
                 0,
             );
         }
 
-        DrawBufferMode::None.apply(buffer_bind_guard.get_context())?;
-        ReadBufferMode::None.apply(buffer_bind_guard.get_context())?;
+        // Буфер содержит только глубину, поэтому цветовых буферов отрисовки и чтения нет
+        DrawBufferMode::None.apply(texture_binding_guard.get_context())?;
+        ReadBufferMode::None.apply(texture_binding_guard.get_context())?;
 
         // Проверяем, что буфер кадра "собрался" корректно
         {
@@ -205,25 +208,8 @@ impl CubemapDepthBuffer {
             }
         }?;
 
-        // Удаляем старые ресурсы, если такие есть
-        let maybe_old_descriptor = buffer_bind_guard
-            .get_context_mut()
-            .get_handlers_registry_mut()
-            .get_frame_buffers_mapper_mut()
-            .remove_native_descriptor(id);
-        if let Some(old_descriptor) = maybe_old_descriptor {
-            let context = buffer_bind_guard.get_context_mut();
-            context.delete_texture(old_descriptor.get_texture_id())?;
-            unsafe {
-                if let Some(render_buffer_id) = old_descriptor.get_render_buffer_id() {
-                    gl::DeleteRenderbuffers(1, &render_buffer_id.get());
-                }
-                gl::DeleteFramebuffers(1, &old_descriptor.get_frame_buffer_id().get());
-            }
-        }
-
-        // Сохраняем дескриптор буфера в реестре
-        buffer_bind_guard
+        // Сохраняем дескриптор буфера в реестре (идентификатор всегда новый, заменять нечего)
+        texture_binding_guard
             .get_context_mut()
             .get_handlers_registry_mut()
             .get_frame_buffers_mapper_mut()
@@ -293,7 +279,7 @@ impl CubemapDepthBuffer {
 
         TextureBindingGuard::try_new(
             context,
-            MipmappedTextureTarget::Texture2d.into(),
+            MipmappedTextureTarget::TextureCubeMap.into(),
             descriptor.get_texture_id(),
             unit,
         )
