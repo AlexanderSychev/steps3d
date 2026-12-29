@@ -1004,33 +1004,6 @@ impl FrameBuffer {
         draw_buffer_mode.apply(texture_binding_guard.get_context())?;
         read_buffer_mode.apply(texture_binding_guard.get_context())?;
 
-        // Удаляем старые ресурсы, если такие есть
-        let maybe_old_descriptor = texture_binding_guard
-            .get_context_mut()
-            .get_handlers_registry_mut()
-            .get_frame_buffers_mapper_mut()
-            .remove_native_descriptor(id);
-        if let Some(old_descriptor) = maybe_old_descriptor {
-            let context = texture_binding_guard.get_context_mut();
-            context.delete_texture(old_descriptor.get_texture_id())?;
-            unsafe {
-                if let Some(render_buffer_id) = old_descriptor.get_render_buffer_id() {
-                    gl::DeleteRenderbuffers(1, &render_buffer_id.get());
-                }
-                gl::DeleteFramebuffers(1, &old_descriptor.get_frame_buffer_id().get());
-            }
-        }
-
-        // Сохраняем дескриптор буфера в реестре
-        texture_binding_guard
-            .get_context_mut()
-            .get_handlers_registry_mut()
-            .get_frame_buffers_mapper_mut()
-            .set_native_descriptor(
-                id,
-                FrameBufferDescriptor::new(frame_buffer_id, render_buffer_id, texture_id),
-            );
-
         // Этап 5: Проверяем, что буфер кадра "собрался" корректно
         {
             let status = unsafe { gl::CheckFramebufferStatus(frame_buffer_target as u32) };
@@ -1060,6 +1033,33 @@ impl FrameBuffer {
                 Ok(())
             }
         }?;
+
+        // Удаляем старые ресурсы, если такие есть
+        let maybe_old_descriptor = texture_binding_guard
+            .get_context_mut()
+            .get_handlers_registry_mut()
+            .get_frame_buffers_mapper_mut()
+            .remove_native_descriptor(id);
+        if let Some(old_descriptor) = maybe_old_descriptor {
+            let context = texture_binding_guard.get_context_mut();
+            context.delete_texture(old_descriptor.get_texture_id())?;
+            unsafe {
+                if let Some(render_buffer_id) = old_descriptor.get_render_buffer_id() {
+                    gl::DeleteRenderbuffers(1, &render_buffer_id.get());
+                }
+                gl::DeleteFramebuffers(1, &old_descriptor.get_frame_buffer_id().get());
+            }
+        }
+
+        // Сохраняем дескриптор буфера в реестре
+        texture_binding_guard
+            .get_context_mut()
+            .get_handlers_registry_mut()
+            .get_frame_buffers_mapper_mut()
+            .set_native_descriptor(
+                id,
+                FrameBufferDescriptor::new(frame_buffer_id, render_buffer_id, texture_id),
+            );
 
         // Все ресурсы успешно созданы и зарегистрированы, откат не нужен
         cancelations.clear();
