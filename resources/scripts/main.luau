@@ -5,6 +5,8 @@ local Logger = cranberry.utils.Logger
 
 Logger.debug("Cranberry Engine: инициализация сцены из Luau...")
 
+cranberry.physics.set_gravity(0.0, -9.8, 0.0)
+
 local cubemap = cranberry.Cubemap.new({
   back = "./resources/textures/twilight/back.ktx2",
   down = "./resources/textures/twilight/down.ktx2",
@@ -208,6 +210,8 @@ while true do
 	if dx ~= 0.0 or dy ~= 0.0 or dz ~= 0.0 then
 		camera:translate_local(dx, dy, dz)
 	end
+
+  cranberry.physics.update_state()
 
   cranberry.utils.wait_frame()
 end

@@ -230,6 +230,7 @@ fn create_luau_types_bundle(types_dir: PathBuf) {
     let files = [
         "auxillary.d.luau",
         "utils.d.luau",
+        "physics.d.luau",
         "pivot.d.luau",
         "material.d.luau",
         "input.d.luau",

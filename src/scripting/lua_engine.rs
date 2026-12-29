@@ -9,6 +9,7 @@ use super::lua_light::LuaLight;
 use super::lua_material::LuaMaterial;
 use super::lua_mesh::LuaMesh;
 use super::lua_mipmap_filter::register_mipmap_filter;
+use super::lua_physics::create_physics_table;
 use super::lua_pivot::LuaPivot;
 use super::lua_texture::LuaTexture;
 use super::lua_texture_purpose::register_texture_purpose;
@@ -20,6 +21,7 @@ use getset::{CopyGetters, Getters, MutGetters};
 use glam::Vec3;
 use mlua::{Lua, Result as LuaResult, Table, VmState};
 use palette::LinSrgba;
+use rapier3d::pipeline::PhysicsWorld;
 use simple_error::{SimpleResult, simple_error};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -202,10 +204,13 @@ where
                             }
                         };
 
+                        let physics_world = Arc::new(RwLock::new(PhysicsWorld::new()));
+
                         // 2. Запускаем Luau VM с уже на 100% готовым рендерером
                         run_luau_vm(
                             state,
                             renderer,
+                            physics_world,
                             &script_source,
                             Arc::clone(&cancel_for_async),
                             frame_tx,
@@ -281,10 +286,11 @@ async fn script_wait(seconds: f64) -> LuaResult<()> {
     Ok(())
 }
 
-/// Запускает Luau VM и выполняет скрипт с доступом к сцене и рендереру
+/// Запускает Luau VM и выполняет скрипт с доступом к сцене, рендереру и физической симуляции
 async fn run_luau_vm(
     state: SharedLuaApplicationState,
     renderer: Arc<RenderPipeline>,
+    physics_world: Arc<RwLock<PhysicsWorld>>,
     script_source: &str,
     cancel_requested: Arc<AtomicBool>,
     frame_tx: watch::Sender<f64>,
@@ -345,6 +351,10 @@ async fn run_luau_vm(
             Rc::clone(&task_group),
             Arc::clone(&cancel_children),
         )?,
+    )?;
+    cranberry.set(
+        "physics",
+        create_physics_table(&lua, Arc::clone(&physics_world))?,
     )?;
     cranberry.set(
         "Mesh",

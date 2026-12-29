@@ -15,6 +15,8 @@ export type Cranberry = {
 	set_ambient_color: (color: Color) -> (),
   --[[ Дополнительные утилиты ]]
   utils: UtilsModule,
+  --[[ Работа с физикой ]]
+  physics: PhysicsModule,
   --[[ Остановить приложение ]]
   quit: () -> (),
   --[[ Утилиты для устроств ввода ]]

@@ -10,6 +10,7 @@ mod lua_light;
 mod lua_material;
 mod lua_mesh;
 mod lua_mipmap_filter;
+mod lua_physics;
 mod lua_pivot;
 mod lua_scene;
 mod lua_texture;
