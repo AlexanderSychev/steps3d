@@ -320,6 +320,12 @@ pub struct Material {
     /// Показатель степени блика: большее значение даёт более узкий и резкий блик.
     pub shininess: f32,
 }
+impl Material {
+    /// Является ли материал полупрозрачным (требует отрисовки в специальном шаге)
+    pub fn is_transparent(&self) -> bool {
+        !self.mirror && (self.opacity < 0.999 || self.base_color.alpha < 255)
+    }
+}
 
 #[cfg(test)]
 mod tests {
