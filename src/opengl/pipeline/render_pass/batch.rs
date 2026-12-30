@@ -152,9 +152,7 @@ pub fn draw_mesh_items(
         shader_guard.set_uniform("displacement_scale", &item.displacement_scale)?;
 
         let cubemap = cache.get_cubemap(item.cubemap_id);
-        if cubemap.is_some() {
-            shader_guard.set_uniform("cubemap", &cubemap_unit)?;
-        }
+        shader_guard.set_uniform("cubemap", &cubemap_unit)?;
         shader_guard.set_uniform("use_cubemap", &cubemap.is_some())?;
         shader_guard.set_uniform("reflection_strength", &item.reflection_strength)?;
         shader_guard.set_uniform("reflection_tint", &item.reflection_tint)?;
